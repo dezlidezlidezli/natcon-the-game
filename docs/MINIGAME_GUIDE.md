@@ -36,6 +36,36 @@ verbs, small overlapping labels, big empty areas. Every minigame must meet all o
    to say what to do and how well it is going. If not, simplify and repeat.
 9. Nothing about orange juice anywhere (owner: not funny, not accurate).
 
+## 0a. Calm (first real user's feedback: "overstimulating" — this overrides rules 5, 6 and 8a above)
+
+Clear beats busy. A screen should feel quiet until the player does something.
+
+1. **One thing moves for attention at a time.** At most one pulsing/bouncing cue on screen, slow
+   (about one pulse a second), and it stops for good after the first correct action; it returns
+   only after 5 s stuck. No constantly bobbing arrows, flashing rings, blinking text or sparkles.
+   Ghost hand: shown once at the start, gone after the first input, back only after 5 s stuck.
+2. **Fewer panels.** During play the stage shows: the one-line instruction (small, pinned, static)
+   and ONE progress counter. No streak/combo badges, no second status panel, no duplicate of the
+   HUD status, no decorative labels. Name tags only on the player and on characters the player
+   must tell apart to play.
+3. **Small, rare feedback.** One popup at a time, small, under 0.8 s, near the action. No screen
+   shake, no flashes, no full-screen tints. A correct action = a soft sound + a small tick/pop; a
+   mistake = a short wiggle + 2-3 words. Characters react with a pose, not with particles.
+4. **Quiet colour.** Backgrounds and scenery are muted and low-contrast; saturated colour and
+   strong outlines are reserved for the things the player touches. No more than three accent
+   colours on screen.
+5. **Still by default.** Idle characters breathe slowly or stand still; crowds do not all animate
+   at once. Camera moves are slow and eased. Nothing loops fast.
+6. **Sparse sound.** No sound more than about twice a second; no stacked cues; nothing continuous.
+7. **Pace.** Start slow: fewer things arriving, more time than needed. Never more than 3
+   interactive things on screen in the first 15 s.
+9. **Short.** A round is a small, finishable goal: a typical first play ends in 30-45 s, because
+   the goal was reached, not because a long clock ran out. No more than about 10-12 repetitions of
+   the verb in a round. The clock (max 60 s) is only a backstop. (Owner: "too long and tiresome".)
+8. Honour `reduceMotion`: no pulses at all, cues become static outlines.
+
+Test: watch 10 s of play without touching. If more than one thing is competing for the eye, cut.
+
 ## 1. Folder rules
 
 - You own **only** `src/minigames/<id>/`. Do not edit anything outside it. If you need a core

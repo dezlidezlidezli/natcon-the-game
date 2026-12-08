@@ -411,23 +411,27 @@ export class Ui {
   /** Pause sheet: Resume / Restart / Campus plus settings. */
   pauseSheet(o: { title: string; settings: () => Settings; change: (k: keyof Settings, v: boolean) => void }): Promise<'resume' | 'restart' | 'campus'> {
     return new Promise((resolve) => {
-      const H = 26 + 3 * 30 + 8 + 5 * 24 + 8;
+      const H = 26 + 3 * 30 + 20 + 5 * 24 + 8;
       const ov: Overlay = {
         modal: true,
         draw: (ctx, _t, f) => {
           const r = this.cardRect(f, H);
           card(ctx, r);
           fill(ctx, r.x + 1, r.y + 1, r.w - 2, 22, PAL.ui.chip);
-          drawText(ctx, `PAUSED · ${o.title.toUpperCase()}`, r.x + 8, r.y + 8, PAL.marker[2]);
+          drawText(ctx, fitText(`Paused: ${o.title}`, r.w - 16), r.x + 8, r.y + 8, PAL.marker[2]);
+          // settings are visibly a separate group from the three actions
+          const sy = r.y + 28 + 3 * 30 + 2;
+          fill(ctx, r.x + 8, sy, r.w - 16, 1, PAL.path[1]);
+          drawText(ctx, 'Settings', r.x + 8, sy + 5, PAL.metal[0]);
         },
         hits: (f) => {
           const r = this.cardRect(f, H);
           const b = (i: number): Rect => ({ x: r.x + 8, y: r.y + 28 + i * 30, w: r.w - 16, h: 26 });
           return [
-            { id: 'p-resume', rect: b(0), label: 'Resume', variant: 'primary', onPress: () => done('resume') },
-            { id: 'p-restart', rect: b(1), label: 'Restart', variant: 'secondary', onPress: () => done('restart') },
-            { id: 'p-campus', rect: b(2), label: 'Back to campus', variant: 'secondary', onPress: () => done('campus') },
-            ...this.settingsHits(r, r.y + 28 + 3 * 30 + 6, o.settings(), o.change),
+            { id: 'p-resume', rect: b(0), label: '▶ Keep playing', variant: 'primary', onPress: () => done('resume') },
+            { id: 'p-restart', rect: b(1), label: 'Start this game again', variant: 'secondary', onPress: () => done('restart') },
+            { id: 'p-campus', rect: b(2), label: 'Leave to the campus', variant: 'secondary', onPress: () => done('campus') },
+            ...this.settingsHits(r, r.y + 28 + 3 * 30 + 18, o.settings(), o.change),
           ];
         },
       };
