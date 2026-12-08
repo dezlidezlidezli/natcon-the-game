@@ -16,7 +16,7 @@ import {
 } from '../../view/render';
 import { noise, tone } from '../../audio/index';
 import {
-  COG_MOTIONS, GOAL, LAYOUT, inCog, wanted,
+  COG_MOTIONS, GOAL, LAYOUT, inCog, signText, wanted,
   type CogInput, type CogState, type Ghost, type Sheet,
 } from './sim';
 
@@ -149,6 +149,8 @@ export function createCogView(host: ViewHost): MinigameView<CogState, CogInput> 
 
   // ------------------------------------------------------------ delegates (rebuilt per cog)
   let cast: { key: string; chars: Character[]; born: number } | null = null;
+  /** Each delegate's arms as built (holding papers), to restore after a cheer. */
+  const armBase = new Map<Character, [THREE.Euler, THREE.Euler]>();
   function ensureCast(s: Readonly<CogState>, t: number): Character[] {
     const key = s.seats.map((x) => x.faction).join(',');
     if (cast && cast.key === key) return cast.chars;
@@ -157,6 +159,7 @@ export function createCogView(host: ViewHost): MinigameView<CogState, CogInput> 
       const c = makeCharacter({ kind: st.faction, seed: host.seed * 7 + i, tag: null, pose: 'papers', scale: 1.25 });
       c.root.position.set(SEAT_X[i] as number, 0, SEAT_Z);
       scene.add(c.root);
+      armBase.set(c, [c.armL.rotation.clone(), c.armR.rotation.clone()]);
       return c;
     });
     cast = { key, chars, born: t };
@@ -174,7 +177,8 @@ export function createCogView(host: ViewHost): MinigameView<CogState, CogInput> 
     camera.position.set(TARGET.x, TARGET.y + Math.sin(PITCH) * DIST, TARGET.z + Math.cos(PITCH) * DIST);
     camera.lookAt(TARGET);
     const cx = f.stage.x + LAYOUT.cog.x;
-    const cy = f.stage.y + LAYOUT.cog.y;
+    // The scene sits 10 px higher than the cog, so the cog never covers the middle delegate's hands.
+    const cy = f.stage.y + LAYOUT.cog.y - 10;
     camera.setViewOffset(uiW, uiH, uiW / 2 - cx, uiH / 2 - cy, uiW, uiH);
     camera.updateProjectionMatrix();
   }
@@ -252,7 +256,7 @@ export function createCogView(host: ViewHost): MinigameView<CogState, CogInput> 
     panel(ctx, r, st.filled ? PAL.ui.paperDim : PAL.paper, { border: INK, lo: PAL.path[1] });
     fill(ctx, r.x + 1, r.y + 1, 7, r.h - 2, tab.c);
     fill(ctx, r.x + 8, r.y + 1, 1, r.h - 2, tab.d);
-    const words = wordsOf((COG_MOTIONS[st.motion] as { short: string }).short);
+    const words = wordsOf(signText(s, i));
     words.forEach((w, k) => {
       const tw = textWidth(w);
       drawText(ctx, w, Math.round(r.x + 9 + (r.w - 9 - tw) / 2), r.y + 3 + k * 11 + (words.length === 1 ? 5 : 0), st.filled ? PAL.metal[0] : INK);
@@ -326,6 +330,8 @@ export function createCogView(host: ViewHost): MinigameView<CogState, CogInput> 
 
   // ------------------------------------------------------------ render
   let lastCopy = -10;
+  /** The sim has taken its first step (the intro card and countdown are gone). */
+  let started = false;
 
   function render(s: Readonly<CogState>, _alpha: number, t: number): void {
     const ctx = host.ctx;
@@ -353,7 +359,18 @@ export function createCogView(host: ViewHost): MinigameView<CogState, CogInput> 
       // Only the delegate receiving a sheet reacts; at the very end everyone cheers once.
       const finale = s.cogs >= GOAL && s.phase !== 'play' && s.phaseTick > 18 && s.phaseTick < 70;
       const hop = s.tick - st.filledTick < 40;
-      c.pose = hop || finale ? 'cheer' : 'papers';
+      const pose = hop || finale ? 'cheer' : 'papers';
+      // The shared rig's 'papers' pose leaves the arms where 'cheer' put them (that kept delegates'
+      // arms up on the next cog once the cast stopped being rebuilt), so put them back ourselves.
+      if (pose !== 'cheer' && c.pose === 'cheer') {
+        const b = armBase.get(c);
+        if (b) {
+          c.armL.rotation.copy(b[0]);
+          c.armR.rotation.copy(b[1]);
+        }
+        c.body.position.y = 0;
+      }
+      c.pose = pose;
       c.update(t, speed);
     });
     host.gl().render(scene, camera);
@@ -397,8 +414,10 @@ export function createCogView(host: ViewHost): MinigameView<CogState, CogInput> 
       if (show) {
         const txt = 'SIGNED!';
         const w = textWidth(txt) * 2 + 10;
-        panel(ctx, { x: cogX - w / 2, y: cogY - 12, w, h: 22 }, PAL.ui.good, { border: INK, hi: PAL.flyer[4] });
-        drawText(ctx, txt, cogX - w / 2 + 5, cogY - 7, PAL.paper, { scale: 2 });
+        // above the cog, so its x/3 counter stays readable
+        const by = cogY - R - 24;
+        panel(ctx, { x: cogX - w / 2, y: by, w, h: 22 }, PAL.ui.good, { border: INK, hi: PAL.flyer[4] });
+        drawText(ctx, txt, cogX - w / 2 + 5, by + 5, PAL.paper, { scale: 2 });
       }
       // signature scribbles over the placards
       s.seats.forEach((_st, i) => {
@@ -413,7 +432,7 @@ export function createCogView(host: ViewHost): MinigameView<CogState, CogInput> 
     // Help (static outline + ghost hand): once at the start until the first touch, then only
     // after 5 s stuck without a correct drop (Calm, guide 0a).
     const stuck = s.tick - Math.max(s.lastGoodTick, s.lastActionTick) > 5 * STEP_HZ;
-    const hint = s.phase === 'play' && !s.fingerDown && (s.lastActionTick === 0 || stuck);
+    const hint = (started || s.tick > 0) && s.phase === 'play' && !s.fingerDown && (s.lastActionTick === 0 || stuck);
     for (let i = 0; i < 3; i++) {
       const sh = s.tray[i];
       if (!sh || s.grab?.slot === i) continue;
@@ -457,7 +476,9 @@ export function createCogView(host: ViewHost): MinigameView<CogState, CogInput> 
       }
     }
 
-    guideBar(ctx, s);
+    // The pinned line only while the round is actually being played (not under the intro card,
+    // the countdown, the closing beat or the result card).
+    if ((started || s.tick > 0) && s.phase !== 'done' && s.cogs < GOAL) guideBar(ctx, s);
 
   }
 
@@ -472,6 +493,7 @@ export function createCogView(host: ViewHost): MinigameView<CogState, CogInput> 
     fx(name, data, s) {
       const x = typeof data?.x === 'number' ? data.x : s.ptr.x;
       const y = typeof data?.y === 'number' ? data.y : s.ptr.y;
+      if (name === 'start') started = true;
       if (name === 'good') {
         if (!data?.last) host.kit.popup(x, y, `+${data?.pts ?? 10}`, 'good');
         host.kit.haptic('light');

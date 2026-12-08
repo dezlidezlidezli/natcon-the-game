@@ -260,6 +260,12 @@ export function seatFor(s: Readonly<CogState>, motion: number): number {
 }
 export const wanted = (s: Readonly<CogState>, sh: Sheet): boolean => seatFor(s, sh.motion) >= 0;
 
+/** The words on delegate i's sign. The view draws exactly this, so sign and want can never differ. */
+export function signText(s: Readonly<CogState>, i: number): string {
+  const st = s.seats[i];
+  return st ? (COG_MOTIONS[st.motion] as { short: string }).short : '';
+}
+
 export const inCog = (p: Pt): boolean => Math.hypot(p.x - LAYOUT.cog.x, p.y - LAYOUT.cog.y) <= LAYOUT.cog.dropR;
 
 /** Tray slot whose sheet is under p (ignoring `except`), or -1. */
@@ -515,6 +521,8 @@ export function stepCog(s: CogState, inputs: readonly CogInput[], ctx: MinigameC
     for (let k = 0; k < 3; k++) {
       const sh = s.tray[k];
       if (!sh) continue;
+      // Only decoys time out: a sheet a delegate is holding up never vanishes from under the player.
+      if (wanted(s, sh)) continue;
       sh.age++;
       if (sh.age >= sh.life) {
         s.tray[k] = null;

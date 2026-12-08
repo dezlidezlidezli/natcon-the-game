@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { contractProblems, runHeadless } from '../../sim/headless';
 import { FACTION_IDS } from '../../sim/ids';
 import { COG_MOTION_POOL } from '../../data/content/minigames';
-import { COG_MOTIONS, GOAL, GRADE_COGS, cogSim, wanted } from './sim';
+import { COG_MOTIONS, GOAL, GRADE_COGS, LAYOUT, cogSim, signText, wanted } from './sim';
 import { createContext } from '../../sim/headless';
 import { createRng } from '../../sim/rng';
 import { bots } from './bots';
@@ -114,8 +114,8 @@ describe('cog sim', () => {
       return n % 3 === 0 ? bots.win(s, rng, 0) : bots.fail(s, rng, 0);
     };
     grades.add(runHeadless(cogSim, { seed: 9, bot: clumsy }).result.grade);
-    // A slow player: one right sheet every 5 s signs two cogs before the backstop.
-    const slow: typeof bots.win = (s, rng, tick) => (tick % 300 === 299 ? bots.win(s, rng, 0) : []);
+    // A slow player: one right sheet every 7 s signs two cogs before the backstop.
+    const slow: typeof bots.win = (s, rng, tick) => (tick % 420 === 419 ? bots.win(s, rng, 0) : []);
     grades.add(runHeadless(cogSim, { seed: 9, bot: slow }).result.grade);
     expect([...grades].sort()).toEqual(['amended', 'carried', 'lapsed', 'unanimous']);
   });
@@ -204,6 +204,49 @@ describe('cog sim', () => {
         expect(n).toBeLessThanOrEqual(s.cogs === 0 ? 2 : 1);
         if (s.tray.every((sh) => sh !== null)) expect(n).toBeGreaterThanOrEqual(1);
       }
+    }
+  });
+
+  it('on every cog, each visible sign is a current want, and its matching sheet is accepted and ticks it', () => {
+    const cog = { x: LAYOUT.cog.x, y: LAYOUT.cog.y };
+    const text = (m: number): string => (COG_MOTIONS[m] as { short: string }).short;
+    for (let seed = 1; seed <= 20; seed++) {
+      const ctx = createContext(seed, FACTION_IDS[seed % FACTION_IDS.length]!);
+      const s = cogSim.init(ctx);
+      const perCog = [0, 0, 0];
+      let tick = 0;
+      while (!cogSim.done(s)) {
+        let inputs: Parameters<typeof cogSim.step>[1] = [];
+        if (s.phase === 'play') {
+          // what the player reads: the sign words (the view draws signText) and the sheet words
+          for (let i = 0; i < 3; i++) {
+            const st = s.seats[i]!;
+            if (st.filled) continue;
+            expect(signText(s, i), `seed ${seed}`).toBe(text(st.motion));
+          }
+          if (tick % 45 === 0) {
+            const i = [0, 1, 2].find((k) => !s.seats[k]!.filled && s.tray.some((sh) => sh && text(sh.motion) === signText(s, k)));
+            if (i !== undefined) {
+              const slot = s.tray.findIndex((sh) => sh && text(sh.motion) === signText(s, i));
+              const r = LAYOUT.tray[slot]!;
+              const before = { correct: s.correct, wrong: s.wrong, cogs: s.cogs };
+              const c = { x: r.x + r.w / 2, y: r.y + r.h / 2 };
+              cogSim.step(s, [{ t: 'down', ...c }, { t: 'move', ...cog }, { t: 'up', ...cog }], ctx);
+              tick++;
+              expect(s.wrong, `seed ${seed}`).toBe(before.wrong);
+              expect(s.correct, `seed ${seed}`).toBe(before.correct + 1);
+              expect(s.cogs > before.cogs || s.seats[i]!.filled, `seed ${seed}`).toBe(true);
+              perCog[before.cogs]!++;
+              continue;
+            }
+          }
+        }
+        cogSim.step(s, inputs, ctx);
+        inputs = [];
+        tick++;
+      }
+      expect(s.cogs, `seed ${seed}`).toBe(GOAL);
+      expect(perCog, `seed ${seed}`).toEqual([3, 3, 3]);
     }
   });
 });
