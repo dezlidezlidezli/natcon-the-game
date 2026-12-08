@@ -66,3 +66,5 @@ North to south:
   no progression, no increasing difficulty. Most players won't engage deeply, so everything is open
   at once and playable in a couple of minutes.
 - Approved by the owner: the NatCon bingo card and collectibles.
+- Art style chosen by the owner: late-90s low-res 3D (`concepts/retro/`). Known weakness to fix in
+  the design language: factions are hard to tell apart at hub zoom and small lettering smudges.
