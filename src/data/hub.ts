@@ -260,7 +260,7 @@ export const PROPS: readonly PropDef[] = [
   { kind: 'shelter', x: -17.5, z: -24.6 },
   { kind: 'bbq', x: 10, z: -31.5 },
   { kind: 'picnic', x: -2, z: -27 },
-  { kind: 'bench', x: -8.6, z: 3.2 }, { kind: 'bench', x: 9.8, z: -3.4 }, { kind: 'bench', x: -12, z: 19.4 },
+  { kind: 'bench', x: -8.6, z: 3.2 }, { kind: 'bench', x: -12, z: 19.4 },
   { kind: 'bin', x: -7.6, z: 14.6 }, { kind: 'bin', x: 8.6, z: -21.9 },
   { kind: 'board', x: 19.3, z: 33.4 },
   { kind: 'board', x: -3.5, z: -25.2 },
@@ -285,7 +285,7 @@ export function propSolid(p: PropDef): Box | Circle | null {
     case 'rock':
       return { x: p.x, z: p.z, r: 0.8 };
     case 'bench':
-      return bx(2.2, 0.7);
+      return bx(2.4, 0.9);
     case 'bin':
       return { x: p.x, z: p.z, r: 0.35 };
     case 'car':
@@ -345,7 +345,16 @@ let solidCache: Solids | null = null;
 export function solids(): Solids {
   if (solidCache) return solidCache;
   const boxes: Box[] = [...hedges(), ...paddockFence(), ...CHANNEL];
-  for (const b of BUILDINGS) boxes.push({ x0: b.x - b.w / 2, z0: b.z - b.d / 2, x1: b.x + b.w / 2, z1: b.z + b.d / 2 });
+  for (const b of BUILDINGS) {
+    boxes.push({ x0: b.x - b.w / 2, z0: b.z - b.d / 2, x1: b.x + b.w / 2, z1: b.z + b.d / 2 });
+    // door frames, porches and sliding leaves stand proud of the wall: solid too
+    for (const d of b.doors) {
+      if (d.face === 'front') {
+        const out = d.label === 'side' ? 0.5 : 0.45;
+        boxes.push({ x0: b.x + d.at - 1.5, z0: b.z + b.d / 2, x1: b.x + d.at + 1.5, z1: b.z + b.d / 2 + out });
+      } else boxes.push({ x0: b.x + b.w / 2, z0: b.z + d.at - 1.5, x1: b.x + b.w / 2 + 0.45, z1: b.z + d.at + 1.5 });
+    }
+  }
   const circles: Circle[] = [];
   for (const p of PROPS) {
     const s = propSolid(p);

@@ -20,7 +20,6 @@ import { GRADE_LABELS } from '../sim/minigame';
 import type { FactionId, MinigameId } from '../sim/ids';
 import type { Look } from '../sim/save';
 import { loadSave } from '../view/store';
-import { session } from '../view/session';
 import { createRng } from '../sim/rng';
 import { bestGrade, currentCard, KIT_ON_MAP } from './meta';
 import { isTicked } from './bingo';
@@ -180,7 +179,30 @@ const LOOK_LABELS = ['Skin', 'Hair', 'Style', 'Specs'] as const;
  * One screen: faction tiles, optional name and look, and two ways in. "Just play" picks a
  * faction at random. `onChange` updates the 3D preview.
  */
-export function setupScreen(app: App, init: SetupState, onChange: (s: SetupState) => void, onDone: (s: SetupState) => void): Screen {
+/** One plain line per faction (what it is, not the joke). */
+const PLAIN: Record<string, string> = {
+  left: 'A big left-leaning student group.',
+  unity: 'A large, well-organised student group.',
+  salt: 'A small, very loud activist group.',
+  grassroots: 'Independents, no big group behind them.',
+  regional: 'From a small campus a long way away.',
+  observer: 'Your first conference: here to watch.',
+  media: 'Here to report on it, not to vote.',
+  liberal: 'The only conservative in the room.',
+};
+
+/** First run: one big Play; everything else sits behind "Choose your delegate". */
+function quickLayout(f: Frame): { panel: Rect; play: Rect; choose: Rect } {
+  const s = f.uiSafe;
+  const w = Math.min(s.w, 170);
+  const x = Math.floor(s.x + (s.w - w) / 2);
+  const H = 96;
+  const y = s.y + s.h - H - 6;
+  return { panel: { x, y, w, h: H }, play: { x: x + 8, y: y + 20, w: w - 16, h: 38 }, choose: { x: x + 8, y: y + 64, w: w - 16, h: 24 } };
+}
+
+export function setupScreen(app: App, init: SetupState, detailedAtStart: boolean, onChange: (s: SetupState) => void, onDone: (s: SetupState) => void): Screen {
+  let detailed = detailedAtStart;
   const st: SetupState = { faction: init.faction, name: init.name, look: { ...init.look } };
   let rolls = (Date.now() & 0xffff) >>> 0;
   const input = document.createElement('input');
@@ -220,6 +242,14 @@ export function setupScreen(app: App, init: SetupState, onChange: (s: SetupState
   const sc = pushScreen(app, {
     modal: false,
     draw: (ctx, _t, f) => {
+      if (!detailed) {
+        input.style.left = '-9999px';
+        const Q = quickLayout(f);
+        card(ctx, Q.panel);
+        fill(ctx, Q.panel.x + 1, Q.panel.y + 1, Q.panel.w - 2, 14, PAL.unity[0]);
+        drawText(ctx, 'Welcome to the conference', Q.panel.x + 6, Q.panel.y + 4, PAL.paper);
+        return;
+      }
       const L = setupLayout(f);
       // place the DOM input over the drawn field
       const k = f.ui.css;
@@ -232,6 +262,13 @@ export function setupScreen(app: App, init: SetupState, onChange: (s: SetupState
       drawText(ctx, 'Who are you here with?', L.panel.x + 6, L.panel.y + 4, PAL.paper);
     },
     hits: (f) => {
+      if (!detailed) {
+        const Q = quickLayout(f);
+        return [
+          { id: 'su-play', rect: Q.play, label: 'Play', variant: 'primary', onPress: () => finish(true) },
+          { id: 'su-choose', rect: Q.choose, label: 'Choose your delegate', variant: 'secondary', onPress: () => { detailed = true; } },
+        ];
+      }
       const L = setupLayout(f);
       const hs: HitSpec[] = [];
       SETUP_ORDER.main.forEach((id, i) => hs.push({ id: `su-${id}`, rect: L.main[i] as Rect, label: FACTION_BY_ID.get(id)?.short ?? id, variant: tileVariant(id), onPress: () => pick(id) }));
@@ -249,6 +286,7 @@ export function setupScreen(app: App, init: SetupState, onChange: (s: SetupState
       return hs;
     },
     top: (ctx, t, f) => {
+      if (!detailed) return;
       const L = setupLayout(f);
       // colour swatches on the faction tiles (silhouette colour blocks)
       const sw = (r: Rect, id: string): void => {
@@ -265,7 +303,7 @@ export function setupScreen(app: App, init: SetupState, onChange: (s: SetupState
       });
       // tagline of the chosen faction
       const fac = st.faction ? FACTION_BY_ID.get(st.faction) : null;
-      const line = fac ? `${fac.name}: ${fac.tagline}` : SETUP.subtitle.replace(/^Who are you here with\?\s*/, '');
+      const line = fac ? `${fac.name}: ${PLAIN[fac.id] ?? fac.tagline}` : 'Pick a group. You can change it later in Menu.';
       wrapText(line, L.panel.w - 12).slice(0, 2).forEach((l, i) => drawText(ctx, l, L.panel.x + 6, L.tagY + i * 10, fac ? INK : PAL.metal[0]));
       // the name field
       panel(ctx, L.name, PAL.ui.paperDim, { border: INK });
@@ -320,7 +358,7 @@ export function menuScreen(app: App, a: MenuActions): Screen {
       fill(ctx, r.x + 1, r.y + 1, r.w - 2, 22, PAL.ui.chip);
       drawText(ctx, 'MENU', r.x + 8, r.y + 8, PAL.marker[2]);
       // Numbers and Deposit live here, not on the walking screen (calm)
-      drawText(ctx, `Numbers ${loadSave().numbers.toLocaleString('en-AU')} · Deposit $${session.deposit}`, r.x + 8, r.y + 27, PAL.metal[0]);
+      drawText(ctx, 'Paused', r.x + 8, r.y + 27, PAL.metal[0]);
     },
     hits: (f) => {
       const r = rectFor(f);

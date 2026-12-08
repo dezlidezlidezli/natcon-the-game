@@ -17,6 +17,7 @@ import { TEX, GROUND, bench, blobShadow as baseShadow, doorMarker, noticeboard, 
 import { col, flat, proud, step } from '../view/render/materials';
 import { boxWorldUV, decalTex, px, rect, worldTex } from '../view/render/textures';
 import { FadeBoxes, bakeLocal, bakeStatic } from './bake';
+import { DOOR_LOOK } from './doorlook';
 
 export interface DoorHandle {
   def: DoorDef;
@@ -332,7 +333,8 @@ function buildBuilding(b: BuildingDef, fade: FadeBoxes): BuiltBuilding {
     // frame, dark interior, two sliding glass leaves, a marker-yellow lintel
     addBox(dg, 2.9, 3.1, 0.18, frame, 0, 1.55, 0.06);
     addBox(dg, 2.3, 2.6, 0.2, col(INK), 0, 1.3, 0.1);
-    addBox(dg, 2.9, 0.28, 0.3, flat({ color: hex(PAL.marker[2]) }), 0, 2.95, 0.16);
+    // the awning over each door wears that door's own colour
+    addBox(dg, 3.3, 0.32, 0.7, flat({ color: hex(DOOR_LOOK[d.minigame].col) }), 0, 3.0, 0.36);
     const leafM = col(PAL.glass[2]);
     // each sliding leaf (glass + edge bar) is baked into one mesh after the building is marked
     const lf = new THREE.Group();
@@ -477,7 +479,7 @@ function doorDressing(d: DoorDef, roofH: number, marker: DoorMarker): { root: TH
       if (k !== key) {
         key = k;
         const grey = st === 'soon';
-        boardM.color.setHex(grey ? GREY : target ? BRIGHT[0]! : SOFT);
+        boardM.color.setHex(grey ? GREY : hex(DOOR_LOOK[d.minigame].col));
         glowM.color.setHex(grey ? GREY : target ? BRIGHT[0]! : SOFT);
         lock.visible = grey;
         marker.root.visible = !grey;
@@ -921,7 +923,7 @@ export function buildWorld(): World {
     {
       // an arch facing the camera: two posts and a beam with the place's name
       for (const sx of [-1.3, 1.3]) addBox(g, 0.22, 3.0, 0.22, wood, sx, 1.5, 0);
-      addBox(g, 3.0, 0.5, 0.2, col(PAL.wood[0]), 0, 2.9, 0);
+      addBox(g, 3.0, 0.5, 0.2, col(DOOR_LOOK[d.minigame].col), 0, 2.9, 0);
       const a = new THREE.Object3D();
       a.position.set(0, 2.9, 0.2);
       g.add(a);
@@ -1022,6 +1024,7 @@ export function buildWorld(): World {
     update(t) {
       // static water and pickups: nothing in the world animates on its own
       for (const f of animated) f(t);
+      fade.tick(t);
     },
     dispose() {
       scene.traverse((o) => {

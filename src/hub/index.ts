@@ -34,6 +34,7 @@ import { DOOR_CARD } from '../data/content/ui';
 import { KIT_COPY } from '../data/content/collectibles';
 import { buildWorld, type DoorHandle } from './world';
 import { drawCrumbs, drawLabels, projectTo, type Label } from './labels';
+import { DOOR_LOOK } from './doorlook';
 import { HUB_SHADOW_Y, makeNpcs, makeVoices, pickBark, speakersFor, stepNpcs, type Npc, type Speaker } from './npcs';
 import { installMeta, collectKit, kitComplete, onNotice, bestGrade, KIT_ON_MAP } from './meta';
 import { screenExtraHits, bingoScreen, kitScreen, mapScreen, menuScreen, setupScreen, titleFor, titleScreen, type Screen, type SetupState } from './screens';
@@ -381,7 +382,7 @@ export function startHub(app: App): void {
     const p = loadSave().profile;
     return { faction: p.faction, name: p.name, look: { ...p.look } };
   };
-  function openSetup(): void {
+  function openSetup(detailed = false): void {
     mode = 'setup';
     releaseStick();
     const st0 = setupState();
@@ -391,6 +392,7 @@ export function startHub(app: App): void {
     screen = setupScreen(
       app,
       st0,
+      detailed,
       (st) => {
         const k = st.faction ?? faction;
         const lk = JSON.stringify(st.look);
@@ -437,7 +439,7 @@ export function startHub(app: App): void {
       },
       setup: () => {
         screen = null;
-        openSetup();
+        openSetup(true);
       },
       install: installEntryVisible() ? () => void openInstallHelp() : null,
       saveCode: () => {
@@ -604,12 +606,12 @@ export function startHub(app: App): void {
   function hudButtons(): void {
     const s = app.frame.uiSafe;
     const left = getSettings().leftHand;
-    const bw = 36;
+    const bw = 40;
     const r1: Rect = { x: s.x + s.w - bw * 2 - 3, y: s.y, w: bw, h: 24 };
     const r2: Rect = { x: s.x + s.w - bw, y: s.y, w: bw, h: 24 };
     const [mapR, menuR] = left ? [r2, r1] : [r1, r2];
     hudHits = [
-      { id: 'hub-map', rect: mapR, label: 'Map', variant: 'secondary', onPress: () => openMap() },
+      { id: 'hub-map', rect: mapR, label: 'Games', variant: 'secondary', onPress: () => openMap() },
       { id: 'hub-menu', rect: menuR, label: 'Menu', variant: 'ghost', onPress: () => openMenu() },
     ];
   }
@@ -629,19 +631,22 @@ export function startHub(app: App): void {
     return out;
   }
 
+  /** The guide arrow at the screen edge: chunky, ink-outlined, the one thing on the HUD that moves. */
   function drawArrow(c: CanvasRenderingContext2D, x: number, y: number, ang: number, bob: number): void {
     const dx = Math.cos(ang);
     const dy = Math.sin(ang);
-    const tipX = x + dx * (6 + bob);
-    const tipY = y + dy * (6 + bob);
+    const tipX = x + dx * (bob - 2);
+    const tipY = y + dy * (bob - 2);
+    // head (a wide triangle) and a short shaft, ink first then marker yellow inside
     for (let k = 0; k < 2; k++) {
-      const s = k === 0 ? 10 : 7;
-      c.fillStyle = k === 0 ? INK : PAL.marker[2];
-      for (let i = 0; i <= s; i++) {
-        const bx = tipX - dx * (i + (k ? 1.5 : 0));
-        const by = tipY - dy * (i + (k ? 1.5 : 0));
-        const half = Math.round(i * 0.6);
-        for (let j = -half; j <= half; j++) c.fillRect(Math.round(bx - dy * j), Math.round(by + dx * j), 1, 1);
+      const inset = k ? 2 : 0;
+      c.fillStyle = k === 0 ? INK : PAL.marker[1];
+      for (let i = inset; i <= 14 - inset; i++) {
+        const half = Math.round(i * 0.75) - inset;
+        for (let j = -half; j <= half; j++) c.fillRect(Math.round(tipX - dx * i - dy * j), Math.round(tipY - dy * i + dx * j), 2, 2);
+      }
+      for (let i = 14; i <= 24 - inset; i++) {
+        for (let j = -4 + inset; j <= 4 - inset; j++) c.fillRect(Math.round(tipX - dx * i - dy * j), Math.round(tipY - dy * i + dx * j), 2, 2);
       }
     }
   }
@@ -659,40 +664,27 @@ export function startHub(app: App): void {
       const txt = `${label(gid)} ▶ ${metres} m`;
       chip(c, s.x, s.y + 4, txt, { fill: PAL.marker[1], hi: PAL.marker[2], fg: INK });
       tmpV.set(d.x, 1, d.z);
-      const p = projectTo(tmpV, camera, f.ui.W, f.ui.H);
-      if (p && (p[0] < s.x + 4 || p[0] > s.x + s.w - 4 || p[1] < s.y + 30 || p[1] > s.y + s.h - 4)) {
+      const pt = projectTo(tmpV, camera, f.ui.W, f.ui.H);
+      // past the far plane the door does not project: aim at a point 12 m along the way instead
+      const dd = Math.hypot(d.x - P.x, d.z - P.z) || 1;
+      const kk = Math.min(1, 12 / dd);
+      tmpV.set(P.x + (d.x - P.x) * kk, 1, P.z + (d.z - P.z) * kk);
+      const p = pt ?? projectTo(tmpV, camera, f.ui.W, f.ui.H);
+      if (p && (!pt || p[0] < s.x + 4 || p[0] > s.x + s.w - 4 || p[1] < s.y + 30 || p[1] > s.y + s.h - 4)) {
         const cx = s.x + s.w / 2;
         const cy = s.y + s.h / 2;
         const ang = Math.atan2(p[1] - cy, p[0] - cx);
-        const kx = Math.abs(Math.cos(ang)) > 1e-3 ? (s.w / 2 - 12) / Math.abs(Math.cos(ang)) : 1e9;
-        const ky = Math.abs(Math.sin(ang)) > 1e-3 ? (s.h / 2 - 30) / Math.abs(Math.sin(ang)) : 1e9;
+        const kx = Math.abs(Math.cos(ang)) > 1e-3 ? (s.w / 2 - 8) / Math.abs(Math.cos(ang)) : 1e9;
+        const ky = Math.abs(Math.sin(ang)) > 1e-3 ? (s.h / 2 - 34) / Math.abs(Math.sin(ang)) : 1e9;
         const k = Math.min(kx, ky);
-        drawArrow(c, Math.round(cx + Math.cos(ang) * k), Math.round(cy + Math.sin(ang) * k), ang, 0);
+        const bob = getSettings().reduceMotion ? 0 : Math.round(Math.sin(_t * 4) * 2 + 2);
+        drawArrow(c, Math.round(cx + Math.cos(ang) * k), Math.round(cy + Math.sin(ang) * k), ang, bob);
       }
     }
-    // small edge pips for other doors within ~25 m that are off screen, so players discover them
-    for (const d of DOORS) {
-      if (d.minigame === gid) continue;
-      if (Math.hypot(d.x - P.x, d.z - P.z) > 25) continue;
-      tmpV.set(d.x, 2, d.z - 1.7);
-      const p = projectTo(tmpV, camera, f.ui.W, f.ui.H);
-      if (!p) continue;
-      const x0 = s.x + 3;
-      const x1 = s.x + s.w - 4;
-      const y0 = s.y + 30;
-      const y1 = s.y + s.h - 4;
-      if (p[0] >= x0 && p[0] <= x1 && p[1] >= y0 && p[1] <= y1) continue;
-      const px2 = Math.round(Math.max(x0, Math.min(x1, p[0])));
-      const py2 = Math.round(Math.max(y0, Math.min(y1, p[1])));
-      const fillC = isBuilt(d.minigame) ? PAL.marker[2] : PAL.metal[1];
-      c.fillStyle = INK;
-      for (let dy = -3; dy <= 3; dy++) c.fillRect(px2 - (3 - Math.abs(dy)), py2 + dy, (3 - Math.abs(dy)) * 2 + 1, 1);
-      c.fillStyle = fillC;
-      for (let dy = -2; dy <= 2; dy++) c.fillRect(px2 - (2 - Math.abs(dy)), py2 + dy, (2 - Math.abs(dy)) * 2 + 1, 1);
-    }
     // door card near a door
+    // only as the enter prompt, standing in a door's ring (the sign carries the name otherwise)
     let near: DoorDef | null = null;
-    let nd = 4;
+    let nd = TRIGGER_R;
     for (const d of DOORS) {
       const dd = Math.hypot(d.x - P.x, d.z - P.z);
       if (dd < nd) {
@@ -708,7 +700,7 @@ export function startHub(app: App): void {
       const g = bestGrade(id);
       const gl = g ? (g === 'amended' ? 'Amended' : g[0]!.toUpperCase() + g.slice(1)) : '';
       // small and quiet: one line, only right by the door
-      const txt = `${label(id)} · ${!built ? 'Soon' : gl || (best !== undefined ? `Best ${best}` : 'New')}`;
+      const txt = !built ? `${label(id)} · opening soon` : `Enter ${label(id)} · ${gl || (best !== undefined ? `best ${best}` : 'new')}`;
       const w = Math.min(s.w, textWidth(txt) + 12);
       const r = { x: Math.floor(s.x + (s.w - w) / 2), y: s.y + s.h - (hintOn ? 70 : 22), w, h: 16 };
       panel(c, r, PAL.paper, { hi: PAL.path[3], lo: PAL.path[1] });
@@ -1066,14 +1058,13 @@ export function startHub(app: App): void {
             nearest = id;
           }
         }
-        if (mode === 'walk' && nearD < 4) nearest = null;
         for (const [id, h] of world.doors) {
           if (id !== nearest) continue;
           const played = (sv.plays[id] ?? 0) > 0;
           const soon = !isBuilt(id);
           // fixed priority (door order), so labels never swap places from frame to frame
           const order = DOOR_ORDER.indexOf(id);
-          labels.push({ kind: 'door', anchor: h.tagAnchor, text: soon ? `${label(id)} · SOON` : played ? `${label(id)} ✓` : label(id), prio: 70 - order, dim: soon });
+          labels.push({ kind: 'door', anchor: h.tagAnchor, text: soon ? `${label(id)} · SOON` : played ? `${label(id)} ✓` : label(id), prio: 70 - order, dim: soon, look: DOOR_LOOK[id] });
         }
         // no NPC faction tags: the one bubble sits on its speaker
         if (bubble) labels.push({ kind: 'bubble', anchor: bubble.anchor, text: bubble.text, prio: 100 });

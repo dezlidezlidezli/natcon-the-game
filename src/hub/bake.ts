@@ -17,59 +17,97 @@ import { flat, step } from '../view/render/materials';
 
 export const FADE_SLOTS = 6;
 
-/** Shared uniforms: up to FADE_SLOTS boxes (x0, z0, x1, z1) with a top height each. */
+/**
+ * Shared uniforms: up to FADE_SLOTS boxes (x0, z0, x1, z1), a top height and an opacity each.
+ * A fading box eases to FADE_ALPHA (smooth see-through, no dither) and back; a "full" box hides
+ * what is inside it outright (a closed door leaf while its moving copy slides).
+ */
+export const FADE_ALPHA = 0.25;
 export class FadeBoxes {
   readonly boxes = { value: Array.from({ length: FADE_SLOTS }, () => new THREE.Vector4(1, 1, -1, -1)) };
   readonly tops = { value: new Array<number>(FADE_SLOTS).fill(-1) };
+  readonly alphas = { value: new Array<number>(FADE_SLOTS).fill(1) };
   private owner: (object | null)[] = new Array<object | null>(FADE_SLOTS).fill(null);
+  private want = new Array<number>(FADE_SLOTS).fill(1);
+  private last = 0;
 
   /** Turn a box on or off for `who`; returns false when every slot is taken. */
   set(who: object, on: boolean, b: { x0: number; z0: number; x1: number; z1: number; y1: number }, full = false): boolean {
     const i = this.owner.indexOf(who);
     if (!on) {
       if (i >= 0) {
-        this.owner[i] = null;
-        this.boxes.value[i]!.set(1, 1, -1, -1);
-        this.tops.value[i] = -1;
+        if (full) this.free(i);
+        else this.want[i] = 1; // eases back, then frees the slot
       }
       return true;
     }
-    if (i >= 0) return true;
+    if (i >= 0) {
+      this.want[i] = FADE_ALPHA;
+      return true;
+    }
     const j = this.owner.indexOf(null);
     if (j < 0) return false;
     this.owner[j] = who;
     this.boxes.value[j]!.set(b.x0, b.z0, b.x1, b.z1);
     this.tops.value[j] = b.y1 + (full ? 1000 : 0);
+    this.want[j] = full ? 1 : FADE_ALPHA;
+    this.alphas.value[j] = 1;
     return true;
+  }
+
+  private free(i: number): void {
+    this.owner[i] = null;
+    this.boxes.value[i]!.set(1, 1, -1, -1);
+    this.tops.value[i] = -1;
+    this.alphas.value[i] = 1;
+    this.want[i] = 1;
+  }
+
+  /** Ease the opacities (about a quarter of a second each way). */
+  tick(t: number): void {
+    const dt = this.last ? Math.min(0.1, Math.max(0, t - this.last)) : 0;
+    this.last = t;
+    for (let i = 0; i < FADE_SLOTS; i++) {
+      if (!this.owner[i] || this.tops.value[i]! > 500) continue;
+      const a = this.alphas.value[i]!;
+      const w = this.want[i]!;
+      const n = w < a ? Math.max(w, a - dt * 3) : Math.min(w, a + dt * 3);
+      this.alphas.value[i] = n;
+      if (w === 1 && n >= 1) this.free(i);
+    }
   }
 }
 
 const FADE_VERT_HEAD = 'varying vec3 vFadeW;\n';
 const FADE_VERT = '\nvFadeW = (modelMatrix * vec4(transformed, 1.0)).xyz;';
-const FADE_FRAG_HEAD = `uniform vec4 uFadeB[${FADE_SLOTS}]; uniform float uFadeY[${FADE_SLOTS}]; varying vec3 vFadeW;\n`;
-// a top above 500 means "hide fully" (top - 1000), else a screen-door checkerboard
+const FADE_FRAG_HEAD = `uniform vec4 uFadeB[${FADE_SLOTS}]; uniform float uFadeY[${FADE_SLOTS}]; uniform float uFadeA[${FADE_SLOTS}]; varying vec3 vFadeW;\n`;
+// a top above 500 means "hide fully" (top - 1000); otherwise the box's opacity applies
 const FADE_FRAG = `
-  {
-    bool ck = mod(floor(gl_FragCoord.x) + floor(gl_FragCoord.y), 2.0) > 0.5;
-    for (int i = 0; i < ${FADE_SLOTS}; i++) {
-      vec4 b = uFadeB[i];
-      float top = uFadeY[i];
-      bool full = top > 500.0;
-      if (full) top -= 1000.0;
-      if ((full ? vFadeW.y > 0.1 : ck) && vFadeW.x > b.x && vFadeW.x < b.z && vFadeW.z > b.y && vFadeW.z < b.w && vFadeW.y < top) discard;
+  float ncA = 1.0;
+  for (int i = 0; i < ${FADE_SLOTS}; i++) {
+    vec4 b = uFadeB[i];
+    float top = uFadeY[i];
+    bool full = top > 500.0;
+    if (full) top -= 1000.0;
+    if (vFadeW.x > b.x && vFadeW.x < b.z && vFadeW.z > b.y && vFadeW.z < b.w && vFadeW.y < top) {
+      if (full) { if (vFadeW.y > 0.1) discard; }
+      else ncA = min(ncA, uFadeA[i]);
     }
   }`;
 
 /** A clone of `m` that also screen-doors wherever a fade box is on (and, given an atlas, samples it). */
 export function fadeable<M extends THREE.Material>(m: M, fade: FadeBoxes, atlas: Atlas | null = null): M {
   const c = m.clone() as M;
+  // drawn in the blended pass (after characters) so a faded region shows what it covers
+  c.transparent = true;
   const base = m.onBeforeCompile.bind(m);
   c.onBeforeCompile = (sh, r) => {
     base(sh, r);
     sh.uniforms.uFadeB = fade.boxes;
     sh.uniforms.uFadeY = fade.tops;
+    sh.uniforms.uFadeA = fade.alphas;
     let vs = FADE_VERT_HEAD + sh.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>' + FADE_VERT + (atlas ? ATLAS_VERT : ''));
-    let fs = FADE_FRAG_HEAD + sh.fragmentShader.replace('void main() {', 'void main() {' + FADE_FRAG);
+    let fs = FADE_FRAG_HEAD + sh.fragmentShader.replace('void main() {', 'void main() {' + FADE_FRAG).replace('#include <opaque_fragment>', '#include <opaque_fragment>\n  gl_FragColor.a *= ncA;');
     if (atlas) {
       sh.uniforms.uAtlas = atlas.uniform;
       sh.uniforms.uAtlasSize = atlas.size;
@@ -79,7 +117,7 @@ export function fadeable<M extends THREE.Material>(m: M, fade: FadeBoxes, atlas:
     sh.vertexShader = vs;
     sh.fragmentShader = fs;
   };
-  c.customProgramCacheKey = () => (atlas ? 'hubfade2a' : 'hubfade2');
+  c.customProgramCacheKey = () => (atlas ? 'hubfade3a' : 'hubfade3');
   return c;
 }
 
@@ -357,6 +395,8 @@ export function bakeStatic(scene: THREE.Scene, fade: FadeBoxes, cell = 24): { me
     m.updateMatrix();
     if (first.mask) LowResPipeline.mark(m, first.mask.id, first.mask.prio);
     else m.userData.noMask = true;
+    // ground first in the blended pass, so a faded building shows the ground behind it
+    m.renderOrder = !first.mask || GROUND_IDS.has(first.mask.id) ? -1 : 0;
     scene.add(m);
     meshes++;
     parts += list.length;

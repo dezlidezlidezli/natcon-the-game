@@ -10,7 +10,7 @@
 // A sessionStorage flag stops reload loops. Updates are checked at launch, on becoming visible
 // (at most once a minute), every 30 minutes while visible, and when coming back online.
 
-import { button, card, el, text, toast } from './ui';
+import { button, card, el, text } from './ui';
 
 const RELOAD_FLAG = 'natcon.pwa.reloadAt';
 const LONG_BREAK_MS = 10 * 60_000;
@@ -117,7 +117,6 @@ function watchInstalling(w: ServiceWorker | null): void {
     if (w.state !== 'installed') return;
     // Only an update waits; the very first install activates straight away.
     if (navigator.serviceWorker.controller) markUpdateReady();
-    else toast('offline', 'Ready to play offline.');
   });
 }
 

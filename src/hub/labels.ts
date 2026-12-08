@@ -10,6 +10,7 @@ import { BODY, drawText, textWidth, wrapText } from '../view/render/font';
 import { pixelPanel, placeLabel } from '../view/render/tags';
 import type { PixelLayer } from '../view/render/layer';
 import type { TagSpec } from '../view/render/looks';
+import { drawIcon, type DoorLook } from './doorlook';
 
 export interface Rect {
   x: number;
@@ -31,6 +32,8 @@ export interface Label {
   prio: number;
   /** Door tags: greyed for "Opening soon" doors. */
   dim?: boolean;
+  /** Door tags: the door's own colour and icon. */
+  look?: DoorLook;
 }
 
 const v = new THREE.Vector3();
@@ -94,7 +97,8 @@ export function drawLabels(
       lines.forEach((s, i) => drawText(ctx, s, r.x + 4, r.y + 3 + i * 10, INK));
       continue;
     }
-    const w = Math.max(textWidth(l.text, BODY), l.sub ? textWidth(l.sub, BODY) : 0) + 6;
+    const iconW = l.kind === 'door' && l.look ? 10 : 0;
+    const w = Math.max(textWidth(l.text, BODY), l.sub ? textWidth(l.sub, BODY) : 0) + 6 + iconW;
     const h = l.sub ? 21 : 11;
     const r = placeLabel(p[0] - (w >> 1), l.kind === 'name' ? p[1] - h - 2 : p[1] - (h >> 1), w, h, placed, bounds);
     if (!r) continue;
@@ -104,8 +108,10 @@ export function drawLabels(
     switch (l.kind) {
       case 'door':
         if (l.dim) pixelPanel(ctx, x, y, w, h, PAL.metal[1], PAL.metal[2], PAL.metal[0]);
+        else if (l.look) pixelPanel(ctx, x, y, w, h, l.look.col);
         else pixelPanel(ctx, x, y, w, h, PAL.marker[2], PAL.marker[3], PAL.marker[0]);
-        drawText(ctx, l.text, x + 3, y + 2, INK);
+        if (l.look) drawIcon(ctx, l.look.icon, x + 3, y + 2, l.dim ? PAL.metal[0] : INK, PAL.paper);
+        drawText(ctx, l.text, x + 3 + iconW, y + 2, l.dim || !l.look ? INK : l.look.fg);
         if (l.sub) drawText(ctx, l.sub, x + 3, y + 12, l.dim ? PAL.metal[0] : PAL.ui.accentDark);
         break;
       case 'sign':
@@ -149,7 +155,7 @@ export function drawCrumbs(layer: PixelLayer, camera: THREE.Camera, pts: readonl
     tmp.set(q.x, 0.05, q.z);
     const p = projectTo(tmp, camera, layer.W, layer.H);
     if (!p) return;
-    const big = false; // calm: small static dots
+    const big = true; // static, but big enough to follow
     void phase;
     void i;
     const r = big ? 2 : 1;
