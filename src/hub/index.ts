@@ -28,7 +28,7 @@ import { chip, panel, type Rect } from '../view/kit/draw';
 import type { HitSpec } from '../view/kit/ui';
 import { play, tone, noise } from '../audio/index';
 import { haptic } from '../view/kit/haptics';
-import { installEntryVisible, notifyGameReady, openInstallHelp, openSaveCode, setInteractive } from '../pwa/index';
+import { getBuildLabel, installEntryVisible, notifyGameReady, openInstallHelp, openSaveCode, setInteractive } from '../pwa/index';
 import { DOORS, DOOR_ORDER, REARM_R, TRIGGER_R, DOOR_R, SPAWN, VISITS, findPath, kitSpot, moveBody, resolve, type DoorDef } from '../data/hub';
 import { DOOR_CARD } from '../data/content/ui';
 import { KIT_COPY } from '../data/content/collectibles';
@@ -459,6 +459,7 @@ export function startHub(app: App): void {
         openSetup(true);
       },
       install: installEntryVisible() ? () => void openInstallHelp() : null,
+      build: getBuildLabel(),
       saveCode: () => {
         screen = null;
         openSaveCode();

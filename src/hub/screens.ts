@@ -8,7 +8,7 @@ import type { Frame } from '../view/frame';
 import type { HitSpec, Overlay } from '../view/kit/ui';
 import { button, card, centredText, fill, panel, type Ctx, type Rect } from '../view/kit/draw';
 import { INK, PAL } from '../view/render/palette';
-import { BODY, LINE_H, TINY, drawText, textWidth, wrapText } from '../view/render/font';
+import { BODY, LINE_H, TINY, drawText, fitText, textWidth, wrapText } from '../view/render/font';
 import { LOOKS } from '../view/render/looks';
 import { FACTIONS, SETUP_ORDER, type ContentFactionId } from '../data/content/factions';
 import { TITLE_SCREEN, SETUP, NAME_SYLLABLES, PAUSE_MENU, BINGO_UI } from '../data/content/ui';
@@ -352,6 +352,8 @@ export interface MenuActions {
   setup(): void;
   install: (() => void) | null;
   saveCode(): void;
+  /** Build stamp shown small at the bottom of the sheet. */
+  build?: string;
 }
 
 export function menuScreen(app: App, a: MenuActions): Screen {
@@ -364,7 +366,7 @@ export function menuScreen(app: App, a: MenuActions): Screen {
     ...(a.install ? ([['m-install', 'Install the app', a.install]] as [string, string, () => void][]) : []),
     ['m-save', 'Save code', a.saveCode],
   ];
-  const rectFor = (f: Frame): Rect => app.ui.cardRect(f, 40 + rows.length * 28 + 4, 172);
+  const rectFor = (f: Frame): Rect => app.ui.cardRect(f, 40 + rows.length * 28 + 4 + (a.build ? 12 : 0), 172);
   let sc: Screen | null = null;
   sc = pushScreen(app, {
     modal: true,
@@ -375,6 +377,7 @@ export function menuScreen(app: App, a: MenuActions): Screen {
       drawText(ctx, 'MENU', r.x + 8, r.y + 8, PAL.marker[2]);
       // Numbers and Deposit live here, not on the walking screen (calm)
       drawText(ctx, 'Paused', r.x + 8, r.y + 27, PAL.metal[0]);
+      if (a.build) drawText(ctx, fitText(a.build, r.w - 16, TINY), r.x + 8, r.y + r.h - 11, PAL.metal[1], { font: TINY });
     },
     hits: (f) => {
       const r = rectFor(f);
