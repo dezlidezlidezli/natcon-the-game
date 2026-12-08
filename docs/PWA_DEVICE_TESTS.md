@@ -82,9 +82,10 @@ Clear site data first (Settings > Apps > Safari > Advanced > Website Data, delet
 
 1. Open the installed app once online, wait for "Ready to play offline." (first visit only).
 2. Airplane mode, force-quit, relaunch: the game loads and plays.
-3. Deploy a new build. Reopen the app on the hub: a "New version. Same conference." card with
-   Reload. It must never appear during a minigame. After a 10+ minute break, or at the next cold
-   launch, the update applies by itself before play. No reload loops.
+3. Deploy a new build. Switch back to the Safari tab or app (or reload): within a few seconds it
+   reloads itself into the new build, with no button. Inside a minigame round it waits and reloads
+   when you are back on the campus or title. No reload loops. Check the build stamp (bottom of the
+   Menu, or `?probe=1`) against the latest deploy.
 
 ## 6. What to send back
 
