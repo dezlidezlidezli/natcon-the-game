@@ -50,6 +50,10 @@ const RETURN_EVERY = 8 * STEP_HZ;
 export const RETURN_MAX = 3;
 const STUCK = 5 * STEP_HZ;
 export const POINTS_OUT = 100;
+/** Per person led out (net) when the room is still quorate at the bell: half a win's rate. */
+export const POINTS_LOSS = 50;
+/** How many must leave (net) to get the room under half. */
+export const NEEDED = PEOPLE - Math.ceil(PEOPLE / 2) + 1;
 const POINTS_SECOND = 10;
 /** Unanimous needs a win with this score or more; any other win is carried. */
 /** A win with at least this many seconds left is carried unanimously (three stars). */
@@ -225,7 +229,7 @@ function leave(s: QuorumState, d: Delegate, ctx: MinigameContext): void {
   d.st = 'leaving';
   d.at = s.tick;
   s.exits++;
-  s.score += POINTS_OUT;
+  // The score is settled when the round ends (see finish): led out net of those who came back.
   s.lastProgress = s.tick;
   ctx.fx('good', { x: Math.round(d.x), y: Math.round(d.y) });
   if (d.kind === 'salt') moment(s, ctx, 'stood-outside');
@@ -313,7 +317,7 @@ function step(s: QuorumState, inputs: readonly QuorumInput[], ctx: MinigameConte
   const p = peopleIn(s);
   if (p * 2 < PEOPLE) {
     s.won = true;
-    s.score += Math.floor(ticksLeft(s) / STEP_HZ) * POINTS_SECOND;
+    s.score = POINTS_OUT * ledNet(s) + Math.floor(ticksLeft(s) / STEP_HZ) * POINTS_SECOND;
     s.phase = 'done';
     moment(s, ctx, 'inquorate');
     ctx.fx('win');
@@ -326,6 +330,7 @@ function step(s: QuorumState, inputs: readonly QuorumInput[], ctx: MinigameConte
   if (s.tick >= s.end) {
     s.phase = 'done';
     s.schrodinger = p * 2 === PEOPLE;
+    s.score = POINTS_LOSS * ledNet(s);
     if (s.schrodinger) moment(s, ctx, 'schrodinger');
     ctx.fx('lose');
   }
@@ -335,7 +340,12 @@ function step(s: QuorumState, inputs: readonly QuorumInput[], ctx: MinigameConte
 
 /** How many more must leave before the room is under half, in words. */
 export function toGo(s: Readonly<QuorumState>): number {
-  return Math.max(0, peopleIn(s) - Math.ceil(PEOPLE / 2) + 1);
+  return Math.max(0, NEEDED - ledNet(s));
+}
+
+/** Led out, net of those who came back (always PEOPLE - peopleIn). */
+export function ledNet(s: Readonly<QuorumState>): number {
+  return s.exits - s.returns;
 }
 
 export function toGoText(s: Readonly<QuorumState>): string {
@@ -344,7 +354,7 @@ export function toGoText(s: Readonly<QuorumState>): string {
 }
 
 function hud(s: Readonly<QuorumState>): HudState {
-  return { timeLeft: ticksLeft(s) / STEP_HZ, score: s.score, status: toGoText(s) };
+  return { timeLeft: ticksLeft(s) / STEP_HZ, score: null, status: toGoText(s) };
 }
 
 const pick = <T>(a: readonly T[], r: number): T => a[Math.min(a.length - 1, Math.floor(r * a.length))] as T;
@@ -371,11 +381,11 @@ function result(s: Readonly<QuorumState>): MinigameResult {
     grade: gradeOf(s),
     ...(s.schrodinger && !s.won ? { gradeLabel: COPY.jokeGrade as string } : {}),
     quip: quipFor(s),
-    headline: COPY.flavour[s.faction],
+    ...(s.won ? { headline: COPY.flavour[s.faction] } : {}),
     stats: [
       { label: 'Led out', value: String(s.exits) },
-      { label: 'Wandered back', value: String(s.returns) },
-      s.won ? { label: 'Time left', value: `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')}` } : { label: 'Still in the room', value: String(peopleIn(s)) },
+      { label: 'Needed', value: String(NEEDED) },
+      s.won ? { label: 'Time left', value: `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')}` } : { label: 'Came back', value: String(s.returns) },
     ],
     moments: [...s.moments],
   };

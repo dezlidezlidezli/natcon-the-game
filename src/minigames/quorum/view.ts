@@ -16,7 +16,7 @@ import { STAGE_H, STAGE_W, STEP_HZ } from '../../sim/minigame';
 const YOU_MIN_Y = 86;
 import { INK, PAL, chip, dottedPath, drawSprite, drawText, panel, sprite, textWidth, type Ctx, type MinigameView, type ViewHost } from '../../view/kit';
 import {
-  LowResPipeline, OUTLINE, TEX, blobShadow, box, col, decalTex, doorMarker, flat, groundPlane, hex, makeCharacter, propId, proud, px, signBoard,
+  LowResPipeline, OUTLINE, TEX, blobShadow, box, col, decalTex, doorMarker, groundPlane, hex, makeCharacter, propId, proud, px, signBoard,
   step, worldTex, rect, type Character,
 } from '../../view/render';
 import { DOOR_PT, FOLLOW_R, ROOM, followers, nextTarget, showDemo, type Delegate, type QuorumInput, type QuorumState } from './sim';
@@ -216,17 +216,6 @@ export function createQuorumView(host: ViewHost): MinigameView<QuorumState, Quor
   const sign = signBoard('MAIN DOORS', Math.min(6, doorW + 2.4));
   sign.position.set((doorL + doorR) / 2, H - 0.6, wallZ + 0.05);
   scene.add(sign);
-  // An EXIT box sign, green, above the doors.
-  const exitTex = own(
-    decalTex(24, 9, (g) => {
-      rect(g, 0, 0, 24, 9, PAL.ui.good);
-      drawText(g, 'EXIT', 2, 1, PAL.paper);
-    }),
-  );
-  const exitDark = col(PAL.ui.goodDark);
-  const exitSign = box(1.6, 0.6, 0.3, [exitDark, exitDark, exitDark, exitDark, flat({ map: exitTex }), exitDark], (doorL + doorR) / 2, H + 0.45, wallZ + 0.15);
-  scene.add(exitSign);
-  LowResPipeline.mark(exitSign, propId(), OUTLINE.prop);
   // Rows of auditorium seats along the side walls (outside the play area).
   const seatM = col(PAL.asphalt[1]);
   const seatBack = col(PAL.asphalt[2]);
@@ -395,7 +384,7 @@ export function createQuorumView(host: ViewHost): MinigameView<QuorumState, Quor
 
       // You: a small YOU tag above your head for the first few seconds (or until you move),
       // kept below the doors' sign.
-      if ((!s.started || s.tick < 3 * STEP_HZ) && now - lastPopup > 0.8) {
+      if ((!s.started || s.tick < 3 * STEP_HZ) && s.exits === 0 && now - lastPopup > 0.8) {
         me.anchor.getWorldPosition(anchorV);
         const mp = toStage(anchorV);
         const yw = textWidth('YOU') + 8;

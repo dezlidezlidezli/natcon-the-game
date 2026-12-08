@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { contractProblems, createContext, runHeadless } from '../../sim/headless';
 import { FACTION_IDS } from '../../sim/ids';
-import { PEOPLE, peopleIn, quorumSim } from './sim';
+import { NEEDED, PEOPLE, peopleIn, quorumSim, toGo } from './sim';
 import { bots } from './bots';
 import { meta } from './meta';
 
@@ -51,11 +51,14 @@ describe('quorum sim', () => {
     }
   });
 
-  it('the HUD score is the result score, and counts add up', () => {
+  it('no score chip in play; the counter and the card add up', () => {
     for (const bot of [bots.win, bots.naive, bots.chaos, bots.fail]) {
       for (let seed = 1; seed <= 10; seed++) {
         const run = runHeadless(quorumSim, { seed, bot });
-        expect(quorumSim.hud(run.state).score).toBe(run.result.score);
+        expect(quorumSim.hud(run.state).score).toBeNull();
+        expect(toGo(run.state)).toBe(Math.max(0, NEEDED - (run.state.exits - run.state.returns)));
+        if (!run.state.won) expect(run.result.score).toBe(50 * (run.state.exits - run.state.returns));
+        if (!run.state.won) expect(run.result.headline).toBeUndefined();
         expect(run.state.returns).toBeLessThanOrEqual(3);
         expect(PEOPLE - peopleIn(run.state)).toBe(run.state.exits - run.state.returns);
       }
@@ -113,5 +116,18 @@ describe('quorum sim', () => {
     expect(r.gradeLabel).toBe("Schrodinger's quorum");
     expect(r.grade).toBe('amended');
     expect(r.moments).toContain('quorum:schrodinger');
+  });
+  it('a 0-star round never outscores a 1-star one', () => {
+    let maxLapsed = 0;
+    let minAmended = Infinity;
+    for (const bot of [bots.chaos, bots.fail, bots.naive]) {
+      for (let seed = 1; seed <= 20; seed++) {
+        const r = runHeadless(quorumSim, { seed, bot }).result;
+        if (r.grade === 'lapsed') maxLapsed = Math.max(maxLapsed, r.score);
+        if (r.grade === 'amended') minAmended = Math.min(minAmended, r.score);
+      }
+    }
+    expect(maxLapsed).toBeLessThanOrEqual(100);
+    expect(minAmended).toBeGreaterThanOrEqual(150);
   });
 });
