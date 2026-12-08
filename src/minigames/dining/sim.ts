@@ -40,8 +40,9 @@ export const ARRIVE_BONUS = 300;
 /**
  * Points come only from places gained (0 places = 0 = lapsed, so mashing earns nothing). Carried
  * needs the bain-marie: the most without it is 260 (four places), the least with it is 550.
+ * Unanimous needs a clean, quick round: five right in a row (650) and 40+ s left on the clock.
  */
-export const THRESHOLDS: readonly [number, number, number] = [50, 500, 750];
+export const THRESHOLDS: readonly [number, number, number] = [50, 550, 850];
 
 // ------------------------------------------------------------------ layout (stage px)
 
@@ -247,16 +248,20 @@ export const diningSim: MinigameSim<DiningState, DiningInput> = {
     line.splice(START_AHEAD, 0, { id: 0, kind: ctx.faction, seed: 0 });
     // Easy opener: match the letters on your card to a tray. Then never the same type twice in a row, and at most
     // one maths question in any three.
-    const easy = PUZZLES.filter((p) => p.kind === 'tray').map((p) => p.id);
+    const easy = PUZZLES.filter((p) => p.kind === 'tray' && !p.hard).map((p) => p.id);
     const openers = ctx.rng.shuffle(easy).slice(0, EASY_COUNT);
     const pool = ctx.rng.shuffle(PUZZLES.map((p) => p.id).filter((id) => !openers.includes(id)));
     const deck = [...openers];
     while (deck.length < MAX_QUESTIONS) {
       const prev = deck.slice(-2).map((id) => byId.get(id)!);
-      const i = pool.findIndex((id) => {
+      const ok = (id: string): boolean => {
         const q = byId.get(id)!;
+        if (q.hard && deck.length < 2) return false; // the first two delegates stay simple
         return q.kind !== prev[prev.length - 1]?.kind && !(q.maths && prev.some((r) => r.maths));
-      });
+      };
+      // From the fourth delegate on, two-requirement orders come first when one fits.
+      let i = deck.length >= 3 ? pool.findIndex((id) => byId.get(id)!.hard && ok(id)) : -1;
+      if (i < 0) i = pool.findIndex(ok);
       if (i < 0) break;
       deck.push(pool.splice(i, 1)[0] as string);
     }

@@ -32,8 +32,8 @@ export type CheckinInput =
 
 // ---------------------------------------------------------------- tuning
 
-export const ROUND_SECONDS = 60;
-export const PENALTY_SECONDS = 2;
+export const ROUND_SECONDS = 50;
+export const PENALTY_SECONDS = 3;
 /** No time penalties in the first seconds (the guide: the first 10 seconds are easy). */
 export const GRACE_SECONDS = 10;
 /** Pause after a correct hand-over before the next dig. */
@@ -251,7 +251,8 @@ function loadDig(s: CheckinState, ctx: MinigameContext): void {
       : req === 'id' ? ['id', 'sleeve', 'buspass']
         : ['code', 'code-blank'];
   const pool = rng.shuffle(CLUTTER_KINDS);
-  const tops: ItemKind[] = req === 'id' ? ['flavour', pool[0] as ItemKind] : pool.slice(0, 2);
+  // The first bag stays gentle (it teaches); the Code bag has one more thing on top.
+  const tops: ItemKind[] = req === 'id' ? ['flavour', pool[0] as ItemKind] : pool.slice(0, req === 'code' ? 3 : 2);
   const b = LAYOUT.bag;
   const firstId = s.nextId;
   for (let attempt = 0; ; attempt++) {
@@ -463,6 +464,7 @@ function offer(s: CheckinState, it: Item, ctx: MinigameContext): void {
     s.lastProgress = s.tick;
   };
   if (it.kind === CORRECT[req]) {
+    const before = liveScore(s);
     const pts = 150;
     s.points += pts;
     if (req === 'fifty') {
@@ -474,8 +476,9 @@ function offer(s: CheckinState, it: Item, ctx: MinigameContext): void {
       say(s, 'Signed. Thank you.', 'good');
     } else say(s, 'ID checked. Sealed.', 'good');
     s.react = { kind: 'good', tick: s.tick };
-    ctx.fx('good', { points: pts });
     accept();
+    // The popup shows what the score really rose by (the 100-per-hand-over floor included).
+    ctx.fx('good', { points: liveScore(s) - before });
     return;
   }
   if (it.kind === 'n20x3') {
@@ -725,7 +728,7 @@ function winQuip(s: Readonly<CheckinState>): string {
   return name ? `Found the fifty under the ${name}. Classic hiding spot.` : 'Handed over the fifty. It was even a real one.';
 }
 
-export const GRADE_AT = [300, 500, 660] as const;
+export const GRADE_AT = [300, 560, 650] as const;
 
 export function resultCheckin(s: Readonly<CheckinState>): MinigameResult {
   const score = liveScore(s);

@@ -56,7 +56,7 @@ describe('keytowel sim', () => {
     const run = runHeadless(keytowelSim, { seed: 3, bot: bots.fail });
     expect(run.result.grade).toBe('lapsed');
     expect(run.result.gradeLabel).toBeUndefined();
-    expect(run.result.quip).toBe('The bus left. 0 of 4 rooms done.');
+    expect(run.result.quip).toBe('The bus left. 0 of 5 rooms done.');
     expect(run.result.moments).toContain('keytowel:no-towel');
     expect(run.result.moments).toContain('keytowel:bus-horn');
     expect(run.result.depositDocks?.some((d) => d.amount === 25)).toBe(true);
@@ -68,7 +68,7 @@ describe('keytowel sim', () => {
   it('not finishing every room always lapses, without a time row', () => {
     const run = runHeadless(keytowelSim, { seed: 4, bot: (s, rng, tick) => (s.roomsDone >= 2 ? [] : bots.win(s, rng, tick)) });
     expect(run.result.grade).toBe('lapsed');
-    expect(run.result.quip).toBe('The bus left. 2 of 4 rooms done.');
+    expect(run.result.quip).toBe('The bus left. 2 of 5 rooms done.');
     expect(run.result.stats?.map((r) => r.label)).toEqual(['Rooms done', 'Wrong spots']);
   });
 
@@ -86,6 +86,18 @@ describe('keytowel sim', () => {
       }
     }
     expect([...grades].sort()).toEqual(['amended', 'carried', 'lapsed', 'unanimous']);
+  });
+
+  it('a careful first-timer gets 1-2 stars; 3 stars needs efficient searching', () => {
+    const careful: Record<string, number> = {};
+    let quick3 = 0;
+    for (let seed = 1; seed <= 30; seed++) {
+      const g = runHeadless(keytowelSim, { seed, bot: (s, rng, tick) => (tick % 90 === 0 ? bots.fair(s, rng, 0) : []) }).result.grade;
+      careful[g] = (careful[g] ?? 0) + 1;
+      if (runHeadless(keytowelSim, { seed, bot: bots.fair }).result.grade === 'unanimous') quick3++;
+    }
+    expect((careful.amended ?? 0) + (careful.carried ?? 0)).toBeGreaterThanOrEqual(27);
+    expect(quick3).toBeGreaterThanOrEqual(20);
   });
 
   it('extra time stretches the clock by half', () => {

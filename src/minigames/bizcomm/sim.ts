@@ -133,17 +133,20 @@ export const MAX_SLIPS = 3;
 /** Seconds after the clock starts with no slips for being seen (warm-up). */
 export const WARMUP_SECONDS = 8;
 export const TELL_SECONDS = 1.0;
+/** After this much clock the warning shortens and the Chair reads for less time (a bit harder). */
+export const LATE_SECONDS = 20;
+export const TELL_LATE_SECONDS = 0.8;
 /** The round cannot be lost before this many seconds of clock. */
 export const NO_LOSS_SECONDS = 20;
 export const LESSON_LOOK_SECONDS = 2.5;
-export const RED_SHEETS = 10;
+export const RED_SHEETS = 12;
 const BIN_POINTS = 20;
-/** [amended, carried, unanimous]: 3, 7 and all 10 red sheets binned. */
-export const GRADES: readonly [number, number, number] = [60, 120, 180];
+/** [amended, carried, unanimous]: 5, 9 and all 12 red sheets binned. */
+export const GRADES: readonly [number, number, number] = [100, 180, 240];
 /** Most slips allowed for three stars. */
-export const TOP_MAX_SLIPS = 1;
+export const TOP_MAX_SLIPS = 0;
 
-/** Stars: 1 for 3+ binned, 2 for 6+, 3 for 9+ with at most 1 slip; a round ended by slips keeps at most 1. */
+/** Stars: 1 for 5+ binned, 2 for 9+, 3 for all 12 with no slips; a round ended by slips keeps at most 1. */
 export function gradeOf(s: Readonly<BizcommState>): Grade {
   let g = gradeFor(Math.max(0, Math.round(s.score)), GRADES);
   if (g === 'unanimous' && s.slips > TOP_MAX_SLIPS) g = 'carried';
@@ -164,8 +167,8 @@ export function dropZone(x: number, y: number): 'bin' | 'back' {
 }
 
 const sec = (s: { k: number }, n: number): number => Math.round(n * s.k * STEP_HZ);
-/** px per tick: 8 s from spawn to the Chair. */
-const speed = (s: { k: number }): number => (SPAWN_Y - END_Y) / (8 * STEP_HZ * s.k);
+/** px per tick: 7 s from spawn to the Chair for the first 15 s, then 6 s. */
+const speed = (s: BizcommState): number => (SPAWN_Y - END_Y) / ((clockTicks(s) < sec(s, 15) ? 7 : 6) * STEP_HZ * s.k);
 /** Grab pad around a sheet (60x36 grows to 84x60). */
 export const GRAB_PAD = 12;
 /** Sheets pause while a finger is down this close to one (and holding nothing). */
@@ -180,6 +183,8 @@ export const inIntro = (s: Readonly<BizcommState>): boolean => s.start < 0;
 /** Ticks since the clock started (0 during the intro). */
 export const clockTicks = (s: Readonly<BizcommState>): number => (s.start < 0 ? 0 : s.tick - s.start);
 export const timeLeftTicks = (s: Readonly<BizcommState>): number => (s.start < 0 ? s.end : Math.max(0, s.end - clockTicks(s)));
+/** The warning before a look-up: 1 s, shortening to 0.8 s after 20 s of clock (always shown). */
+export const tellSeconds = (s: Readonly<BizcommState>): number => (inIntro(s) || clockTicks(s) < sec(s, LATE_SECONDS) ? TELL_SECONDS : TELL_LATE_SECONDS);
 export const inWarmup = (s: Readonly<BizcommState>): boolean => clockTicks(s) < sec(s, WARMUP_SECONDS);
 /** Safe to drag: the Chair's head is down (the 0.7 s tell still counts as safe). */
 export const safe = (s: Readonly<BizcommState>): boolean => s.chair !== 'look';
@@ -201,7 +206,7 @@ function buildSpawns(ctx: MinigameContext): Spawn[] {
   const out: Spawn[] = [];
   let t = 0;
   for (let i = 0; i < RED_SHEETS - 1; i++) {
-    t += rng.range(2.6, 3.2);
+    t += rng.range(2.4, 3.0);
     out.push({ at: t, kind: 'theirs' });
   }
   return out;
@@ -402,11 +407,11 @@ function chairStep(s: BizcommState, ctx: MinigameContext): void {
   if (--s.chairTicks > 0) return;
   if (s.chair === 'read') {
     s.chair = 'tell';
-    s.chairTicks = sec(s, TELL_SECONDS);
+    s.chairTicks = sec(s, tellSeconds(s));
     ctx.fx('tell');
   } else if (s.chair === 'tell') {
     s.chair = 'look';
-    s.chairTicks = sec(s, ctx.rng.range(2.2, 2.8));
+    s.chairTicks = sec(s, clockTicks(s) < sec(s, 15) ? ctx.rng.range(2.4, 3.0) : ctx.rng.range(2.6, 3.2));
     s.looks++;
     ctx.fx('look');
     // Still holding a sheet as the Chair looks up: seen. The sheet goes back.
@@ -417,7 +422,8 @@ function chairStep(s: BizcommState, ctx: MinigameContext): void {
     }
   } else {
     s.chair = 'read';
-    s.chairTicks = sec(s, ctx.rng.range(4.5, 6));
+    // Gentle for the first 15 s, then the Chair reads for less time between look-ups.
+    s.chairTicks = sec(s, clockTicks(s) < sec(s, 15) ? ctx.rng.range(4.5, 6) : ctx.rng.range(3.2, 4.5));
     ctx.fx('read');
   }
 }

@@ -45,19 +45,19 @@ const PLAYER_SPEED = 50; // px/s at full stick
 const FOLLOW_SPEED = 70; // px/s, catching up with the line
 const SPACING = 14; // px between people in the line
 const WALK_OUT = 50; // px/s, walking out through the doors
-const RETURN_FIRST = 12 * STEP_HZ;
-const RETURN_EVERY = 8 * STEP_HZ;
-export const RETURN_MAX = 3;
+const RETURN_FIRST = 10 * STEP_HZ;
+const RETURN_EVERY = 7 * STEP_HZ;
+export const RETURN_MAX = 4;
 const STUCK = 5 * STEP_HZ;
 export const POINTS_OUT = 100;
 /** Per person led out (net) when the room is still quorate at the bell: half a win's rate. */
 export const POINTS_LOSS = 50;
 /** How many must leave (net) to get the room under half. */
-export const NEEDED = PEOPLE - Math.ceil(PEOPLE / 2) + 1;
+export const NEEDED = 7;
 const POINTS_SECOND = 10;
 /** Unanimous needs a win with this score or more; any other win is carried. */
 /** A win with at least this many seconds left is carried unanimously (three stars). */
-export const FAST_LEFT = 20;
+export const FAST_LEFT = 23;
 
 const COPY = MINIGAMES.quorum;
 
@@ -112,7 +112,7 @@ export interface QuorumState {
 /** People still counted in the room (seated or in your line). */
 export const peopleIn = (s: Readonly<QuorumState>): number => s.dels.reduce((n, d) => n + (d.st === 'in' || d.st === 'follow' ? 1 : 0), 0);
 export const followers = (s: Readonly<QuorumState>): number => s.dels.reduce((n, d) => n + (d.st === 'follow' ? 1 : 0), 0);
-export const quorate = (s: Readonly<QuorumState>): boolean => peopleIn(s) * 2 >= PEOPLE;
+export const quorate = (s: Readonly<QuorumState>): boolean => ledNet(s) < NEEDED;
 export const inDoorZone = (x: number, y: number): boolean =>
   x >= DOOR_ZONE.x && x <= DOOR_ZONE.x + DOOR_ZONE.w && y <= DOOR_ZONE.y + DOOR_ZONE.h;
 export const ticksLeft = (s: Readonly<QuorumState>): number => Math.max(0, s.end - s.tick);
@@ -315,7 +315,7 @@ function step(s: QuorumState, inputs: readonly QuorumInput[], ctx: MinigameConte
   moveDelegates(s, ctx);
   s.tick++;
   const p = peopleIn(s);
-  if (p * 2 < PEOPLE) {
+  if (ledNet(s) >= NEEDED) {
     s.won = true;
     s.score = POINTS_OUT * ledNet(s) + Math.floor(ticksLeft(s) / STEP_HZ) * POINTS_SECOND;
     s.phase = 'done';
@@ -370,7 +370,7 @@ function quipFor(s: Readonly<QuorumState>): string {
 
 function gradeOf(s: Readonly<QuorumState>): Grade {
   if (s.won) return ticksLeft(s) >= FAST_LEFT * STEP_HZ ? 'unanimous' : 'carried';
-  if (s.schrodinger || PEOPLE - peopleIn(s) >= 3) return 'amended';
+  if (s.schrodinger || ledNet(s) >= 4) return 'amended';
   return 'lapsed';
 }
 

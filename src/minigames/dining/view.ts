@@ -397,6 +397,7 @@ export function createDiningView(host: ViewHost): MinigameView<DiningState, Dini
     const opts = p ? p.options : showLast ? last.options : null;
     void t;
     if (!opts) return;
+    const allBig = opts.every((o) => textWidth(fitText(o, LAYOUT.buttons[0]!.w - 24)) * 2 <= LAYOUT.buttons[0]!.w - (SWATCH[o] ? 44 : 20));
     LAYOUT.buttons.forEach((r0, i) => {
       let r = r0;
       let face: string = PAL.paper;
@@ -428,7 +429,8 @@ export function createDiningView(host: ViewHost): MinigameView<DiningState, Dini
       panel(ctx, { x: r.x, y, w: r.w, h: r.h }, face, { hi: showLast ? undefined : PAL.path[3], lo: showLast ? undefined : PAL.path[1] });
       const label = fitText(opts[i] as string, r.w - 24);
       const sw = SWATCH[label];
-      const scale = textWidth(label) * 2 <= r.w - (sw ? 44 : 20) ? 2 : 1;
+      // One text size for all three, so a long label never gives the answer away.
+      const scale = allBig ? 2 : 1;
       const tw = textWidth(label) * scale + (sw ? 20 : 0);
       let x = r.x + ((r.w - tw) >> 1);
       if (sw) {

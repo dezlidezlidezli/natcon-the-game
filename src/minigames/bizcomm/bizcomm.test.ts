@@ -32,9 +32,9 @@ describe('bizcomm sim', () => {
     }
   });
 
-  it('exactly 10 red sheets per round, red only', () => {
+  it('exactly 12 red sheets per round, red only', () => {
     const s = runHeadless(bizcommSim, { seed: 6 }).state;
-    expect(1 + s.spawns.length).toBe(10);
+    expect(1 + s.spawns.length).toBe(12);
     expect(s.spawns.every((sp) => sp.kind === 'theirs')).toBe(true);
   });
 
@@ -154,7 +154,7 @@ describe('bizcomm sim', () => {
   });
   it('a starred round ended by slips keeps a success label; only a starless one is ruled out of order', () => {
     const s = runHeadless(bizcommSim, { seed: 1, bot: bots.fail }).state;
-    const starred = bizcommSim.result({ ...s, binned: 9, score: 180, over: 'slips', slips: 3 });
+    const starred = bizcommSim.result({ ...s, binned: 11, score: 220, over: 'slips', slips: 3 });
     expect(starred.grade).toBe('amended');
     expect(starred.gradeLabel).toBeUndefined();
     const starless = bizcommSim.result({ ...s, binned: 1, score: 20, over: 'slips', slips: 3 });

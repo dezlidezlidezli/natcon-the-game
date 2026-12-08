@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { contractProblems, runHeadless } from '../../sim/headless';
+import { contractProblems, createContext, runHeadless } from '../../sim/headless';
+import { createRng } from '../../sim/rng';
 import { FACTION_IDS } from '../../sim/ids';
 import type { Bot } from '../../sim/minigame';
-import { GOAL, LAYOUT, MAX_IN_BAG, centre, pileStats, checkinSim, isClutter, itemAt, coversOf, target, visibleItems, type CheckinInput, type CheckinState } from './sim';
+import { GOAL, LAYOUT, MAX_IN_BAG, centre, liveScore, pileStats, checkinSim, isClutter, itemAt, coversOf, target, visibleItems, type CheckinInput, type CheckinState } from './sim';
 import { bots } from './bots';
 import { meta } from './meta';
 
@@ -122,6 +123,40 @@ describe('checkin sim', () => {
     expect(run.result.quip).toBe('Still in the queue. Hour five.');
   });
 
+  it('the hand-over popup shows what the score really rose by, even after wrong offers', () => {
+    // offer the $5 three times (the score goes below zero), then play well
+    const popups: number[] = [];
+    const ctx = createContext(2, 'unity', { onFx: (name, data) => { if (name === 'good') popups.push(Number(data?.points)); } });
+    const s = checkinSim.init(ctx);
+    const botRng = createRng(99);
+    let tries = 0;
+    for (let tick = 0; tick < 60 * 60 && !checkinSim.done(s); tick++) {
+      let inputs: CheckinInput[] = [];
+      const n5 = s.items.find((i) => i.kind === 'n5' && i.state === 'ready');
+      if (tries < 3 && tick % 20 === 0 && n5 && s.held < 0) {
+        tries++;
+        const p = centre(n5);
+        const d = centre(LAYOUT.desk);
+        inputs = [{ t: 'down', ...p }, { t: 'move', x: p.x, y: (p.y + d.y) / 2 }, { t: 'move', x: p.x, y: d.y }, { t: 'up', x: p.x, y: d.y }];
+      } else if (tries >= 3) inputs = bots.win(s, botRng, tick);
+      const before = liveScore(s);
+      const count = popups.length;
+      checkinSim.step(s, inputs, ctx);
+      if (popups.length > count) expect(popups[popups.length - 1]).toBe(liveScore(s) - before);
+    }
+    expect(popups.length).toBe(3);
+    expect(popups[0]).toBeLessThan(150); // the floor lifted the score from below zero to 100
+  });
+
+  it('three stars need a clean, quick round; a careful first round gets one or two', () => {
+    const fast = runHeadless(checkinSim, { seed: 3, bot: bots.win });
+    expect(fast.result.grade).toBe('unanimous');
+    // the same play, starting 15 s late (a careful first-timer)
+    const careful: B = (s, rng, tick) => (tick < 15 * 60 ? [] : bots.win(s, rng, tick));
+    const run = runHeadless(checkinSim, { seed: 3, bot: careful });
+    expect(['carried', 'amended']).toContain(run.result.grade);
+  });
+
   it('never names a different amount than the $50 asked for', () => {
     const run = runHeadless(checkinSim, { seed: 11, bot: bots.twenties });
     expect(JSON.stringify(run.result)).not.toMatch(/\$60|sixty/i);
@@ -130,7 +165,7 @@ describe('checkin sim', () => {
   it('idling lapses after the full round', () => {
     const run = runHeadless(checkinSim, { seed: 4 });
     expect(run.result.grade).toBe('lapsed');
-    expect(Math.round(run.seconds)).toBe(60);
+    expect(Math.round(run.seconds)).toBe(50);
     expect(run.result.moments).toContain('checkin:late');
   });
 
@@ -240,7 +275,7 @@ describe('checkin sim', () => {
 
   it('extra time stretches the clock by half', () => {
     const run = runHeadless(checkinSim, { seed: 5, extraTime: true });
-    expect(run.seconds).toBeCloseTo(90, 0);
+    expect(run.seconds).toBeCloseTo(75, 0);
   });
 
   it('survives random input on many seeds', () => {
@@ -273,9 +308,9 @@ describe('checkin sim', () => {
     const grades = new Set<string>();
     for (const bot of [bots.win, bots.twenties, bots.fail]) grades.add(runHeadless(checkinSim, { seed: 1, bot }).result.grade);
     // A dawdler: waits, offers the wrong notes, then digs properly.
-    const slow: B = (s, rng, tick) => (tick < 22 * 60 ? (s.mistakes < 1 ? bots.fail(s, rng, tick) : []) : bots.win(s, rng, tick));
+    const slow: B = (s, rng, tick) => (tick < 12 * 60 ? (s.mistakes < 1 ? bots.fail(s, rng, tick) : []) : bots.win(s, rng, tick));
     grades.add(runHeadless(checkinSim, { seed: 1, bot: slow }).result.grade);
-    const slower: B = (s, rng, tick) => (tick < 40 * 60 ? (s.mistakes < 1 ? bots.fail(s, rng, tick) : []) : bots.win(s, rng, tick));
+    const slower: B = (s, rng, tick) => (tick < 22 * 60 ? (s.mistakes < 1 ? bots.fail(s, rng, tick) : []) : bots.win(s, rng, tick));
     grades.add(runHeadless(checkinSim, { seed: 1, bot: slower }).result.grade);
     expect([...grades].sort()).toEqual(['amended', 'carried', 'lapsed', 'unanimous']);
   });

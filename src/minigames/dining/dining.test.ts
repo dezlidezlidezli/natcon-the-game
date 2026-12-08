@@ -103,6 +103,19 @@ describe('dining sim', () => {
     expect(new Set(QUESTIONS.map((q) => q.id)).size).toBe(QUESTIONS.length);
   });
 
+  it('difficulty: first two simple, a careful human mostly 1-2 stars, 3 stars only when clean and quick', () => {
+    const byId = new Map(QUESTIONS.map((q) => [q.id, q]));
+    const grades: Record<string, number> = {};
+    for (let seed = 1; seed <= 40; seed++) {
+      const run = runHeadless(diningSim, { seed, bot: bots.human });
+      expect(run.state.deck.slice(0, 2).some((id) => byId.get(id)!.hard)).toBe(false);
+      grades[run.result.grade] = (grades[run.result.grade] ?? 0) + 1;
+      if (run.result.grade === 'unanimous') expect(run.state.wrong).toBe(0);
+    }
+    expect((grades.amended ?? 0) + (grades.carried ?? 0)).toBeGreaterThanOrEqual(28);
+    expect(grades.unanimous ?? 0).toBeLessThanOrEqual(4);
+  });
+
   it('random mashing with no places gained scores 0 (no star)', () => {
     for (let seed = 1; seed <= 30; seed++) {
       const run = runHeadless(diningSim, { seed, bot: bots.chaos });

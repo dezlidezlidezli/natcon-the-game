@@ -29,9 +29,9 @@ export type KeytowelInput = { t: 'tap'; x: number; y: number };
 // ---------------------------------------------------------------- tuning
 
 export const ROUND_SECONDS = 60;
-export const ROOMS = 4;
+export const ROOMS = 5;
 /** Calm start: the first two rooms have three spots, the last two five. */
-export const SPOTS_BY_ROOM: readonly number[] = [3, 3, 4, 4];
+export const SPOTS_BY_ROOM: readonly number[] = [3, 4, 5, 5, 5];
 const SLOTS_BY_COUNT: Record<number, number[]> = { 3: [2, 3, 4], 4: [0, 1, 2, 3], 5: [0, 1, 2, 3, 4] };
 export const WALK_SPEED = 340; // stage px per second
 export const RUMMAGE_SECONDS = 0.45;
@@ -41,7 +41,7 @@ export const FIND_POINTS = 75;
 export const HANDIN_POINTS = 150;
 export const TIME_POINTS_PER_SECOND = 8;
 /** Seconds to spare for [amended, carried, unanimous] once every room is handed in. */
-export const GRADE_BANDS: readonly [number, number, number] = [0, 10, 25];
+export const GRADE_BANDS: readonly [number, number, number] = [0, 16, 32];
 
 export type SpotId = (typeof KEYTOWEL_SPOTS)[number]['id'];
 /** 'door' is the hand-in door here and 'window' needs a wall, so neither is a hiding spot. */

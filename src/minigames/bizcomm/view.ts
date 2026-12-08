@@ -16,7 +16,7 @@ import {
   type Character,
 } from '../../view/render';
 import { tone } from '../../audio/index';
-import { BIN, MAX_SLIPS, TELL_SECONDS, TABLE, dropZone, heldSheet, inIntro, type BizcommInput, type BizcommState, type Sheet } from './sim';
+import { BIN, MAX_SLIPS, TABLE, tellSeconds, dropZone, heldSheet, inIntro, type BizcommInput, type BizcommState, type Sheet } from './sim';
 
 // ------------------------------------------------------------------ camera (stage-locked)
 
@@ -299,7 +299,7 @@ export function createBizcommView(host: ViewHost): MinigameView<BizcommState, Bi
         phaseAt = t;
       }
       const look = s.chair === 'look';
-      const lift = s.chair === 'tell' ? Math.min(1, (t - phaseAt) / TELL_SECONDS) : look ? 1 : 0;
+      const lift = s.chair === 'tell' ? Math.min(1, (t - phaseAt) / tellSeconds(s)) : look ? 1 : 0;
       chair.pose = look ? 'idle' : 'notepad';
       mouth(chair, look ? 'flat' : 'smile');
       chair.update(t, 0);

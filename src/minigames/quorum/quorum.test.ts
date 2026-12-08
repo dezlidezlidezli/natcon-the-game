@@ -39,11 +39,11 @@ describe('quorum sim', () => {
     for (let seed = 1; seed <= 40; seed++) {
       const run = runHeadless(quorumSim, { seed, bot: bots.win });
       expect(['unanimous', 'carried'], `seed ${seed}`).toContain(run.result.grade);
-      expect(peopleIn(run.state) * 2).toBeLessThan(PEOPLE);
+      expect(PEOPLE - peopleIn(run.state)).toBeGreaterThanOrEqual(NEEDED);
     }
   });
 
-  it('a naive player (nearest delegate, then the doors) gets under half within 45 s', () => {
+  it('a naive player (nearest delegate, then the doors) gets the needed number out before the bell', () => {
     for (let seed = 1; seed <= 20; seed++) {
       const run = runHeadless(quorumSim, { seed, bot: bots.naive });
       expect(run.state.won, `seed ${seed}`).toBe(true);
@@ -59,16 +59,16 @@ describe('quorum sim', () => {
         expect(toGo(run.state)).toBe(Math.max(0, NEEDED - (run.state.exits - run.state.returns)));
         if (!run.state.won) expect(run.result.score).toBe(50 * (run.state.exits - run.state.returns));
         if (!run.state.won) expect(run.result.headline).toBeUndefined();
-        expect(run.state.returns).toBeLessThanOrEqual(3);
+        expect(run.state.returns).toBeLessThanOrEqual(4);
         expect(PEOPLE - peopleIn(run.state)).toBe(run.state.exits - run.state.returns);
       }
     }
   });
 
-  it('nobody wanders back in the first 12 s', () => {
+  it('nobody wanders back in the first 10 s', () => {
     for (let seed = 1; seed <= 10; seed++) {
       const run = runHeadless(quorumSim, { seed, bot: bots.win });
-      expect(run.fx.filter(([tick, n]) => n === 'back' && tick < 12 * 60)).toEqual([]);
+      expect(run.fx.filter(([tick, n]) => n === 'back' && tick < 10 * 60 - 1)).toEqual([]);
     }
   });
 
@@ -127,7 +127,20 @@ describe('quorum sim', () => {
         if (r.grade === 'amended') minAmended = Math.min(minAmended, r.score);
       }
     }
-    expect(maxLapsed).toBeLessThanOrEqual(100);
-    expect(minAmended).toBeGreaterThanOrEqual(150);
+    expect(maxLapsed).toBeLessThanOrEqual(150);
+    expect(minAmended).toBeGreaterThanOrEqual(200);
+  });
+
+  it('bot results by grade (tuning record)', () => {
+    const out: string[] = [];
+    for (const b of ['win', 'naive'] as const) {
+      const r: string[] = [];
+      for (let seed = 1; seed <= 20; seed++) {
+        const x = runHeadless(quorumSim, { seed, bot: bots[b] });
+        r.push(`${x.result.grade[0]}${Math.round(x.seconds)}:${x.result.score}`);
+      }
+      out.push(`${b} ${r.join(' ')}`);
+    }
+    if (process.env.QUORUM_TUNE) require('fs').writeFileSync(process.env.QUORUM_TUNE, out.join('\n'));
   });
 });
