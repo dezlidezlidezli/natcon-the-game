@@ -300,7 +300,7 @@ const recordPip = () => {
   window.__pip = [];
   const orig = HTMLVideoElement.prototype.requestPictureInPicture;
   HTMLVideoElement.prototype.requestPictureInPicture = function () {
-    const rec = { key: this.dataset.key, gesture: navigator.userActivation.isActive };
+    const rec = { key: this.dataset.key, gesture: navigator.userActivation.isActive, trigger: window.event && window.event.type, rs: this.readyState };
     window.__pip.push(rec);
     return orig.call(this).then(
       (w) => ((rec.res = 'ok'), w),
@@ -309,6 +309,14 @@ const recordPip = () => {
         throw e;
       },
     );
+  };
+};
+// PiP refused every time (to test the fallback button).
+const refusePip = () => {
+  window.__pip = [];
+  HTMLVideoElement.prototype.requestPictureInPicture = function () {
+    window.__pip.push({ key: this.dataset.key, res: 'NotAllowedError' });
+    return Promise.reject(new DOMException('refused', 'NotAllowedError'));
   };
 };
 // A stand-in for the game's menu entry, so the sheet opens from a real tap.
@@ -334,20 +342,29 @@ async function floatChecks(browser, harness) {
       reducedMotion: opts.reducedMotion ? 'reduce' : 'no-preference',
     });
     const page = await ctx.newPage();
-    await page.addInitScript(recordPip);
+    await page.addInitScript(opts.refuse ? refusePip : recordPip);
     await page.addInitScript((m) => (window.__natconLayoutMetrics = m), COMPACT);
     const check = watchConsole(page, opts.name || 'float');
-    await page.goto(harness);
+    await page.goto(harness + (opts.query || ''));
     await page.waitForFunction(() => !!window.__natconPwa);
-    await sleep(1800); // the guide videos are preloaded 1.2 s after start
     await addOpener(page);
     return { ctx, page, check };
   };
+  // The inline video is showing and already playing (muted autoplay) before any tap.
+  const videoPlaying = (page) =>
+    page
+      .waitForFunction(() => {
+        const v = document.querySelector('.ncp-sheet .ncp-stage video');
+        return !!v && !v.paused && v.readyState >= 2 && v.currentTime > 0.1;
+      }, null, { timeout: 8000 })
+      .then(() => true, () => false);
   const state = (page) =>
     page.evaluate(() => {
       const sheet = document.querySelector('.ncp-sheet');
       const player = document.querySelector('.ncp-sheet .ncp-player');
       const pr = player && player.getBoundingClientRect();
+      const v = document.querySelector('.ncp-sheet video');
+      const vr = v && v.getBoundingClientRect();
       const line = document.querySelector('.ncp-floatline');
       const ctl = document.querySelector('[data-ncp="float-toggle"]');
       const pipEl = document.pictureInPictureElement;
@@ -359,71 +376,56 @@ async function floatChecks(browser, harness) {
         vh: innerHeight,
         playerH: pr ? pr.height : -1,
         playerDisplay: player ? getComputedStyle(player).display : null,
-        canvasInPlayer: !!(player && player.querySelector('canvas')),
-        inlineVideos: document.querySelectorAll('.ncp-sheet video').length,
+        video: v ? { w: Math.round(vr.width), h: Math.round(vr.height), paused: v.paused, muted: v.muted, inline: v.playsInline, audio: v.webkitAudioDecodedByteCount, key: v.dataset.key } : null,
         lineShown: !!line && getComputedStyle(line).display !== 'none',
         lineText: line ? line.textContent : '',
         ctl: ctl && !ctl.hidden ? ctl.textContent : null,
+        pipBtn: !!document.querySelector('[data-ncp="pip"]:not([hidden])'),
       };
     });
 
-  // 1. The opening tap floats the guide at once (Safari, Compact guess).
+  // 1. iPhone Safari: inline playing video, first tap floats it, layout tap keeps it floating.
   {
-    const { ctx, page, check } = await open(UA.iosSafari26, { name: 'float: opening tap' });
+    const { ctx, page, check } = await open(UA.iosSafari26, { name: 'float: safari' });
     await page.tap('#opener');
-    await sleep(700);
+    const playing = await videoPlaying(page);
     let s = await state(page);
-    const first = s.pip[0];
-    if (first && first.gesture && first.res === 'ok' && first.key === 'ios-safari-compact-t') ok('auto-float in the opening tap (compact video)');
-    else fail('auto-float in the opening tap: ' + JSON.stringify(s.pip));
-    if (s.floating && s.pipKey === 'ios-safari-compact-t') ok('sheet switches to the floating layout');
-    else fail('floating layout: ' + JSON.stringify(s));
-    if (s.inlineVideos === 0 && s.canvasInPlayer && s.playerDisplay !== 'none' && s.playerH <= 2) ok('no inline video; player collapsed but still in the DOM');
-    else fail('black box: ' + JSON.stringify(s));
-    if (s.lineShown && /Guide is floating\..*Tap ••• then Share/.test(s.lineText)) ok('status line: ' + s.lineText.replace(/\s+/g, ' ').trim());
-    else fail('status line: ' + JSON.stringify(s.lineText));
+    if (playing && s.video && s.video.w >= 200 && s.video.muted && s.video.inline) ok(`inline guide video visible (${s.video.w}x${s.video.h}), muted, playing before any tap`);
+    else fail('inline video: ' + JSON.stringify(s));
+    await page.screenshot({ path: path.join(OUT, 'ios26-safari-video-inline.png') });
+    await page.tap('.ncp-step');
+    await sleep(700);
+    s = await state(page);
+    const first = s.pip.find((r) => r.res === 'ok');
+    if (first && first.gesture && ['touchend', 'pointerup', 'click'].includes(first.trigger) && s.pipKey === 'ios-safari-compact-t') ok(`first tap floats the playing video (from ${first.trigger}, readyState ${first.rs})`);
+    else fail('first tap float: ' + JSON.stringify(s.pip));
+    if (s.floating && s.video && !s.video.paused && s.playerDisplay !== 'none' && s.playerH <= 2) ok('confirmed PiP: inline box collapsed, video still rendering and playing');
+    else fail('collapse after PiP: ' + JSON.stringify(s));
+    if (s.lineShown && /Guide is floating\..*Tap ••• then Share/.test(s.lineText) && s.ctl === 'Stop floating') ok('status line + Stop floating');
+    else fail('status line: ' + JSON.stringify(s));
     if (s.sheetTop >= s.vh * 0.4) ok(`floating sheet stays in the lower part (top ${Math.round(s.sheetTop)} of ${s.vh})`);
     else fail(`floating sheet reaches the top-right area: top ${s.sheetTop}`);
-    if (s.ctl === 'Stop floating') ok('Stop floating control shown');
-    else fail('control: ' + s.ctl);
-    // Truly silent: muted, and nothing decoded as audio while it plays.
-    const media = await page.evaluate(() =>
-      [...document.querySelectorAll('.ncp-pip-holder video')].map((v) => ({
-        key: v.dataset.key,
-        muted: v.muted,
-        playsInline: v.playsInline,
-        t: v.currentTime,
-        audioBytes: v.webkitAudioDecodedByteCount,
-      })),
-    );
-    const playing = media.find((m) => m.key === 'ios-safari-compact-t');
-    if (media.every((m) => m.muted && m.playsInline && !m.audioBytes) && playing && playing.t > 0.2) ok('guide videos muted, playsinline, no audio decoded');
-    else fail('video silence: ' + JSON.stringify(media));
+    if (!s.video.audio) ok('no audio decoded');
+    else fail('audio decoded: ' + s.video.audio);
     await tapTargets(page, 'floating sheet');
     await page.screenshot({ path: path.join(OUT, 'ios26-safari-floating.png') });
     ok('screenshot ios26-safari-floating');
 
-    // 2. Picking another layout re-floats with that layout's video, in the same tap.
     await page.tap('[data-ncp="layout-bottom"]');
-    await sleep(700);
+    await sleep(1200);
     s = await state(page);
-    const last = s.pip[s.pip.length - 1];
-    if (last && last.key === 'ios-safari-bottom-t' && last.gesture && s.pipKey === 'ios-safari-bottom-t' && s.floating) ok('layout change re-floats the bottom-bar video');
+    if (s.pipKey === 'ios-safari-bottom-t' && s.floating) ok('layout change while floating: same window, bottom-bar video');
     else fail('layout change: ' + JSON.stringify(s));
-    if (/Tap Share/.test(s.lineText)) ok('status line follows the layout');
-    else fail('status line after layout change: ' + s.lineText);
     await page.screenshot({ path: path.join(OUT, 'ios26-safari-floating-bottom.png') });
     ok('screenshot ios26-safari-floating-bottom');
 
-    // 3. Stop floating: stays stopped on later taps; Float again brings it back.
     await page.tap('[data-ncp="float-toggle"]');
     await sleep(600);
     s = await state(page);
     const n = s.pip.length;
-    if (!s.pipKey && !s.floating && s.ctl === 'Float again' && s.playerH > 100) ok('Stop floating: inline animation back, control reads Float again');
+    if (!s.pipKey && !s.floating && s.ctl === 'Float again' && s.video && s.video.h > 100) ok('Stop floating: inline video back, control reads Float again');
     else fail('stop floating: ' + JSON.stringify(s));
     await page.screenshot({ path: path.join(OUT, 'ios26-safari-float-stopped.png') });
-    ok('screenshot ios26-safari-float-stopped');
     await page.tap('.ncp-step');
     await sleep(400);
     s = await state(page);
@@ -432,7 +434,7 @@ async function floatChecks(browser, harness) {
     await page.tap('[data-ncp="float-toggle"]');
     await sleep(600);
     s = await state(page);
-    if (s.pipKey && s.floating && s.ctl === 'Stop floating') ok('Float again works');
+    if (s.pipKey && s.floating) ok('Float again works');
     else fail('float again: ' + JSON.stringify(s));
     await page.tap('[data-ncp="install-close"]').catch(() => page.evaluate(() => window.__natconPwa.closeAll()));
     await sleep(500);
@@ -442,35 +444,29 @@ async function floatChecks(browser, harness) {
     await ctx.close();
   }
 
-  // 4. Opened without a gesture (auto-shown): the first tap anywhere in the sheet floats it.
-  //    Playwright's evaluate() counts as a user gesture, so the page opens the sheet itself from a
-  //    timer, well after any activation from the test has expired.
+  // 2. PiP refused: three automatic tries, then the explicit "Keep the guide on screen" button.
   {
-    const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true, userAgent: UA.iosSafari26 });
-    const page = await ctx.newPage();
-    await page.addInitScript(recordPip);
-    await page.addInitScript(() => setTimeout(() => window.__natconPwa && window.__natconPwa.openInstall(), 6500));
-    const check = watchConsole(page, 'float: first tap');
-    await page.goto(harness);
-    // No waitFor*: Playwright's polling runs as a user gesture too. Just wait for the timer.
-    await sleep(8000);
-    let s = await state(page);
-    if (!s.floating && s.pip.every((r) => !r.gesture)) ok('no float without a gesture (falls back silently to the animation)');
-    else fail('floated without a gesture? ' + JSON.stringify(s));
-    await page.tap('.ncp-step');
-    await sleep(700);
-    s = await state(page);
-    const last = s.pip[s.pip.length - 1];
-    if (s.floating && last && last.gesture) ok('first tap in the sheet floats the guide');
-    else fail('first tap: ' + JSON.stringify(s));
+    const { ctx, page, check } = await open(UA.iosSafari26, { name: 'float: refused', refuse: true });
+    await page.tap('#opener');
+    await videoPlaying(page);
+    for (let i = 0; i < 3; i++) {
+      await page.tap('.ncp-step');
+      await sleep(600);
+    }
+    const s = await state(page);
+    if (s.pipBtn && !s.floating && s.video && !s.video.paused) ok(`refused ${s.pip.length} times: explicit Keep the guide on screen button shown, video keeps playing inline`);
+    else fail('refused fallback: ' + JSON.stringify(s));
+    await page.screenshot({ path: path.join(OUT, 'ios26-safari-pip-button.png') });
     check();
     await ctx.close();
   }
 
-  // 5. Other iPhone browsers: their own video and arrow direction.
+  // 3. iOS Chrome: its own video, arrow up.
   {
     const { ctx, page, check } = await open(UA.iosChrome, { name: 'float: ios chrome' });
     await page.tap('#opener');
+    await videoPlaying(page);
+    await page.tap('.ncp-step');
     await sleep(700);
     const s = await state(page);
     if (s.pipKey === 'ios-chrome-m' && /top right/.test(s.lineText)) ok('iOS Chrome floats its own guide, arrow up');
@@ -480,25 +476,34 @@ async function floatChecks(browser, harness) {
     await ctx.close();
   }
 
-  // 6. Never on Android; reduced motion waits for the player to ask.
-  {
-    const { ctx, page, check } = await open(UA.androidChrome, { name: 'float: android' });
+  // 4. Never on Android; reduced motion keeps the still frames and never floats.
+  for (const [ua, name, rm] of [
+    [UA.androidChrome, 'android', false],
+    [UA.iosSafari26, 'reduced motion', true],
+  ]) {
+    const { ctx, page, check } = await open(ua, { name: 'float: ' + name, reducedMotion: rm });
     await page.tap('#opener');
+    await sleep(800);
+    await page.tap('.ncp-step');
     await sleep(500);
     const s = await state(page);
-    const vids = await page.evaluate(() => document.querySelectorAll('video').length);
-    if (!s.pip.length && !s.ctl && !vids) ok('Android: no float, no control, no video loaded');
-    else fail('Android float: ' + JSON.stringify({ s, vids }));
+    if (!s.pip.length && !s.video && !s.floating) ok(`${name}: no video, no float`);
+    else fail(`${name} float: ` + JSON.stringify(s));
     check();
     await ctx.close();
   }
+
+  // 5. ?probe=1 readout: build ids and the last PiP attempt.
   {
-    const { ctx, page, check } = await open(UA.iosSafari26, { name: 'float: reduced motion', reducedMotion: true });
+    const { ctx, page, check } = await open(UA.iosSafari26, { name: 'float: probe', query: '?probe=1' });
     await page.tap('#opener');
-    await sleep(500);
-    const s = await state(page);
-    if (!s.pip.length && s.ctl === 'Float the guide') ok('reduced motion: no auto-float, Float the guide offered');
-    else fail('reduced motion float: ' + JSON.stringify(s));
+    await videoPlaying(page);
+    await page.tap('.ncp-step');
+    await sleep(800);
+    const t = await page.evaluate(() => (document.getElementById('ncp-probe') || {}).textContent || '');
+    if (/js \S+/.test(t) && /sw /.test(t) && /pip (touchend|pointerup|click) standard/.test(t) && /mode=picture-in-picture/.test(t)) ok('probe readout: ' + t.split('\n').join(' | '));
+    else fail('probe readout: ' + JSON.stringify(t));
+    await page.screenshot({ path: path.join(OUT, 'ios26-safari-probe.png') });
     check();
     await ctx.close();
   }

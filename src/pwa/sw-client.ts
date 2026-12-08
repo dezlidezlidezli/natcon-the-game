@@ -34,6 +34,11 @@ export function swStatus(): { registered: boolean; controlled: boolean; updateRe
   };
 }
 
+/** A new version is installed and waiting to take over. */
+export function updateWaiting(): boolean {
+  return updateReady && !!registration?.waiting && !reloadRequested;
+}
+
 export function configureUpdates(opts: { inMinigame: () => boolean; beforeReload?: () => void | Promise<void> }): void {
   inMinigame = opts.inMinigame;
   if (opts.beforeReload) beforeReload = opts.beforeReload;

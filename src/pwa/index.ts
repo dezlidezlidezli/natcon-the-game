@@ -21,7 +21,7 @@ import {
   hideTransientUi,
   installEntryVisible as entryVisible,
   setLayoutGuess,
-  prepareFloatingGuide,
+  reopenInstallAfterUpdate,
   minigameCompleted,
   nativePromptAvailable,
   openInstallSheet,
@@ -33,6 +33,8 @@ import { guessSafariLayout, measureLayoutMetrics, type LayoutGuess, type LayoutM
 import { currentPlatform, isStandalone as standalone } from './platform';
 import { localStorageAdapter, type SaveAdapter } from './savecode';
 import { openSaveCodeSheet, setSaveAdapter, exportCode, importCode } from './savesheet';
+import { installPwaProbe } from './probe';
+import { lastPipAttempt } from './guide/pip';
 import { configureUpdates, debugShowUpdate, hideUpdate, markGameReady, maybeShowUpdate, registerServiceWorker, swStatus } from './sw-client';
 import { closeAllSheets } from './ui';
 
@@ -91,8 +93,9 @@ export function initPwa(opts: PwaOptions = {}): void {
     setTimeout(() => {
       welcomeStandalone();
       showInAppBanner();
-      prepareFloatingGuide(); // iPhone: preload the floating guide so the install tap can float it
+      reopenInstallAfterUpdate();
     }, 1200);
+    if (new URLSearchParams(location.search).get('probe') === '1') installPwaProbe();
     // Android: installing flips display-mode live.
     try {
       matchMedia('(display-mode: standalone)').addEventListener('change', (e) => {
@@ -168,5 +171,6 @@ function exposeDebugHooks(): void {
     importCode,
     setInteractive,
     notifyMinigameCompleted,
+    pipAttempt: () => lastPipAttempt(),
   };
 }
