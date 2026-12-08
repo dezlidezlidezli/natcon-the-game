@@ -91,8 +91,17 @@ function watchConsole(page, label) {
     if (m.type() === 'error') errors.push(m.text());
   });
   page.on('pageerror', (e) => errors.push(String(e)));
-  return () => {
-    const real = errors.filter((e) => !/favicon|Failed to load resource.*(guide\/|404)/i.test(e));
+  // allowNetErrors: how many generic "Failed to load resource" lines are explained by known
+  // failed requests (offline update checks).
+  return (allowNetErrors = 0) => {
+    let budget = allowNetErrors;
+    const real = errors.filter((e) => {
+      if (/Failed to load resource: net::ERR_(FAILED|INTERNET_DISCONNECTED)/.test(e) && budget > 0) {
+        budget--;
+        return false;
+      }
+      return !/favicon|Failed to load resource.*(guide\/|404)/i.test(e);
+    });
     if (real.length) fail(`${label}: console errors:\n  ${real.join('\n  ')}`);
   };
 }
@@ -303,22 +312,31 @@ async function buildChecks(url) {
   const sw = await (await fetch(new URL('sw.js', url))).text();
   if (!/"index\.html"/.test(sw)) fail('sw.js precache list lacks index.html');
 
-  // Offline: reload with the network cut.
+  // Offline: reload with the network cut. The only allowed network failure is the worker's own
+  // update check (sw.js is never served from cache, by design).
+  const failed = [];
+  page.on('requestfailed', (r) => failed.push(r.url()));
   await ctx.setOffline(true);
   let offlineOk = false;
   try {
     const resp = await page.reload({ waitUntil: 'load' });
     offlineOk = !!resp && (resp.ok() || resp.fromServiceWorker());
-    const hasModule = await page.evaluate(() => !!document.querySelector('script[type="module"]'));
-    offlineOk = offlineOk && hasModule;
+    await sleep(1500);
+    // The game itself booted from cache (it renders into #app), not just the HTML shell.
+    const booted = await page.evaluate(() => !!document.querySelector('#app canvas, #app > *') && !!document.getElementById('ncp-layer'));
+    offlineOk = offlineOk && booted;
   } catch (e) {
     fail('offline reload threw: ' + e.message);
   }
   if (offlineOk) ok('offline reload served from the service worker');
   else fail('offline reload failed');
+  await sleep(1500);
   await page.screenshot({ path: path.join(OUT, 'offline-reload.png') });
   await ctx.setOffline(false);
-  check();
+  const unexpected = failed.filter((u) => !/\/sw\.js(\?|$)/.test(u));
+  if (unexpected.length) fail('requests failed offline: ' + unexpected.join(', '));
+  else ok('offline: no app request failed (' + failed.length + ' sw.js update check(s) failed, as expected)');
+  check(failed.length);
   await browser.close();
 }
 

@@ -6,6 +6,8 @@
  *   "Reload" on the hub or a menu. Never mid-minigame.
  * - Requests are answered cache-first from the current version; navigations get index.html.
  * - Old version caches are deleted once the new worker activates.
+ * - ignoreVary: dev/preview servers send `Vary: Origin`, and module scripts are requested with an
+ *   Origin header the precache fetch did not have; without it, offline loads miss the cache.
  */
 const VERSION = '__NC_VERSION__';
 const FILES = __NC_FILES__;
@@ -61,7 +63,7 @@ self.addEventListener('fetch', (event) => {
     event.respondWith(
       (async () => {
         const cache = await caches.open(CACHE);
-        const exact = await cache.match(url.origin + url.pathname, { ignoreSearch: true });
+        const exact = await cache.match(url.origin + url.pathname, { ignoreSearch: true, ignoreVary: true });
         if (exact) return exact;
         const shell = await cache.match(INDEX);
         if (shell) return shell;
@@ -74,12 +76,12 @@ self.addEventListener('fetch', (event) => {
   event.respondWith(
     (async () => {
       const cache = await caches.open(CACHE);
-      const hit = await cache.match(req, { ignoreSearch: true });
+      const hit = await cache.match(req, { ignoreSearch: true, ignoreVary: true });
       if (hit) return hit;
       try {
         return await fetch(req);
       } catch (err) {
-        const any = await caches.match(req, { ignoreSearch: true });
+        const any = await caches.match(req, { ignoreSearch: true, ignoreVary: true });
         if (any) return any;
         throw err;
       }
