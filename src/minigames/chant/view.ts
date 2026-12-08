@@ -6,9 +6,9 @@
 import * as THREE from 'three';
 import { STAGE_W } from '../../sim/minigame';
 import type { FactionId } from '../../sim/ids';
-import { INK, LOOKS, PAL, drawText, fill, panel, sprite, drawSprite, textWidth, wrapText, type Ctx, type MinigameView, type ViewHost } from '../../view/kit';
+import { INK, LOOKS, PAL, drawText, fitText, textFits, fill, panel, sprite, drawSprite, textWidth, wrapText, type Ctx, type MinigameView, type ViewHost } from '../../view/kit';
 import {
-  LowResPipeline, OUTLINE, TEX, box, col, gumTree, groundPlane, hex, makeCharacter, pixelPanel, propId, signBoard, speechBubble, tex, youRing,
+  LowResPipeline, OUTLINE, TEX, box, col, gumTree, groundPlane, hex, makeCharacter, pixelPanel, propId, speechBubble, tex, youRing,
   type Character, type GumTree, type Mouth,
 } from '../../view/render';
 import { noise, tone } from '../../audio/index';
@@ -100,13 +100,6 @@ function buildScene(faction: FactionId, rivalF: FactionId, look: ViewHost['look'
   fence.position.set(0, 0, -8.5);
   LowResPipeline.mark(fence, propId(), OUTLINE.prop);
   scene.add(fence);
-  const sign = signBoard('THE PADDOCK', 3.6);
-  sign.position.set(4.9, 2.15, -8.3);
-  const post = new THREE.Group();
-  box(0.16, 2.2, 0.16, dark, 3.4, 1.1, -8.4, post);
-  box(0.16, 2.2, 0.16, dark, 6.4, 1.1, -8.4, post);
-  LowResPipeline.mark(post, propId(), OUTLINE.prop);
-  scene.add(post, sign);
 
   const trees = [gumTree(11, 1.25), gumTree(29, 1.1), gumTree(5, 1.4, true)];
   trees[0]!.root.position.set(7.5, 0, -10.5);
@@ -294,15 +287,22 @@ export function createChantView(host: ViewHost): MinigameView<ChantState, ChantI
     const bar = s.bars[bi];
     if (!bar || s.finished) return;
     const text = chantText(bar.mine);
-    const lines = wrapText(text, STAGE_W - 8, undefined, 2);
+    const maxW = STAGE_W - 8;
+    let scale = 2;
+    let lines = wrapText(text, maxW, undefined, 2);
+    if (lines.length > 2 || !lines.every((l) => textFits(l, maxW, undefined, 2))) {
+      scale = 1;
+      lines = wrapText(text, maxW).map((l) => fitText(l, maxW));
+    }
     const colr = bar.bonus ? PAL.marker[1] : PAL.paper;
-    const y0 = LANE_Y - 6 - lines.length * 17;
+    const lh = scale === 2 ? 17 : 10;
+    const y0 = LANE_Y - 6 - lines.length * lh;
     // a light bounce on each of your beats
     const beatAge = (now - bar.tick) % bar.tpb;
     const hop = !host.settings.reduceMotion && now >= bar.tick && beatAge < 4 ? 1 : 0;
     lines.forEach((l, i) => {
-      const w = textWidth(l) * 2;
-      drawText(ctx, l, (STAGE_W - w) >> 1, y0 + i * 17 - hop, colr, { outline: INK, scale: 2 });
+      const w = textWidth(l) * scale;
+      drawText(ctx, l, (STAGE_W - w) >> 1, y0 + i * lh - hop, colr, { outline: INK, scale });
     });
   }
 
@@ -345,13 +345,14 @@ export function createChantView(host: ViewHost): MinigameView<ChantState, ChantI
         continue;
       }
       const x = xAt(n.tick);
-      if (x < -40 || x > STAGE_W + 40) continue;
+      const bw = bubbleW(n.text);
+      if (x - bw / 2 < 1 || x + bw / 2 > STAGE_W - 1) continue;
       bubble(ctx, n, x, n.res === 3, i === s.next, t);
     }
   }
 
   function bubble(ctx: Ctx, n: Note, x: number, missed: boolean, next: boolean, t: number): void {
-    const w = Math.max(30, textWidth(n.text) + 10);
+    const w = bubbleW(n.text);
     const h = 24;
     const x0 = Math.round(x - w / 2);
     const y0 = LANE_MID - (h >> 1);
@@ -365,6 +366,10 @@ export function createChantView(host: ViewHost): MinigameView<ChantState, ChantI
     if (missed) fill(ctx, x0 + 3, y0 + 11, w - 6, 1, PAL.metal[0]);
   }
 
+  function bubbleW(text: string): number {
+    return Math.max(30, textWidth(text) + 10);
+  }
+
   function burst(ctx: Ctx, x: number, age: number, bonus: boolean): void {
     const r = RING_R + 2 + age * 2;
     const c = bonus ? PAL.marker[2] : PAL.flyer[4];
@@ -376,10 +381,10 @@ export function createChantView(host: ViewHost): MinigameView<ChantState, ChantI
 
   function judgeLine(ctx: Ctx, s: ChantState, now: number, ringX: number, dir: number): void {
     const age = now - s.judgeTick;
-    const y = LANE_Y + LANE_H + 5;
+    const y = LANE_Y + LANE_H + 4;
     if (s.judge && age < 40) {
       const [text, c] =
-        s.judge === 'perfect' ? ['PERFECT!', PAL.flyer[4]] : s.judge === 'good' ? ['GOOD', PAL.paper] : s.judge === 'miss' ? ['Missed it', PAL.flyer[0]] : ['Off the beat', PAL.flyer[0]];
+        s.judge === 'perfect' ? [`PERFECT! +${s.lastGain}`, PAL.flyer[4]] : s.judge === 'good' ? [`GOOD +${s.lastGain}`, PAL.paper] : s.judge === 'miss' ? ['Missed it', PAL.flyer[0]] : ['Off the beat', PAL.flyer[0]];
       const w = textWidth(text);
       const x = dir > 0 ? Math.max(2, ringX - RING_R) : Math.min(STAGE_W - 2 - w, ringX + RING_R - w);
       drawText(ctx, text, x, y - (age < 4 ? 1 : 0), c, { outline: INK });
@@ -446,7 +451,7 @@ export function createChantView(host: ViewHost): MinigameView<ChantState, ChantI
 
       // tags and bubbles over the 3D
       const [mx, my] = toStage(sc.me.anchor, sc.camera);
-      nameTag(ctx, mx, my, 'YOU', PAL.you[0], PAL.paper);
+      nameTag(ctx, mx, Math.max(my, LANE_Y + LANE_H + 28), 'YOU', PAL.you[0], PAL.paper);
       const lead = sc.rivals[1] as Character;
       const [rx, ry] = toStage(lead.anchor, sc.camera);
       const rTag = LOOKS[s.rivalFaction].tag;
@@ -472,21 +477,14 @@ export function createChantView(host: ViewHost): MinigameView<ChantState, ChantI
       if (s.tick < 230) caption(ctx, flavour);
     },
 
-    fx(name, data, s) {
-      const ringX = host.settings.leftHand ? STAGE_W - 34 : 34;
+    fx(name, data) {
       if (name === 'good' || name === 'tap') {
-        const gain = Number(data?.gain ?? 0);
-        host.kit.popup(ringX, LANE_Y - 2, `+${gain}`, 'good');
         noise({ dur: 0.12, freq: data?.bonus ? 1400 : 900, q: 1.4, gain: 0.22 });
       } else if (name === 'bad') {
-        host.kit.popup(ringX + 30, LANE_MID - 4, 'Shh!', 'bad');
         host.kit.shake(1);
-      } else if (name === 'score') {
-        host.kit.popup(STAGE_W - 40, LANE_Y - 2, `x${comboMult(s.combo)}!`, 'good');
       } else if (name === 'call') {
         host.kit.cue('gavel');
       } else if (name === 'sixseven') {
-        host.kit.popup(STAGE_W >> 1, LANE_Y - 40, CHANT_LINES_UI.response, 'good');
         tone({ freq: 784, dur: 0.1, gain: 0.2 });
         tone({ freq: 988, dur: 0.16, gain: 0.2, at: 0.1 });
       }
