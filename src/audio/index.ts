@@ -5,7 +5,7 @@
  * - the AudioContext is created lazily inside a user gesture, never at import (safe under Node);
  * - resume is attempted on every touch, on `statechange`, on `pageshow` and on visibility visible;
  * - a watchdog replaces a context that says "running" but whose clock has stopped for 2 s;
- * - suspended while the page is hidden; `navigator.audioSession.type = 'playback'` where offered.
+ * - suspended while the page is hidden; `navigator.audioSession.type = 'ambient'` where offered (never 'playback').
  *
  * Standard cues: tap, good, bad, tick, score, win, lose, gavel, pickup, crowd, beat, whoosh.
  * Minigames may add at most three custom cues with `tone()` / `noise()` (see the guide).
@@ -58,7 +58,9 @@ function makeContext(): AnyCtx | null {
     const session = (navigator as unknown as { audioSession?: { type: string } }).audioSession;
     if (session) {
       try {
-        session.type = 'playback';
+        // 'ambient': obeys the silent switch, mixes with the player's own music and never shows
+        // as Now Playing in the Dynamic Island or on the lock screen (owner device report).
+        session.type = 'ambient';
       } catch {
         /* ignore */
       }
