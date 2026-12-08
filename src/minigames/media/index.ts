@@ -8,5 +8,6 @@ export default defineMinigame({
   meta,
   sim: mediaSim,
   createView: createMediaView,
-  options: { gl: true, stick: true, backdrop: PAL.grass[2] },
+  // the stick is the view's own (small and faint), not the host's
+  options: { gl: true, backdrop: PAL.grass[2] },
 });

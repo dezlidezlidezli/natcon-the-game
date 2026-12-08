@@ -386,7 +386,7 @@ export class Ui {
           drawText(ctx, sc, r.x + 8, y, INK, { scale: 3 });
           // Best: a steady chip on a new best, otherwise the stored best (no flashing).
           const room = r.w - 16 - textWidth(sc) * 3 - 6;
-          if (o.newBest && r0.score > 0) {
+          if (o.newBest && r0.score > 0 && stars > 0) {
             const label = fitText('New best!', room - 8);
             const cw = textWidth(label) + 8;
             chip(ctx, r.x + r.w - 8 - cw, y + 4, label, { fill: PAL.ui.good, hi: PAL.flyer[4] });

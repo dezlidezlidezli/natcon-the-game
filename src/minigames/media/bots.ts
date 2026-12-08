@@ -46,8 +46,8 @@ function rollout(s: Readonly<MediaState>, d: readonly [number, number], hold: nu
     mediaSim.step(c, steer(x, y), quiet);
     if (c.seen) seen += k < 40 ? 3 : 1;
   }
-  const quotes = c.quotes - s.quotes;
-  if (quotes > 0) return -1e9 * quotes;
+  const spots = c.spots - s.spots;
+  if (spots > 0) return -1e9 * spots;
   if (c.phase === 'won') return 1e6 - seen * 60 - k * 10;
   return -c.z * 10 - seen * 60 - Math.abs(c.x) * 0.5;
 }
@@ -74,7 +74,7 @@ export const win: B = (s, _rng, tick) => {
   return steer(pick[0], pick[1]);
 };
 
-/** Plays badly: keeps walking up to the first reporter for a chat. Quoted again and again; lapses. */
+/** Plays badly: keeps walking up to the first reporter for a chat. Spotted again and again; lapses. */
 export const fail: B = (s, _rng, tick) => {
   if (tick % PACE !== 0) return [];
   const r = s.reporters[0];

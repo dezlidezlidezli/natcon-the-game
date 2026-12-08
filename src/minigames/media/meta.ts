@@ -6,14 +6,14 @@ export const meta: MinigameMeta = {
   code: 'M4',
   title: 'Avoid Student Media',
   location: 'L7',
-  seconds: 75,
+  seconds: 60,
   tutorial: {
-    body: 'Sneak to the Auditorium doors, out of sight.',
+    body: 'Sneak to the doors, out of the cones.',
     controls: ['stick'],
   },
   moments: {
-    'no-comment': 'Used the No comment chip',
-    quoted: 'Got quoted (anonymously, per the procedural)',
-    unquoted: 'Reached the doors with an empty Quote meter',
+    'no-comment': 'Spotted by student media (no comment)',
+    quoted: 'Got quoted (spotted twice)',
+    unquoted: 'Reached the doors without being spotted',
   },
 };

@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { contractProblems, createContext, runHeadless } from '../../sim/headless';
 import { FACTION_IDS } from '../../sim/ids';
 import { STEP_HZ } from '../../sim/minigame';
-import { mediaSim, walkable, LAKE, KNOCKBACK, QUOTE_PENALTY_SECONDS, type MediaState } from './sim';
+import { mediaSim, walkable, canSee, LAKE, KNOCKBACK, PAUSE_SECONDS, SPOT_GRACE, CONE_HALF, CONE_RANGE, ROUND_SECONDS, type MediaState } from './sim';
 import { bots } from './bots';
 import { meta } from './meta';
 
@@ -24,13 +24,13 @@ describe('media sim', () => {
     const run = runHeadless(mediaSim, { seed: 4, bot: bots.idle });
     expect(run.result.grade).toBe('lapsed');
     expect(run.state.phase).toBe('lapsed');
-    expect(Math.round(run.seconds)).toBe(75);
+    expect(Math.round(run.seconds)).toBe(ROUND_SECONDS);
     expect(run.result.headline).toContain('STILL WALKING');
   });
 
   it('extra time stretches the clock by half', () => {
     const run = runHeadless(mediaSim, { seed: 5, extraTime: true });
-    expect(run.seconds).toBeCloseTo(112.5, 0);
+    expect(run.seconds).toBeCloseTo(ROUND_SECONDS * 1.5, 0);
   });
 
   it('the win bot reaches the doors, carried or better, for every faction', () => {
@@ -52,49 +52,81 @@ describe('media sim', () => {
     expect(unquoted).toBeGreaterThan(0);
   }, 60000);
 
-  it('a quote knocks you back and costs time, but never ends the round', () => {
+  it('being spotted knocks you back a bit, but never ends the round', () => {
     for (const seed of [1, 2, 3]) {
       const run = runHeadless(mediaSim, { seed, bot: bots.fail });
       expect(run.state.phase).toBe('lapsed');
-      expect(run.state.quotes).toBeGreaterThan(1);
+      expect(run.state.spots).toBeGreaterThan(1);
       expect(run.result.grade).toBe('lapsed');
       expect(run.result.gradeLabel).toBe('Quoted anonymously');
       expect(run.result.headline).toBeTruthy();
       expect(run.result.headline!.length).toBeLessThanOrEqual(80);
       expect(run.result.moments).toContain('media:quoted');
       expect(run.result.moments).toContain('media:no-comment');
-      // each quote takes 3 s off the clock
-      expect(run.seconds).toBeLessThan(75 - 3);
     }
   });
 
-  it('the meter takes about 3 s of continuous exposure to fill', () => {
-    const run = runHeadless(mediaSim, { seed: 1, bot: bots.fail });
-    const fx = run.fx.filter(([, n]) => n === 'bad' || n === 'quoted');
-    const firstBad = fx.find(([, n]) => n === 'bad')?.[0] ?? 0;
-    const firstQuote = fx.find(([, n]) => n === 'quoted')?.[0] ?? 0;
-    expect((firstQuote - firstBad) / STEP_HZ).toBeGreaterThanOrEqual(2.9);
-  });
-
-  it('a full meter knocks you back, costs time, resets the meter and the reporter writes it up', () => {
-    const snaps: { z: number; end: number; quotes: number; meter: number; writing: number[] }[] = [];
+  it('a sighting pauses, then slides you back, and that reporter writes it up', () => {
+    const snaps: { z: number; spots: number; pause: number; back: number; writing: number[] }[] = [];
     runHeadless(mediaSim, {
       seed: 2,
       bot: (st: Readonly<MediaState>, rng, tick) => {
-        snaps.push({ z: st.z, end: st.end, quotes: st.quotes, meter: st.meter, writing: st.reporters.map((r) => r.writing) });
+        snaps.push({ z: st.z, spots: st.spots, pause: st.pause, back: st.back, writing: st.reporters.map((r) => r.writing) });
         return bots.fail(st, rng, tick);
       },
     });
-    const k = snaps.findIndex((x, i) => i > 0 && x.quotes > snaps[i - 1]!.quotes);
+    const k = snaps.findIndex((x, i) => i > 0 && x.spots > snaps[i - 1]!.spots);
     expect(k).toBeGreaterThan(0);
-    const before = snaps[k - 1]!;
-    const after = snaps[k]!;
-    expect(after.z - before.z).toBeGreaterThan(0);
-    expect(after.z - before.z).toBeLessThanOrEqual(KNOCKBACK + 0.2);
-    expect(before.end - after.end).toBe(QUOTE_PENALTY_SECONDS * STEP_HZ);
-    expect(after.meter).toBe(0);
-    expect(Math.max(...after.writing)).toBeGreaterThan(0);
+    const at = snaps[k]!;
+    expect(at.pause).toBe(Math.round(PAUSE_SECONDS * STEP_HZ));
+    // frozen through the pause
+    const pauseEnd = k + at.pause;
+    expect(snaps[pauseEnd - 1]!.z).toBeCloseTo(at.z, 5);
+    // then the slide back
+    const done = snaps.findIndex((x, i) => i > pauseEnd && x.back === 0);
+    expect(snaps[done]!.z - at.z).toBeGreaterThan(0);
+    expect(snaps[done]!.z - at.z).toBeLessThanOrEqual(KNOCKBACK + 0.01);
+    expect(Math.max(...snaps[done]!.writing)).toBeGreaterThan(0);
   });
+
+  it('only the drawn cone sees: never from behind, and only after a short grace', () => {
+    const ctx = createContext(3, 'unity');
+    const s = mediaSim.init(ctx);
+    s.covers.length = 0;
+    const r = s.reporters[0]!;
+    r.scribbling = false;
+    r.facing = 0;
+    // right behind, close: unseen
+    s.x = r.x;
+    s.z = r.z - 1;
+    expect(canSee(s, r)).toBe(false);
+    // just outside the half-angle, or past the range: unseen
+    s.x = r.x + Math.sin(CONE_HALF + 0.03) * 4;
+    s.z = r.z + Math.cos(CONE_HALF + 0.03) * 4;
+    expect(canSee(s, r)).toBe(false);
+    s.x = r.x;
+    s.z = r.z + CONE_RANGE + 0.1;
+    expect(canSee(s, r)).toBe(false);
+    // inside: seen
+    s.x = r.x + Math.sin(CONE_HALF - 0.03) * 4;
+    s.z = r.z + Math.cos(CONE_HALF - 0.03) * 4;
+    expect(canSee(s, r)).toBe(true);
+  });
+
+  it('a sighting needs about a quarter second inside a cone', () => {
+    const run = runHeadless(mediaSim, { seed: 1, bot: bots.fail });
+    expect(run.fx.some(([, n]) => n === 'bad')).toBe(true);
+    expect(SPOT_GRACE).toBeGreaterThanOrEqual(0.2);
+  });
+
+  it('a good round is short (a perfect bot under 45 s)', () => {
+    const secs: number[] = [];
+    for (let seed = 300; seed < 308; seed++) secs.push(runHeadless(mediaSim, { seed, bot: bots.win }).seconds);
+    secs.sort((a, b) => a - b);
+    const median = secs[secs.length >> 1]!;
+    expect(median).toBeGreaterThanOrEqual(15); // the look-ahead bot is a perfect player; people take about twice as long
+    expect(median).toBeLessThanOrEqual(45);
+  }, 60000);
 
   it('the bridge approach funnels onto the deck instead of catching', () => {
     const ctx = createContext(3, 'unity');
@@ -125,7 +157,7 @@ describe('media sim', () => {
       for (const bot of [bots.chaos, bots.dash, bots.fail]) {
         const run = runHeadless(mediaSim, { seed, bot });
         expect(run.result.score).toBeGreaterThanOrEqual(0);
-        expect(run.seconds).toBeLessThanOrEqual(75 + 1 / STEP_HZ);
+        expect(run.seconds).toBeLessThanOrEqual(ROUND_SECONDS + 1 / STEP_HZ);
         for (const m of run.result.moments ?? []) expect(declared).toContain(m);
         expect(run.result.quip.split(/\s+/).length).toBeLessThanOrEqual(12);
       }

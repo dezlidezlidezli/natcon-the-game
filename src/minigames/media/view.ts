@@ -1,29 +1,33 @@
 /**
  * M4 Avoid student media: the view. The lake path, footbridge and Auditorium forecourt in the
  * shared low-res 3D pipeline (big-head characters, ink outlines, textured ground), with a thin 2D
- * layer on the stage for tags, bubbles, the distance counter and the ghost-hand demo.
+ * layer on the stage: the YOU tag, one small caption when you are spotted, a small faint stick
+ * and the ghost-hand demo. The instruction and distance live in the HUD row (sim.hud status), so
+ * nothing covers the path ahead. Calm: scenery is still; only the vision cones sweep.
  * Reads state; never mutates it. Rebuildable at any time from state.
  */
 import * as THREE from 'three';
 import { STEP_HZ } from '../../sim/minigame';
-import {
-  INK, PAL, centredText, drawText, fill, panel, sprite, drawSprite, textWidth, wrapText,
-  STICK_RADIUS, type Ctx, type MinigameView, type ViewHost,
-} from '../../view/kit';
+import { INK, PAL, drawText, fill, sprite, drawSprite, textWidth, type MinigameView, type ViewHost } from '../../view/kit';
 import {
   LowResPipeline, OUTLINE, TEX, animateWater, box, building, col, doorMarker, groundPlane,
-  groundShape, groundStrip, gumTree, hex, makeCharacter, noticeboard, pixelPanel, placeLabel, speechBubble, tex,
-  youRing, type Character, type GumTree,
+  groundShape, groundStrip, gumTree, hex, makeCharacter, noticeboard, pixelPanel, tex,
+  youRing, type Character,
 } from '../../view/render';
-import { GROUND, propId } from '../../view/render/props';
-import { MEDIA_LINES } from '../../data/content/minigames';
+import { GROUND, mergeStatic, propId } from '../../view/render/props';
 import {
-  CONE_HALF, CONE_RANGE, DOOR_Z, LAKE, SIDE_LAKE, metresLeft, rayDist, type MediaInput, type MediaState,
+  CONE_HALF, CONE_RANGE, DOOR_Z, LAKE, SIDE_LAKE, rayDist, spottedNow, type MediaInput, type MediaState,
 } from './sim';
 
-const CONE_SEGS = 14;
+/** Enough segments that the drawn arc matches the detection arc to a few millimetres. */
+const CONE_SEGS = 24;
 const CONE_Y = 0.17;
 const DECK_Y = 0.13;
+/** Own floating stick (stage px): full speed at STICK_FULL, drawn small and faint. */
+const STICK_FULL = 16;
+const STICK_DRAW = 11;
+const STICK_DEAD = 0.12;
+const CAPTION = 'Spotted! Back a bit.';
 
 /** A pointing hand for the ghost demo (ink outline, paper fill). */
 const HAND = sprite(
@@ -44,6 +48,49 @@ const HAND = sprite(
   { o: INK, w: PAL.paper },
 );
 
+/**
+ * Bake `root` (any depth) into flat world-space meshes under `into`, then merge them per material
+ * (one draw call per material for a whole class of still scenery) and give them one outline id.
+ */
+function bake(into: THREE.Group, roots: readonly THREE.Object3D[], prio: number): THREE.Group {
+  for (const root of roots) {
+    root.updateMatrixWorld(true);
+    root.traverse((o) => {
+      const m = o as THREE.Mesh;
+      if (!m.isMesh) return;
+      const g = m.geometry.clone().applyMatrix4(m.matrixWorld);
+      const flat = new THREE.Mesh(g, m.material);
+      flat.userData = { ...m.userData };
+      flat.renderOrder = m.renderOrder;
+      into.add(flat);
+    });
+    root.traverse((o) => {
+      const m = o as THREE.Mesh;
+      if (m.isMesh) m.geometry.dispose();
+    });
+  }
+  // Decals (shadows: noMask, transparent) merge too: lift the flags for the merge, then restore.
+  const flags = new Map<THREE.Material, { transparent: boolean; noMask: boolean }>();
+  for (const c of into.children) {
+    const m = c as THREE.Mesh;
+    const mat = m.material as THREE.Material;
+    if (!flags.has(mat)) flags.set(mat, { transparent: mat.transparent, noMask: !!m.userData.noMask });
+    m.userData.noMask = false;
+    mat.transparent = false;
+  }
+  mergeStatic(into);
+  const id = propId();
+  for (const c of into.children) {
+    const m = c as THREE.Mesh;
+    const f = flags.get(m.material as THREE.Material);
+    if (!m.isMesh || !f) continue;
+    if (f.noMask) m.userData.noMask = true;
+    else m.userData.mask = { id, prio };
+  }
+  for (const [mat, f] of flags) mat.transparent = f.transparent;
+  return into;
+}
+
 export function createMediaView(host: ViewHost): MinigameView<MediaState, MediaInput> {
   const scene = new THREE.Scene();
   scene.background = new THREE.Color(hex(PAL.sky));
@@ -60,20 +107,17 @@ export function createMediaView(host: ViewHost): MinigameView<MediaState, MediaI
   let ring!: THREE.Mesh;
   const reporters: Character[] = [];
   const cones: THREE.Mesh[] = [];
-  const bloc: Character[] = [];
-  const trees: GumTree[] = [];
-  /** Cover gums whose crowns fade when they would hide you from the camera. */
-  const fadeable: { x: number; z: number; meshes: THREE.Mesh[]; faded: boolean }[] = [];
-  let duck!: THREE.Group;
+  /** Cover gums whose crowns fade when they would hide you from the camera (shared faded materials). */
+  const fadeable: { x: number; z: number; meshes: THREE.Mesh[]; solid: THREE.Material[]; faded: boolean }[] = [];
+  const fadedOf = new Map<THREE.Material, THREE.Material>();
   let door!: ReturnType<typeof doorMarker>;
-  const coneCalm = new THREE.MeshBasicMaterial({ color: hex(PAL.marker[0]), transparent: true, opacity: 0.45, depthWrite: false, fog: false, side: THREE.DoubleSide });
-  const coneHot = new THREE.MeshBasicMaterial({ color: hex(PAL.flyer[0]), transparent: true, opacity: 0.62, depthWrite: false, fog: false, side: THREE.DoubleSide });
+  const coneCalm = new THREE.MeshBasicMaterial({ color: hex(PAL.marker[0]), transparent: true, opacity: 0.4, depthWrite: false, fog: false, side: THREE.DoubleSide });
+  const coneHot = new THREE.MeshBasicMaterial({ color: hex(PAL.flyer[0]), transparent: true, opacity: 0.55, depthWrite: false, fog: false, side: THREE.DoubleSide });
   disposables.push(coneCalm, coneHot);
 
-  // presentational timers (wall clock)
-  let noCommentUntil = 0;
-  let nowT = 0;
-  let mouthHot = false;
+  // own floating stick (stage px)
+  const stick = { active: false, cx: 0, cy: 0, kx: 0, ky: 0 };
+  let mouthO = false;
 
   function makeCone(): THREE.Mesh {
     const g = new THREE.BufferGeometry();
@@ -92,6 +136,8 @@ export function createMediaView(host: ViewHost): MinigameView<MediaState, MediaI
 
   function build(s: Readonly<MediaState>): void {
     built = true;
+    // still water (calm: the shared water texture is not animated here)
+    animateWater(0);
     // ground: grass, the path, the lake and its muddy bank
     scene.add(groundPlane(140, 180, tex(TEX.grass()), -0.06));
     const e = SIDE_LAKE.edge;
@@ -112,13 +158,16 @@ export function createMediaView(host: ViewHost): MinigameView<MediaState, MediaI
     apron.position.z = -61;
     scene.add(apron);
 
-    // reeds along the water
+    // reeds along the water (one shared material)
     const reed = col(PAL.leaf[1]);
+    const reeds = new THREE.Group();
     for (let i = 0; i < 26; i++) {
       const z = -7 - i * 0.9 - ((i * 7) % 3) * 0.2;
-      const r = box(0.1, 0.5 + ((i * 5) % 4) * 0.12, 0.1, reed, SIDE_LAKE.edge - 0.35 - ((i * 3) % 4) * 0.15, 0.3, z, scene);
+      const r = box(0.1, 0.5 + ((i * 5) % 4) * 0.12, 0.1, reed, SIDE_LAKE.edge - 0.35 - ((i * 3) % 4) * 0.15, 0.3, z, reeds);
       r.rotation.z = (((i * 11) % 7) - 3) * 0.06;
     }
+    mergeStatic(reeds);
+    scene.add(reeds);
 
     // the footbridge: a low boardwalk deck with rails
     const deck = new THREE.Group();
@@ -126,82 +175,115 @@ export function createMediaView(host: ViewHost): MinigameView<MediaState, MediaI
     const len = LAKE.near - LAKE.far + 1.2;
     const midZ = (LAKE.near + LAKE.far) / 2;
     box(2.1, DECK_Y, len, plank, 0, DECK_Y / 2, midZ, deck);
-    for (let i = 0; i < len; i += 1) box(2.15, 0.03, 0.1, col(PAL.wood[0]), 0, DECK_Y + 0.01, LAKE.near + 0.6 - i - 0.5, deck);
+    const slat = col(PAL.wood[0]);
+    for (let i = 0; i < len; i += 1) box(2.15, 0.03, 0.1, slat, 0, DECK_Y + 0.01, LAKE.near + 0.6 - i - 0.5, deck);
     const rail = col(PAL.wood[1]);
     for (const sx of [-1, 1]) {
       box(0.12, 0.12, len, rail, sx * 1.02, 1.05, midZ, deck);
       for (let z = 0; z <= len; z += 2) box(0.16, 1.0, 0.16, rail, sx * 1.02, 0.55, LAKE.near + 0.6 - z, deck);
     }
+    mergeStatic(deck);
     LowResPipeline.mark(deck, propId(), OUTLINE.prop);
     scene.add(deck);
 
     // hedges on the far side of the path
     const hedgeM = tex(TEX.leafDark());
-    const hedge = (x: number, z0: number, z1: number): void => {
-      const h = box(1.1, 1.0, z0 - z1, hedgeM, x, 0.5, (z0 + z1) / 2, scene);
-      LowResPipeline.mark(h, propId(), OUTLINE.tree);
-    };
+    const hedges = new THREE.Group();
+    const hedge = (x: number, z0: number, z1: number): void => void box(1.1, 1.0, z0 - z1, hedgeM, x, 0.5, (z0 + z1) / 2, hedges);
     hedge(5.3, 4, LAKE.near + 0.8);
     hedge(5.3, LAKE.far - 0.8, -60);
     hedge(-5.3, LAKE.far - 0.8, -60);
+    mergeStatic(hedges);
+    LowResPipeline.mark(hedges, propId(), OUTLINE.tree);
+    scene.add(hedges);
 
+
+    /** Still props baked into one merged group per class (boards, bush, buildings). */
+    const boards: THREE.Object3D[] = [];
+    const bushes: THREE.Object3D[] = [];
     // cover: gums and noticeboards from the sim
     for (const c of s.covers) {
       if (c.kind === 'gum') {
         const g = gumTree(Math.round(Math.abs(c.x * 31 + c.z * 17)) + 3, 0.85);
         g.root.position.set(c.x, 0, c.z);
         scene.add(g.root);
-        trees.push(g);
         const crown = g.root.children.find((o) => (o as THREE.Group).isGroup);
+        // trunk and shadow join the baked bush; only the crown stays its own (it fades to show you)
+        g.root.updateMatrixWorld(true);
+        const holder = new THREE.Group();
+        holder.matrixAutoUpdate = false;
+        holder.matrix.copy(g.root.matrixWorld);
+        for (const o of g.root.children.filter((o) => (o as THREE.Mesh).isMesh)) {
+          o.removeFromParent();
+          holder.add(o);
+        }
+        bushes.push(holder);
         const meshes: THREE.Mesh[] = [];
+        const solid: THREE.Material[] = [];
         crown?.traverse((o) => {
           const m = o as THREE.Mesh;
-          if (m.isMesh) {
-            m.material = (m.material as THREE.Material).clone();
-            meshes.push(m);
-            disposables.push(m.material as THREE.Material);
+          if (!m.isMesh) return;
+          const mat = m.material as THREE.Material;
+          // the branches barely show under the leaves: skip them (two draw calls per tree)
+          if ((mat as THREE.MeshToonMaterial).map === TEX.bark()) {
+            m.visible = false;
+            return;
           }
+          if (!fadedOf.has(mat)) {
+            const f = mat.clone();
+            f.transparent = true;
+            f.opacity = 0.35;
+            f.depthWrite = false;
+            fadedOf.set(mat, f);
+            disposables.push(f);
+          }
+          meshes.push(m);
+          solid.push(mat);
         });
-        fadeable.push({ x: c.x, z: c.z, meshes, faded: false });
-      } else if (c.kind === 'board') {
+        fadeable.push({ x: c.x, z: c.z, meshes, solid, faded: false });
+      } else {
         const b = noticeboard();
         b.position.set(c.x, 0, c.z);
         b.rotation.y = c.rot;
-        scene.add(b);
+        boards.push(b);
       }
     }
-    // background bush
+    // background bush (still)
     const bush: [number, number, number][] = [
       [8, 2, 1.2], [9.5, -8, 1.4], [8.2, -20, 1.1], [9, -48, 1.3], [-8.5, -50, 1.2], [8.5, -57, 1.1], [-8.4, -58, 1.3], [-9.5, 3, 1.2], [10, -33, 1.0],
     ];
     for (const [x, z, k] of bush) {
       const g = gumTree(Math.round(Math.abs(x * 13 + z * 7)) + 1, k, true);
       g.root.position.set(x, 0, z);
-      scene.add(g.root);
-      trees.push(g);
+      bushes.push(g.root);
     }
+    scene.add(bake(new THREE.Group(), boards, OUTLINE.prop));
+    scene.add(bake(new THREE.Group(), bushes, OUTLINE.tree));
 
     // the Auditorium (the No Camera Zone)
     const aud = building({ w: 16, h: 6.5, d: 8, wall: 'brick', roof: 'tan', storeys: 2, doorX: 0, sign: 'AUDITORIUM' });
     aud.position.set(0, 0, -67.2);
-    scene.add(aud);
     door = doorMarker();
     door.root.position.set(0, 0, DOOR_Z - 0.6);
     scene.add(door.root);
+    door.update(0, 0);
 
     // the food court behind you
     const coates = building({ w: 14, h: 4.5, d: 6, wall: 'concrete', roof: 'green', storeys: 1, doorX: 0, sign: 'FOOD COURT' });
     coates.position.set(0, 0, 9.5);
     coates.rotation.y = Math.PI;
-    scene.add(coates);
 
-    // a duck (it sees nothing; it is a duck)
-    duck = new THREE.Group();
+    // a duck, asleep on the side lake (it sees nothing and never moves; it is a duck)
+    const duck = new THREE.Group();
     box(0.55, 0.3, 0.32, col(PAL.mud[2]), 0, 0.15, 0, duck);
     box(0.24, 0.24, 0.24, col(PAL.leaf[1]), 0.28, 0.38, 0, duck);
     box(0.16, 0.07, 0.12, col(PAL.marker[0]), 0.46, 0.34, 0, duck);
     LowResPipeline.mark(duck, propId(), OUTLINE.prop);
-    scene.add(duck);
+    duck.position.set(-8.5, 0.03, -16);
+    duck.rotation.y = 0.6;
+    scene.add(bake(new THREE.Group(), [aud], OUTLINE.prop));
+    scene.add(bake(new THREE.Group(), [coates], OUTLINE.prop));
+    scene.add(bake(new THREE.Group(), [duck], OUTLINE.prop));
 
     // people
     me = makeCharacter({ kind: host.faction, look: host.look, player: true, tag: null });
@@ -215,17 +297,18 @@ export function createMediaView(host: ViewHost): MinigameView<MediaState, MediaI
       reporters.push(c);
       cones.push(makeCone());
     });
-    for (let i = 0; i < 3; i++) {
-      const c = makeCharacter({ kind: s.bloc.kind, seed: 40 + i * 5, pose: 'walk', tag: null });
-      c.root.rotation.y = Math.PI;
-      scene.add(c.root);
-      bloc.push(c);
-    }
+    // Prewarm: draw the whole route once from high above so every geometry and texture is uploaded
+    // now, not piecemeal as the camera walks up the path.
+    const wide = new THREE.PerspectiveCamera(60, 0.5, 4, 120);
+    wide.position.set(0, 100, -28);
+    wide.lookAt(0, 0, -28.01);
+    me.root.position.set(0, 0, 0);
+    host.gl().render(scene, wide);
   }
 
-  const BLOC_OFF: readonly [number, number][] = [[-0.55, 0.35], [0.55, 0.15], [0, -0.55]];
   const onDeck = (z: number): boolean => z < LAKE.near + 0.6 && z > LAKE.far - 0.6;
 
+  /** One mesh per cone; vertices rewritten in place (no allocation). Exactly the detection shape. */
   function updateCone(s: Readonly<MediaState>, i: number): void {
     const r = s.reporters[i];
     const m = cones[i];
@@ -233,11 +316,11 @@ export function createMediaView(host: ViewHost): MinigameView<MediaState, MediaI
     m.visible = !r.scribbling && s.phase === 'play';
     if (!m.visible) return;
     m.material = r.seeing ? coneHot : coneCalm;
-    const pos = (m.geometry.attributes.position as THREE.BufferAttribute);
+    const pos = m.geometry.attributes.position as THREE.BufferAttribute;
     pos.setXYZ(0, r.x, CONE_Y, r.z);
     for (let k = 0; k <= CONE_SEGS; k++) {
       const a = r.facing - CONE_HALF + (2 * CONE_HALF * k) / CONE_SEGS;
-      const d = Math.max(0.3, rayDist(s.covers, r.x, r.z, a, CONE_RANGE));
+      const d = rayDist(s.covers, r.x, r.z, a, CONE_RANGE);
       pos.setXYZ(k + 1, r.x + Math.sin(a) * d, CONE_Y, r.z + Math.cos(a) * d);
     }
     pos.needsUpdate = true;
@@ -246,200 +329,160 @@ export function createMediaView(host: ViewHost): MinigameView<MediaState, MediaI
   // ---------------------------------------------------------------- 2D overlay helpers
 
   const v3 = new THREE.Vector3();
-  function toStage(x: number, y: number, z: number): { x: number; y: number } | null {
+  const sp = { x: 0, y: 0, ok: false };
+  /** Project a world point to stage px into `sp` (no allocation). */
+  function toStage(x: number, y: number, z: number): boolean {
     v3.set(x, y, z).project(camera);
-    if (v3.z > 1 || Math.abs(v3.x) > 1.3 || Math.abs(v3.y) > 1.3) return null;
+    sp.ok = !(v3.z > 1 || Math.abs(v3.x) > 1.3 || Math.abs(v3.y) > 1.3);
+    if (!sp.ok) return false;
     const f = host.frame();
-    const ux = ((v3.x * 0.5 + 0.5) * f.cssW) / f.ui.css;
-    const uy = ((-v3.y * 0.5 + 0.5) * f.cssH) / f.ui.css;
-    return { x: Math.round(ux - f.stage.x), y: Math.round(uy - f.stage.y) };
+    sp.x = Math.round(((v3.x * 0.5 + 0.5) * f.cssW) / f.ui.css - f.stage.x);
+    sp.y = Math.round(((-v3.y * 0.5 + 0.5) * f.cssH) / f.ui.css - f.stage.y);
+    return true;
   }
 
-  type Box = { x: number; y: number; w: number; h: number };
-  let placed: Box[] = [];
+  const ctx = host.ctx;
+  const clampX = (x: number, w: number): number => Math.max(2, Math.min(178 - w, x));
 
-  function upArrow(ctx: Ctx, x: number, y: number, c: string): void {
-    for (let r = 0; r < 6; r++) fill(ctx, x - r - 1, y + r, r * 2 + 3, 1, INK);
-    for (let r = 1; r < 5; r++) fill(ctx, x - r, y + r, r * 2 + 1, 1, c);
-    fill(ctx, x - 2, y + 6, 5, 6, INK);
-    fill(ctx, x - 1, y + 5, 3, 6, c);
+  /** A small plain tag (YOU) with a tick down to the anchor. */
+  function tag(text: string, ax: number, ay: number, bg: string, fg: string): number {
+    const w = textWidth(text) + 6;
+    const x = clampX(ax - (w >> 1), w);
+    const y = Math.max(2, Math.min(274, ay - 13));
+    fill(ctx, Math.max(x + 2, Math.min(x + w - 3, ax)), y + 11, 1, 2, INK);
+    pixelPanel(ctx, x, y, w, 11, bg);
+    drawText(ctx, text, x + 3, y + 2, fg);
+    return y;
   }
 
-  /** A tiny Auditorium door: the picture of the target. */
-  function doorIcon(ctx: Ctx, x: number, y: number): void {
-    fill(ctx, x, y, 12, 14, INK);
-    fill(ctx, x + 1, y + 1, 10, 12, PAL.brick[2]);
-    fill(ctx, x + 3, y + 4, 6, 9, PAL.glass[2]);
-    fill(ctx, x + 3, y + 2, 6, 1, PAL.marker[2]);
-    fill(ctx, x + 5, y + 4, 1, 9, INK);
+  /** The one caption: small, near the player, above their tag. */
+  function caption(text: string, ax: number, above: number): void {
+    const w = textWidth(text) + 8;
+    const x = clampX(ax - (w >> 1), w);
+    const y = Math.max(2, above - 15);
+    pixelPanel(ctx, x, y, w, 13, PAL.paper);
+    drawText(ctx, text, x + 4, y + 3, INK);
   }
 
-  /** The guide, pinned for the whole round: instruction, target picture, metres to go. */
-  function guideBar(ctx: Ctx, s: Readonly<MediaState>, t: number): void {
-    const x = 2;
-    const y = 4;
-    const w = 176;
-    panel(ctx, { x, y, w, h: 22 }, PAL.ui.chip, { hi: PAL.ui.chipHi });
-    doorIcon(ctx, x + 4, y + 4);
-    drawText(ctx, 'Sneak to the doors', x + 20, y + 8, PAL.paper);
-    const num = `${metresLeft(s)}m`;
-    const nw = textWidth(num) * 2;
-    drawText(ctx, num, x + w - nw - 12, y + 4, PAL.marker[2], { scale: 2 });
-    upArrow(ctx, x + w - 7, y + 5, PAL.marker[2]);
-    void t;
-  }
-
-  function ghostHand(ctx: Ctx, t: number): void {
-    const k = (t % 1.5) / 1.5;
-    const cx = 138;
-    const cy = 250;
-    // the stick ring it drags from
-    for (let a = 0; a < 32; a++) {
-      const ang = (a / 32) * Math.PI * 2;
-      fill(ctx, Math.round(cx + Math.cos(ang) * 16), Math.round(cy + Math.sin(ang) * 16), 2, 2, PAL.paper);
+  /** Small, faint floating stick (35% opacity) so it never hides a reporter. */
+  function drawStickHint(): void {
+    if (!stick.active) return;
+    ctx.save();
+    ctx.globalAlpha = 0.35;
+    for (let a = 0; a < 28; a++) {
+      const ang = (a / 28) * Math.PI * 2;
+      fill(ctx, Math.round(stick.cx + Math.cos(ang) * STICK_DRAW), Math.round(stick.cy + Math.sin(ang) * STICK_DRAW), 1, 1, PAL.paper);
     }
-    const dy = Math.round(Math.min(1, k * 1.6) * -16);
-    fill(ctx, cx - 4, cy + dy - 4, 9, 9, PAL.paper);
-    drawSprite(ctx, HAND, cx - 6, cy + dy + 2, { scale: 2 });
-    centredText(ctx, 'Drag up to walk', 132, 274, PAL.paper, { outline: INK });
+    fill(ctx, stick.kx - 3, stick.ky - 3, 7, 7, INK);
+    fill(ctx, stick.kx - 2, stick.ky - 2, 5, 5, PAL.paper);
+    ctx.restore();
+  }
+
+  /** Ghost hand: once at the start, back only after 5 s stuck. Below the player, never over the path. */
+  function ghostHand(t: number): void {
+    const k = (t % 1.5) / 1.5;
+    const cx = 132;
+    const cy = 262;
+    const dy = Math.round(Math.min(1, k * 1.6) * -14);
+    drawSprite(ctx, HAND, cx - 6, cy + dy - 2, { scale: 2 });
+    const w = textWidth('Drag up to walk');
+    drawText(ctx, 'Drag up to walk', Math.min(178 - w, cx - (w >> 1) + 6), 279, PAL.paper, { outline: INK });
+  }
+
+  function steerFrom(x: number, y: number): MediaInput {
+    const dx = x - stick.cx;
+    const dy = y - stick.cy;
+    const d = Math.hypot(dx, dy);
+    const kk = Math.min(1, d / STICK_DRAW);
+    stick.kx = Math.round(stick.cx + (d > 0 ? (dx / d) * kk * STICK_DRAW : 0));
+    stick.ky = Math.round(stick.cy + (d > 0 ? (dy / d) * kk * STICK_DRAW : 0));
+    let m = Math.min(1, d / STICK_FULL);
+    m = m < STICK_DEAD ? 0 : (m - STICK_DEAD) / (1 - STICK_DEAD);
+    const vx = d > 0 ? (dx / d) * m : 0;
+    const vy = d > 0 ? (dy / d) * m : 0;
+    return { t: 'steer', x: Math.round(vx * 100) / 100, y: Math.round(vy * 100) / 100 };
   }
 
   return {
     input(e) {
-      if (e.type === 'stick') return { t: 'steer', x: Math.round(e.x * 100) / 100, y: Math.round(e.y * 100) / 100 };
+      if (e.type === 'down') {
+        stick.active = true;
+        stick.cx = stick.kx = Math.round(e.x);
+        stick.cy = stick.ky = Math.round(e.y);
+        return { t: 'steer', x: 0, y: 0 };
+      }
+      if (e.type === 'move' && stick.active) return steerFrom(e.x, e.y);
+      if (e.type === 'up') {
+        stick.active = false;
+        return { t: 'steer', x: 0, y: 0 };
+      }
       return null;
     },
 
     render(s, alpha, t) {
-      nowT = t;
       if (!built) build(s);
       const f = host.frame();
-      animateWater(t);
       const px = s.prevX + (s.x - s.prevX) * alpha;
       const pz = s.prevZ + (s.z - s.prevZ) * alpha;
       const py = onDeck(pz) ? DECK_Y : 0;
+      const playing = s.phase === 'play';
+      const caught = playing && spottedNow(s);
       me.root.position.set(px, py, pz);
       me.root.rotation.y = s.heading;
-      me.update(t, s.phase === 'play' ? s.moving : 0);
+      me.update(t, playing ? s.moving : 0);
       ring.position.set(px, py + 0.02, pz);
-      if (s.seen !== mouthHot) {
-        mouthHot = s.seen;
-        me.setMouth(s.seen ? 'o' : 'smile');
+      const wantO = caught || (playing && s.seen);
+      if (wantO !== mouthO) {
+        mouthO = wantO;
+        me.setMouth(wantO ? 'o' : 'smile');
       }
-      s.reporters.forEach((r, i) => {
+      for (let i = 0; i < s.reporters.length; i++) {
+        const r = s.reporters[i]!;
         const c = reporters[i];
-        if (!c) return;
+        if (!c) continue;
         c.root.rotation.y = r.facing;
         c.head.rotation.x = r.scribbling ? 0.45 : 0;
         c.update(t, 0);
         updateCone(s, i);
-      });
-      bloc.forEach((c, i) => {
-        const o = BLOC_OFF[i] ?? [0, 0];
-        const z = s.bloc.z + o[1];
-        c.root.position.set(s.bloc.x + o[0], onDeck(z) ? DECK_Y : 0, z);
-        c.update(t + i * 0.3, 1);
-      });
-      duck.position.set(s.duck.x, 0.03, s.duck.z);
-      for (const g of trees) g.update(t);
-      for (const f of fadeable) {
-        const fade = f.z > pz - 1 && f.z < pz + 5.5 && Math.abs(f.x - px) < 2.6;
-        if (fade === f.faded) continue;
-        f.faded = fade;
-        for (const m of f.meshes) {
-          const mat = m.material as THREE.Material;
-          mat.transparent = fade;
-          mat.opacity = fade ? 0.35 : 1;
-          mat.depthWrite = !fade;
-          mat.needsUpdate = true;
+      }
+      for (const g of fadeable) {
+        const fade = g.z > pz - 1 && g.z < pz + 5.5 && Math.abs(g.x - px) < 2.6;
+        if (fade === g.faded) continue;
+        g.faded = fade;
+        for (let k = 0; k < g.meshes.length; k++) {
+          const m = g.meshes[k]!;
+          const solid = g.solid[k]!;
+          m.material = fade ? (fadedOf.get(solid) ?? solid) : solid;
           m.userData.noMask = fade;
         }
       }
-      const stuck = s.firstInput < 0 || s.tick - s.lastSteer > 5 * STEP_HZ;
-      door.update(stuck && !host.settings.reduceMotion ? t : 0, s.phase === 'won' ? 1 : 0);
+      if (s.phase === 'won') door.update(0, 1);
 
+      // Camera: the player sits in the lower-middle with the route ahead above the thumb.
       camera.aspect = f.cssW / f.cssH;
       camera.fov = 44;
       camera.updateProjectionMatrix();
       const cx = px * 0.6;
-      const cz = Math.max(pz, DOOR_Z + 4);
-      camera.position.set(cx, 25, cz + 12.5);
-      camera.lookAt(cx, 0, cz - 5.5);
+      const cz = Math.max(pz, DOOR_Z + 8);
+      camera.position.set(cx, 27, cz + 10.5);
+      camera.lookAt(cx, 0, cz - 7);
       host.gl().render(scene, camera);
 
       // ---- 2D layer (stage coordinates)
-      const ctx = host.ctx;
-      const playing = s.phase === 'play';
-      placed = [{ x: 0, y: 0, w: 180, h: 28 }];
-      // keep labels out from under the thumb
-      if (host.stick.active) {
-        const R = STICK_RADIUS + 6;
-        placed.push({ x: host.stick.cx - f.stage.x - R, y: host.stick.cy - f.stage.y - R, w: R * 2, h: R * 2 });
+      if (toStage(px, py + 2.75, pz)) {
+        const top = tag('YOU', sp.x, sp.y, PAL.you[1], INK);
+        if (caught) caption(CAPTION, sp.x, top);
       }
-      const bounds = { x: 1, y: 30, w: 178, h: 256 };
-      const label = (text: string, ax: number, ay: number, bg: string, fg: string): Box | null => {
-        const w = textWidth(text) + 6;
-        const r = placeLabel(ax - (w >> 1), ay - 13, w, 11, placed, bounds, 2);
-        if (!r) return null;
-        placed.push(r);
-        if (r.y === ay - 13) fill(ctx, Math.max(r.x + 2, Math.min(r.x + w - 3, ax)), r.y + 11, 1, 2, INK);
-        pixelPanel(ctx, r.x, r.y, w, 11, bg);
-        drawText(ctx, text, r.x + 3, r.y + 2, fg);
-        return r;
-      };
-      const say = (text: string, ax: number, ay: number): void => {
-        const lines = wrapText(text, 102);
-        const w = Math.max(...lines.map((l) => textWidth(l))) + 8;
-        const h = lines.length * 10 + 9;
-        const r = placeLabel(ax - (w >> 1), ay - h, w, h, placed, bounds, 2);
-        if (!r) return;
-        placed.push(r);
-        speechBubble(ctx, text, Math.max(r.x + 4, Math.min(r.x + w - 4, ax)), r.y + h, 110, { W: 180 });
-      };
-      let bubbleText: { text: string; x: number; y: number } | null = null;
-      // you: a plain tag, and a small '!' while you are being seen
-      const me2 = toStage(px, py + 2.75, pz);
-      if (me2) {
-        const b = label('YOU', me2.x, me2.y, PAL.you[1], INK);
-        if (b && playing && s.seen) {
-          drawText(ctx, '!', b.x + b.w + 2, b.y - 2, PAL.flyer[0], { scale: 2, outline: INK });
-          placed.push({ x: b.x + b.w + 1, y: b.y - 3, w: 8, h: 16 });
-        }
-        if (b && t < noCommentUntil && playing) bubbleText = { text: `${MEDIA_LINES.noCommentChip}!`, x: me2.x, y: b.y - 1 };
-      }
-      // reporters near you: masthead tags (only within ~6 m)
-      const near = s.reporters
-        .map((r, i) => ({ r, i, d: Math.hypot(r.x - s.x, r.z - s.z), p: toStage(r.x, 2.75, r.z) }))
-        .filter((e) => e.p && e.d < 6)
-        .sort((a, b) => a.d - b.d);
-      for (const { r, i, p } of near) {
-        if (!p) continue;
-        const b = label(r.masthead, p.x, p.y, r.seeing ? PAL.ui.bad : PAL.media[0], PAL.paper);
-        if (!b || !playing || bubbleText) continue;
-        if (r.seeing || (i === 0 && s.firstInput >= 0 && s.tick - s.firstInput < 4 * STEP_HZ)) bubbleText = { text: r.call, x: p.x, y: b.y - 1 };
-      }
-      // at most one speech bubble at a time
-      if (bubbleText) say(bubbleText.text, bubbleText.x, bubbleText.y);
-
       if (playing) {
-        guideBar(ctx, s, t);
         const idle = s.firstInput < 0 || s.tick - s.lastSteer > 5 * STEP_HZ;
-        if (idle) ghostHand(ctx, t);
-      }
-    },
-
-    fx(name, _data, s) {
-      if (name === 'nocomment') noCommentUntil = nowT + 1.4;
-      else if (name === 'quoted') {
-        const p = toStage(s.x, 2.2, s.z);
-        host.kit.popup(p?.x ?? 90, (p?.y ?? 180) - 24, 'Quoted! Back 4 m', 'bad');
+        if (idle && !stick.active && !caught) ghostHand(t);
+        drawStickHint();
       }
     },
 
     dispose() {
       me?.dispose();
       reporters.forEach((c) => c.dispose());
-      bloc.forEach((c) => c.dispose());
       scene.traverse((o) => {
         const m = o as THREE.Mesh;
         if (m.isMesh) m.geometry.dispose();

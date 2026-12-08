@@ -3,8 +3,9 @@
  *
  * One verb: steer. Walk from the food court (z = 0) up the lake path, over the footbridge and on
  * to the Auditorium doors (the No Camera Zone, z = DOOR_Z). Student reporters sweep vision cones
- * and stop to scribble now and then. Being seen fills the Quote meter; a full meter is a quote
- * (the round ends with a headline). Gums, noticeboards and a passing bloc block line of sight.
+ * and stop to scribble now and then. Standing inside a drawn cone for a quarter of a second gets you
+ * spotted: a short calm pause ("Spotted! Back a bit."), then a slide back down the path while that
+ * reporter writes it up. Gums and noticeboards block line of sight.
  *
  * Coordinates are world metres on the ground plane: x across (right +), z along the route
  * (the doors are at negative z, "up" the screen). Headings use (sin a, cos a) so a = 0 faces +z
@@ -24,7 +25,7 @@ import {
 import { clamp } from '../../sim/geom';
 import type { Rng } from '../../sim/rng';
 import { FACTIONS } from '../../data/content/factions';
-import { HEADLINES, HEADLINE_NAME_RULE, MASTHEADS, MEDIA_LINES, MINIGAMES, REPORTER_CALLS } from '../../data/content/minigames';
+import { HEADLINES, HEADLINE_NAME_RULE, MINIGAMES, REPORTER_CALLS } from '../../data/content/minigames';
 import { NAME_SYLLABLES } from '../../data/content/ui';
 
 // ---------------------------------------------------------------- inputs
@@ -34,7 +35,8 @@ export type MediaInput = { t: 'steer'; x: number; y: number };
 
 // ---------------------------------------------------------------- tuning
 
-export const ROUND_SECONDS = 75;
+/** Backstop clock: a typical round reaches the doors in 30-45 s. */
+export const ROUND_SECONDS = 60;
 export const SPEED = 4.0; // m/s at full stick
 export const PLAYER_R = 0.35;
 export const START = { x: 0, z: 0 };
@@ -46,32 +48,29 @@ export const LIMIT = { back: 2, front: -62.6, half: 4.2 } as const;
 export const LAKE = { near: -30, far: -42, bridgeHalf: 0.95 } as const;
 /** The side lake along the path (left), before the bridge. */
 export const SIDE_LAKE = { from: -6, to: -30, edge: -4.2 } as const;
+/** The vision cone. The view draws exactly this (same range, half-angle and cover shadows). */
 export const CONE_RANGE = 7.5;
 export const CONE_HALF = 0.5; // radians
-/** Walking right into a reporter always counts as seen. */
-export const NEAR_R = 1.2;
-/** Seconds of exposure that fill the Quote meter. */
-export const EXPOSE_SECONDS = 3;
-/** Turn rates (rad/s): idle sweep and tracking a delegate they have spotted. */
+/** Seconds inside a drawn cone before it counts as being spotted. */
+export const SPOT_GRACE = 0.25;
+/** Idle sweep turn-rate cap (rad/s). */
 export const SWEEP_TURN = 0.9;
-/** After quoting you, a reporter writes it down for this long (cone off). */
+/** After spotting you, a reporter writes it down for this long (cone off). */
 export const WRITE_UP_SECONDS = 3;
-export const TRACK_TURN = 2.6;
-/** Meter drain per second once hidden for HIDE_GRACE seconds. */
-export const DECAY = 0.25;
-export const HIDE_GRACE = 0.3;
-/** A full meter is a quote: knocked back this far, this many seconds lost, then a short grace. */
-export const KNOCKBACK = 4;
-export const QUOTE_PENALTY_SECONDS = 3;
-export const QUOTE_GRACE_SECONDS = 1.5;
-export const QUOTE_POINTS = 150;
+/** Being spotted: a calm pause (caption shows), then a slide back down the path. */
+export const PAUSE_SECONDS = 0.5;
+export const BACK_SECONDS = 0.5;
+export const KNOCKBACK = 3;
+/** Nobody can spot you for this long after the slide back. */
+export const AFTER_GRACE_SECONDS = 1;
+export const SPOT_POINTS = 100;
 /** Reporters are soft obstacles: you are nudged out of this radius. */
 export const REPORTER_R = 0.85;
 export const ROUTE_LEN = -DOOR_Z;
 
 // ---------------------------------------------------------------- state
 
-export type CoverKind = 'gum' | 'board' | 'bloc';
+export type CoverKind = 'gum' | 'board';
 export interface Cover {
   kind: CoverKind;
   x: number;
@@ -92,35 +91,24 @@ export interface Reporter {
   watchTicks: number;
   scribbleTicks: number;
   offset: number;
-  masthead: string;
   call: string;
   /** Current heading (derived each step). */
   facing: number;
   scribbling: boolean;
+  /** The player is inside this reporter's cone right now (the cone is drawn hot). */
   seeing: boolean;
   passed: boolean;
   spotted: number;
-  /** Ticks left writing up a quote (cone off). */
+  /** Ticks left writing up a sighting (cone off). */
   writing: number;
-  /** Turns to follow a delegate once spotted (the first reporter does not: a gentle start). */
-  tracks: boolean;
-}
-
-export interface Bloc {
-  x: number;
-  z: number;
-  from: number;
-  to: number;
-  speed: number;
-  kind: FactionId;
-  /** Index into covers. */
-  cover: number;
 }
 
 export type Phase = 'play' | 'won' | 'lapsed';
 
 export interface MediaState {
   tick: number;
+  /** Reporter clock: stands still during the spotted pause. */
+  rtick: number;
   end: number;
   phase: Phase;
   faction: FactionId;
@@ -132,25 +120,26 @@ export interface MediaState {
   moving: number;
   stick: { x: number; y: number };
   firstInput: number;
-  /** Last tick the stick was pushed (the ghost-hand demo returns after 4 s without one). */
+  /** Last tick the stick was pushed (the ghost-hand demo returns after 5 s without one). */
   lastSteer: number;
-  meter: number;
-  /** Meter last step (the SEEN badge shows whenever it rises). */
-  prevMeter: number;
-  /** Times the meter filled (each one a quote). */
-  quotes: number;
-  /** Ticks of post-quote grace left (nobody sees you). */
-  grace: number;
-  seen: boolean;
-  seenBy: number;
-  hiddenTicks: number;
-  seenTicks: number;
+  /** Consecutive ticks inside some cone (spotted once it reaches SPOT_GRACE). */
+  watchTicks: number;
+  /** Times spotted. */
   spots: number;
+  /** Reporter who spotted you last (-1 none). */
+  spotter: number;
+  /** Ticks left of the spotted pause (frozen, caption up). */
+  pause: number;
+  /** Ticks left of the slide back. */
+  back: number;
+  /** Ticks of after-grace left (nobody sees you). */
+  grace: number;
+  /** Tick of the last sighting (the view shows the caption from here). */
+  spotTick: number;
+  seen: boolean;
   noComment: boolean;
   reporters: Reporter[];
   covers: Cover[];
-  bloc: Bloc;
-  duck: { x: number; z: number };
   moments: MomentKey[];
   /** Rolled name for headlines (never a typed name). */
   name: string;
@@ -158,10 +147,8 @@ export interface MediaState {
   quipWin: string;
   quipLose: string;
   headlinePick: number;
-  /** Caption at the start of the round (faction flavour). */
-  flavour: string;
   endTick: number;
-  /** Tomorrow's front page, set when the round is lost. */
+  /** Tomorrow's front page, set when the round is lost or you were quoted. */
   headline: string;
 }
 
@@ -206,13 +193,16 @@ export function rayDist(covers: readonly Cover[], ox: number, oz: number, a: num
   return best;
 }
 
-/** Does reporter `r` see the player right now? */
+/**
+ * Is the player inside reporter `r`'s drawn cone? Only the cone counts: never from behind, never
+ * through cover, never while scribbling.
+ */
 export function canSee(s: Readonly<MediaState>, r: Readonly<Reporter>): boolean {
+  if (r.scribbling) return false;
   const dx = s.x - r.x;
   const dz = s.z - r.z;
   const d = Math.hypot(dx, dz);
-  if (d < NEAR_R) return true;
-  if (r.scribbling || d > CONE_RANGE) return false;
+  if (d > CONE_RANGE || d < 0.05) return false;
   const a = Math.atan2(dx, dz);
   if (Math.abs(wrapAngle(a - r.facing)) > CONE_HALF) return false;
   return rayDist(s.covers, r.x, r.z, a, d) >= d - 0.05;
@@ -223,24 +213,21 @@ function turnTo(from: number, to: number, max: number): number {
   return wrapAngle(from + clamp(d, -max, max));
 }
 
-/** Advance a reporter: sweep and scribble, or track the player while they can see them. */
-function updateReporter(s: Readonly<MediaState>, r: Reporter, tick: number): void {
+/** Advance a reporter on the reporter clock: a slow sweep, with a scribble now and then. */
+function updateReporter(r: Reporter, tick: number): void {
   const cyc = r.watchTicks + r.scribbleTicks;
   const c = (tick + r.offset) % cyc;
-  // A reporter who has spotted you keeps watching; they only scribble once you are gone.
   if (r.writing > 0) r.writing--;
-  r.scribbling = r.writing > 0 || (c >= r.watchTicks && !r.seeing);
+  r.scribbling = r.writing > 0 || c >= r.watchTicks;
   if (r.scribbling) return;
-  if (r.seeing && r.tracks) {
-    r.facing = turnTo(r.facing, Math.atan2(s.x - r.x, s.z - r.z), TRACK_TURN * STEP_DT);
-    return;
-  }
   r.facing = turnTo(r.facing, r.base + r.amp * Math.sin((r.w * tick) / STEP_HZ + r.ph), SWEEP_TURN * STEP_DT);
 }
 
 export const ticksLeft = (s: Readonly<MediaState>): number => Math.max(0, s.end - s.tick);
 export const progress = (s: Readonly<MediaState>): number => clamp(-s.z / ROUTE_LEN, 0, 1);
 export const metresLeft = (s: Readonly<MediaState>): number => Math.max(0, Math.ceil(s.z - DOOR_Z));
+/** Frozen or sliding back after being spotted. */
+export const spottedNow = (s: Readonly<MediaState>): boolean => s.pause > 0 || s.back > 0;
 
 function rollName(rng: Rng): string {
   const n = `${rng.pick(NAME_SYLLABLES.start)}${rng.pick(NAME_SYLLABLES.end)}`.toUpperCase();
@@ -252,14 +239,11 @@ export function fillHeadline(tpl: string, name: string, faction: string): string
   return tpl.split('{NAME}').join(name).split('{FACTION}').join(faction);
 }
 
-const shortMasthead = (m: string): string => m.replace(/^The /, '');
-
 // ---------------------------------------------------------------- init
 
 function build(ctx: MinigameContext): MediaState {
   const rng = ctx.rng;
   const copy = MINIGAMES.media;
-  const mastheads = rng.shuffle([...MASTHEADS].map(shortMasthead).filter((m) => m.split(' ').length <= 2));
   const calls = rng.shuffle([...REPORTER_CALLS]);
   const side1 = rng.chance(0.5) ? 1 : -1;
   const side2 = rng.chance(0.5) ? 1 : -1;
@@ -283,20 +267,6 @@ function build(ctx: MinigameContext): MediaState {
   gum(-side3 * 1.6 + j(0.3), -53.5 + j(0.5));
   gum(side3 * 2.2 + j(0.3), -57.8 + j(0.3));
 
-  const blocKinds: FactionId[] = ['unity', 'left', 'salt', 'grassroots', 'regional', 'liberal'];
-  const blocFrom = -22;
-  const blocTo = -60;
-  covers.push({ kind: 'bloc', x: -0.1, z: blocFrom, r: 1.35, rot: 0 });
-  const bloc: Bloc = {
-    x: -0.1,
-    z: blocFrom - rng.range(0, 14),
-    from: blocFrom,
-    to: blocTo,
-    speed: 1.9,
-    kind: rng.pick(blocKinds),
-    cover: covers.length - 1,
-  };
-
   const reporters: Reporter[] = [];
   const add = (x: number, z: number, base: number, amp: number, w: number, watch: number, scribble: number): void => {
     const i = reporters.length;
@@ -310,7 +280,6 @@ function build(ctx: MinigameContext): MediaState {
       watchTicks: sec(watch),
       scribbleTicks: sec(scribble),
       offset: rng.int(0, sec(watch + scribble) - 1),
-      masthead: (mastheads[i % mastheads.length] ?? 'Inquorate').toUpperCase(),
       call: ctx.faction === 'unity' && i === 0 ? 'Would you like a comment?' : (calls[i % calls.length] ?? 'Any comment?'),
       facing: base,
       scribbling: false,
@@ -318,7 +287,6 @@ function build(ctx: MinigameContext): MediaState {
       passed: false,
       spotted: 0,
       writing: 0,
-      tracks: i > 0,
     });
   };
   // R1: lake path, slow and forgiving.
@@ -339,6 +307,7 @@ function build(ctx: MinigameContext): MediaState {
   const fac = FACTIONS.find((f) => f.id === faction);
   return {
     tick: 0,
+    rtick: 0,
     end: roundTicks(ROUND_SECONDS, ctx.extraTime),
     phase: 'play',
     faction,
@@ -351,27 +320,23 @@ function build(ctx: MinigameContext): MediaState {
     stick: { x: 0, y: 0 },
     firstInput: -1,
     lastSteer: -1,
-    meter: 0,
-    prevMeter: 0,
-    quotes: 0,
-    grace: 0,
-    seen: false,
-    seenBy: -1,
-    hiddenTicks: 0,
-    seenTicks: 0,
+    watchTicks: 0,
     spots: 0,
+    spotter: -1,
+    pause: 0,
+    back: 0,
+    grace: 0,
+    spotTick: -1000,
+    seen: false,
     noComment: false,
     reporters,
     covers,
-    bloc,
-    duck: { x: -9, z: -18 },
     moments: [],
     name: rollName(rng),
     factionShort: (fac?.short ?? 'Delegate').toUpperCase(),
     quipWin: rng.pick(copy.win),
     quipLose: rng.pick(copy.lose),
     headlinePick: rng.int(0, HEADLINES.length - 1),
-    flavour: copy.flavour[faction] ?? '',
     endTick: -1,
     headline: '',
   };
@@ -386,41 +351,46 @@ function addMoment(s: MediaState, ctx: MinigameContext, slug: string): void {
   ctx.fx('moment', { key });
 }
 
+/** Quoted: spotted twice or more (the headline runs). */
+export const QUOTED_AT = 2;
+
 function finish(s: MediaState, ctx: MinigameContext, phase: Phase): void {
   s.phase = phase;
   s.endTick = s.tick;
+  s.pause = 0;
+  s.back = 0;
   if (phase === 'won') {
     ctx.fx('win');
-    if (s.quotes === 0 && s.meter <= 0.001) addMoment(s, ctx, 'unquoted');
-    if (s.quotes > 0) s.headline = fillHeadline(HEADLINES[s.headlinePick] ?? HEADLINES[0], s.name, s.factionShort);
+    if (s.spots === 0) addMoment(s, ctx, 'unquoted');
+    if (s.spots >= QUOTED_AT) s.headline = fillHeadline(HEADLINES[s.headlinePick] ?? HEADLINES[0], s.name, s.factionShort);
   } else {
     ctx.fx('lose');
-    const tpl = s.quotes > 0 ? HEADLINES[s.headlinePick] : HEADLINES.find((h) => h.startsWith('DAY FOUR'));
+    const tpl = s.spots > 0 ? HEADLINES[s.headlinePick] : HEADLINES.find((h) => h.startsWith('DAY FOUR'));
     s.headline = fillHeadline(tpl ?? HEADLINES[0], s.name, s.factionShort);
   }
 }
 
-/** A full meter: you are quoted, say 'No comment!', lose a little time and step back. */
-function quoted(s: MediaState, ctx: MinigameContext): void {
-  s.quotes++;
-  s.meter = 0;
-  s.grace = Math.round(QUOTE_GRACE_SECONDS * STEP_HZ);
-  s.end = Math.max(s.tick + 1, s.end - QUOTE_PENALTY_SECONDS * STEP_HZ);
-  for (let d = KNOCKBACK; d > 0; d -= 0.5) {
-    if (walkable(s.x, s.z + d)) {
-      s.z += d;
-      break;
-    }
+/** Spotted: a calm pause with a caption, then a slide back; that reporter writes it up. */
+function spotted(s: MediaState, ctx: MinigameContext, by: number): void {
+  s.spots++;
+  s.spotter = by;
+  s.spotTick = s.tick;
+  s.watchTicks = 0;
+  s.pause = Math.round(PAUSE_SECONDS * STEP_HZ);
+  s.back = Math.round(BACK_SECONDS * STEP_HZ);
+  s.moving = 0;
+  const r = s.reporters[by];
+  if (r) {
+    r.spotted++;
+    // turn to look at you during the pause (the visible cause)
+    r.facing = Math.atan2(s.x - r.x, s.z - r.z);
   }
-  s.prevX = s.x;
-  s.prevZ = s.z;
-  for (const r of s.reporters) {
-    if (r.seeing) r.writing = Math.round(WRITE_UP_SECONDS * STEP_HZ);
-    r.seeing = false;
+  ctx.fx('bad', { reporter: by, n: s.spots });
+  if (!s.noComment) {
+    s.noComment = true;
+    addMoment(s, ctx, 'no-comment');
   }
-  addMoment(s, ctx, 'quoted');
-  ctx.fx('quoted', { n: s.quotes });
-  ctx.fx('whoosh');
+  if (s.spots >= QUOTED_AT) addMoment(s, ctx, 'quoted');
 }
 
 function step(s: MediaState, inputs: readonly MediaInput[], ctx: MinigameContext): void {
@@ -434,6 +404,33 @@ function step(s: MediaState, inputs: readonly MediaInput[], ctx: MinigameContext
   s.tick++;
   s.prevX = s.x;
   s.prevZ = s.z;
+
+  if (s.pause > 0) {
+    // The calm pause: everyone holds still while the caption reads.
+    s.pause--;
+    s.moving = 0;
+    if (s.tick >= s.end) finish(s, ctx, 'lapsed');
+    return;
+  }
+  if (s.back > 0) {
+    // Slide back down the path (towards the food court), facing the way you came.
+    s.back--;
+    const dz = KNOCKBACK / (BACK_SECONDS * STEP_HZ);
+    if (walkable(s.x, s.z + dz)) s.z += dz;
+    s.moving = 1;
+    if (s.back === 0) {
+      s.grace = Math.round(AFTER_GRACE_SECONDS * STEP_HZ);
+      const r = s.reporters[s.spotter];
+      if (r) {
+        r.writing = Math.round(WRITE_UP_SECONDS * STEP_HZ);
+        r.seeing = false;
+      }
+      for (const q of s.reporters) q.seeing = false;
+      s.lastSteer = s.tick;
+    }
+    if (s.tick >= s.end) finish(s, ctx, 'lapsed');
+    return;
+  }
 
   // Move (axis-separated so the player slides along water edges).
   let vx = s.stick.x;
@@ -471,56 +468,26 @@ function step(s: MediaState, inputs: readonly MediaInput[], ctx: MinigameContext
     if (walkable(s.x, nz)) s.z = nz;
   }
 
-  // The bloc strolls towards the Auditorium, then loops back to the bridge.
-  const b = s.bloc;
-  b.z -= b.speed * STEP_DT;
-  if (b.z < b.to) b.z = b.from;
-  const bc = s.covers[b.cover];
-  if (bc) {
-    bc.x = b.x;
-    bc.z = b.z;
-  }
-  // The duck paddles about (it sees nothing; it is a duck).
-  s.duck.x = -9 + Math.sin(s.tick / 140) * 2.5;
-  s.duck.z = -18 + Math.sin(s.tick / 95) * 5;
-
   // Reporters.
+  s.rtick++;
   let seenBy = -1;
-  s.reporters.forEach((r, i) => {
-    updateReporter(s, r, s.tick);
+  for (let i = 0; i < s.reporters.length; i++) {
+    const r = s.reporters[i]!;
+    updateReporter(r, s.rtick);
     const sees = s.grace <= 0 && canSee(s, r);
-    if (sees && !r.seeing) {
-      r.spotted++;
-      s.spots++;
-      ctx.fx('bad', { reporter: i });
-      if (!s.noComment) {
-        s.noComment = true;
-        ctx.fx('nocomment', { reporter: i });
-        addMoment(s, ctx, 'no-comment');
-      }
-    }
     r.seeing = sees;
     if (sees && seenBy < 0) seenBy = i;
     if (!r.passed && s.z < r.z - 1.5) {
       r.passed = true;
       if (r.spotted === 0) ctx.fx('good', { passed: i });
     }
-  });
-  if (s.grace > 0) s.grace--;
-  s.prevMeter = s.meter;
-  s.seen = seenBy >= 0;
-  s.seenBy = seenBy;
-  if (s.seen) {
-    s.meter = Math.min(1, s.meter + STEP_DT / EXPOSE_SECONDS);
-    s.hiddenTicks = 0;
-    s.seenTicks++;
-  } else {
-    s.hiddenTicks++;
-    if (s.hiddenTicks > HIDE_GRACE * STEP_HZ) s.meter = Math.max(0, s.meter - DECAY * STEP_DT);
   }
+  if (s.grace > 0) s.grace--;
+  s.seen = seenBy >= 0;
+  s.watchTicks = s.seen ? s.watchTicks + 1 : 0;
 
-  if (s.meter >= 1) quoted(s, ctx);
   if (s.z <= DOOR_Z) return finish(s, ctx, 'won');
+  if (s.seen && s.watchTicks >= Math.round(SPOT_GRACE * STEP_HZ)) spotted(s, ctx, seenBy);
   if (s.tick >= s.end) return finish(s, ctx, 'lapsed');
 }
 
@@ -529,7 +496,8 @@ function step(s: MediaState, inputs: readonly MediaInput[], ctx: MinigameContext
 export function finalScore(s: Readonly<MediaState>): number {
   if (s.phase === 'won') {
     const secs = ticksLeft(s) / STEP_HZ;
-    return Math.max(50, Math.round(250 + secs * 6 + (1 - s.meter) * 500 - s.quotes * QUOTE_POINTS));
+    const clean = s.spots === 0 ? 150 : 0;
+    return Math.max(300, Math.round(500 + secs * 10 + clean - s.spots * SPOT_POINTS));
   }
   return Math.round(progress(s) * 240);
 }
@@ -544,13 +512,12 @@ function result(s: Readonly<MediaState>): MinigameResult {
   const stats = [
     { label: won ? 'Time left' : 'Distance', value: won ? `0:${String(secs).padStart(2, '0')}` : `${Math.round(progress(s) * ROUTE_LEN)} of ${ROUTE_LEN.toFixed(0)} m` },
     { label: 'Times spotted', value: String(s.spots) },
-    { label: 'Knock-backs', value: String(s.quotes) },
   ];
-  let quip = won && s.quotes === 0 ? s.quipWin : s.quipLose;
-  if (won && s.quotes === 0 && s.meter <= 0.001) quip = 'Reached the No Camera Zone. Quote meter: pristine.';
-  if (!won && s.quotes === 0) quip = 'The gossip account had it before you reached the doors.';
+  let quip = won && s.spots < QUOTED_AT ? s.quipWin : s.quipLose;
+  if (won && s.spots === 0) quip = 'Reached the No Camera Zone. Not one quote.';
+  if (!won && s.spots === 0) quip = 'The gossip account had it before you reached the doors.';
   const out: MinigameResult = { score, grade, quip, stats, moments: [...s.moments] };
-  if (!won && s.quotes > 0) out.gradeLabel = 'Quoted anonymously';
+  if (!won && s.spots > 0) out.gradeLabel = 'Quoted anonymously';
   if (s.headline) out.headline = s.headline;
   return out;
 }
@@ -558,12 +525,15 @@ function result(s: Readonly<MediaState>): MinigameResult {
 export const mediaSim: MinigameSim<MediaState, MediaInput> = {
   init: build,
   step,
-  hud: (s) => ({
-    timeLeft: ticksLeft(s) / STEP_HZ,
-    score: null,
-    meter: { label: MEDIA_LINES.meterLabel, value: s.meter, tone: s.meter > 0.6 ? 'bad' : 'neutral' },
-    status: s.phase === 'won' ? 'No Camera Zone' : s.meter > s.prevMeter ? 'Seen!' : 'Stay out of sight',
-  } satisfies HudState),
+  hud: (s) => {
+    const left = ticksLeft(s) / STEP_HZ;
+    return {
+      // the clock is only a backstop: it shows for the last 10 s
+      timeLeft: left <= 10 ? left : null,
+      score: null,
+      status: s.phase === 'won' ? 'No Camera Zone' : `Sneak to the doors: ${metresLeft(s)}m`,
+    } satisfies HudState;
+  },
   done: (s) => s.phase !== 'play',
   result,
 };
