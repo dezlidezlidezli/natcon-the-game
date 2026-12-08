@@ -98,7 +98,7 @@ export class LowResPipeline {
   renderH = 4;
   private rs = 1;
   /** The governor runs only when true (off under SwiftShader, where timings are meaningless). */
-  autoQuality = true;
+  autoQuality = false;
   private gov = { last: 0, ema: 16.7, js: 4, slow: 0, fast: 0, steppedUp: false };
   /** True while the WebGL context is lost (the host decides whether to rebuild or reload). */
   lost = false;
@@ -178,7 +178,10 @@ export class LowResPipeline {
     // `?quality=0|1|2` pins a level; the governor is off under SwiftShader (headless tests), where
     // frame times say nothing about a phone.
     const q = typeof location !== 'undefined' ? new URLSearchParams(location.search).get('quality') : null;
-    if (q !== null && q !== 'auto') this.setQuality(Number(q) || 0, true);
+    // Off by default: Low Power Mode halves the frame rate, which wrongly tripped the step-down
+    // and made the game coarser. Only `?quality=auto` turns the governor on.
+    if (q === 'auto') this.autoQuality = true;
+    else if (q !== null) this.setQuality(Number(q) || 0, true);
     else if (q !== 'auto') {
       const gl = this.renderer.getContext();
       const dbg = gl.getExtension('WEBGL_debug_renderer_info');
