@@ -1,7 +1,7 @@
 {
   "id": "./",
-  "name": "Natcon: The Game",
-  "short_name": "Natcon",
+  "name": "NatCon: The Game",
+  "short_name": "NatCon",
   "description": "Walk a tiny campus, play ten minigames about a student-politics conference. Plays offline.",
   "lang": "en-AU",
   "dir": "ltr",
@@ -20,7 +20,7 @@
     { "src": "icons/maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
   ],
   "screenshots": [
-    { "src": "screenshots/portrait-1.png", "sizes": "1080x1920", "type": "image/png", "form_factor": "narrow", "label": "Natcon: The Game" },
-    { "src": "screenshots/portrait-2.png", "sizes": "1080x1920", "type": "image/png", "form_factor": "narrow", "label": "Natcon: The Game" }
+    { "src": "screenshots/portrait-1.png", "sizes": "1080x1920", "type": "image/png", "form_factor": "narrow", "label": "NatCon: The Game" },
+    { "src": "screenshots/portrait-2.png", "sizes": "1080x1920", "type": "image/png", "form_factor": "narrow", "label": "NatCon: The Game" }
   ]
 }

@@ -105,7 +105,7 @@ export function installRotateOverlay(): void {
     'ncp-rotate',
     pixelIcon(ICON_ROTATE, 6),
     text('Turn your phone upright', { scale: 3, align: 'center', wrap: false }),
-    text('Natcon plays in portrait.', { scale: 2, align: 'center', wrap: false, color: '#d8c584' }),
+    text('NatCon plays in portrait.', { scale: 2, align: 'center', wrap: false, color: '#d8c584' }),
   );
   overlay.dataset.ncp = 'rotate';
   overlay.setAttribute('role', 'alert');

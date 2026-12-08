@@ -4,7 +4,6 @@
 
 import {
   ICON_ADD,
-  ICON_BADGE,
   ICON_COPY,
   ICON_KEBAB,
   ICON_MORE,
@@ -57,7 +56,7 @@ export function captureInstallEvents(): void {
     closeCard();
     closeAllSheets();
     exitFloatingGuide();
-    celebrate('Installed. Natcon is on your home screen.', 'Open it from there for full screen and offline play.');
+    celebrate('Installed. NatCon is on your home screen.', 'Open it from there for full screen and offline play.');
   });
 }
 
@@ -159,7 +158,7 @@ export function openInstallSheet(source: 'card' | 'menu' | 'banner' = 'menu'): b
 
         // Native install: one big button, manual steps below as the fallback.
         if (deferred) {
-          parts.push(button('Install Natcon', 'go', () => void nativeInstall().then(close), 'native-install'));
+          parts.push(button('Install NatCon', 'go', () => void nativeInstall().then(close), 'native-install'));
           if (gd.steps.length) parts.push(text('Or by hand:', { color: '#d8c584' }));
         }
         if (id === 'inapp-ios' || id === 'inapp-android') parts.push(inAppEscapeButtons(p));
@@ -176,9 +175,9 @@ export function openInstallSheet(source: 'card' | 'menu' | 'banner' = 'menu'): b
           pick.setAttribute('role', 'radiogroup');
           pick.setAttribute('aria-label', 'Your Safari layout');
           const opts: Array<[SafariLayout, string]> = [
-            ['compact', 'One bar, •••'],
-            ['bottom', 'Bar at bottom'],
-            ['top', 'Bar at top'],
+            ['compact', 'Compact'],
+            ['bottom', 'Bottom'],
+            ['top', 'Top'],
           ];
           for (const [v, label] of opts) {
             const b = button(label, v === layout ? 'go' : 'plain', () => {
@@ -190,7 +189,15 @@ export function openInstallSheet(source: 'card' | 'menu' | 'banner' = 'menu'): b
             b.setAttribute('aria-checked', String(v === layout));
             pick.append(b);
           }
-          parts.push(el('div', 'ncp-col ncp-tight', text('What does your Safari look like?', { color: '#d8c584' }), pick));
+          parts.push(
+            el(
+              'div',
+              'ncp-col ncp-tight',
+              text("Where is Safari's address bar?", { color: '#d8c584' }),
+              pick,
+              text(layout === 'compact' ? 'Compact: one floating bar with a ••• button (iOS 26 default).' : layout === 'bottom' ? 'Bottom: address bar and buttons along the bottom.' : 'Top: address bar at the top, buttons at the bottom.', { color: '#d8c584' }),
+            ),
+          );
         }
 
         const stepEls: HTMLElement[] = [];
@@ -224,9 +231,13 @@ export function openInstallSheet(source: 'card' | 'menu' | 'banner' = 'menu'): b
             'div',
             'ncp-note ncp-col ncp-tight',
             text(
-              progress
-                ? "Your progress here won't move to the app by itself. Copy your save code first, then paste it in the app."
-                : 'Tip: the app keeps its own saves. Install now, before you have much to lose.',
+              p.inApp
+                ? progress
+                  ? `Progress made inside ${p.inApp === 'app' ? 'this app' : p.inApp} stays here. Copy your save code, then paste it in ${p.os === 'android' ? 'Chrome' : 'Safari'}.`
+                  : `Progress made inside ${p.inApp === 'app' ? 'this app' : p.inApp} stays here. Switch before you play much.`
+                : progress
+                  ? "Your progress here won't move to the app by itself. Copy your save code first, then paste it in the app."
+                  : 'Tip: the app keeps its own saves. Install now, before you have much to lose.',
             ),
           );
           if (progress) note.append(el('div', 'ncp-row ncp-end', button('Save code', 'plain', () => openSaveCodeSheet(), 'save-code')));
@@ -245,6 +256,13 @@ export function openInstallSheet(source: 'card' | 'menu' | 'banner' = 'menu'): b
 }
 
 // ---------- the celebratory card ----------
+
+function appIconImg(): HTMLImageElement {
+  const img = el('img', 'ncp-appicon');
+  img.src = './icons/icon-192.png';
+  img.alt = '';
+  return img;
+}
 
 let cardClose: (() => void) | null = null;
 function closeCard(): void {
@@ -300,17 +318,17 @@ export function showInstallCard(): void {
     el(
       'div',
       'ncp-row',
-      pixelIcon(ICON_BADGE, 4),
+      appIconImg(),
       el(
         'div',
         'ncp-grow ncp-col ncp-tight',
         title('Motion carried.'),
-        text('Keep Natcon on your home screen: full screen, plays offline, saves that stick.'),
+        text('Keep NatCon on your home screen: full screen, plays offline, saves that stick.'),
       ),
     ),
     el(
       'div',
-      'ncp-row ncp-end',
+      'ncp-row ncp-split',
       button("Don't ask again", 'link', () => {
         recordDismiss(true);
         closeCard();
@@ -319,6 +337,10 @@ export function showInstallCard(): void {
         recordDismiss();
         closeCard();
       }, 'card-later'),
+    ),
+    el(
+      'div',
+      'ncp-row',
       button(primary, 'go', () => {
         closeCard();
         if (deferred) void nativeInstall();
@@ -363,7 +385,7 @@ export function minigameCompleted(): void {
 function celebrate(head: string, line: string, extra: Node[] = []): { close: () => void } {
   const c = card('celebrate', 'bottom', [
     confetti(),
-    el('div', 'ncp-row', pixelIcon(ICON_BADGE, 4), el('div', 'ncp-grow ncp-col ncp-tight', title(head), text(line))),
+    el('div', 'ncp-row', appIconImg(), el('div', 'ncp-grow ncp-col ncp-tight', title(head), text(line))),
     ...extra,
   ]);
   c.root.classList.add('ncp-celebrate');

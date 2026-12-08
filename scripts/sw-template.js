@@ -1,4 +1,4 @@
-/* Natcon service worker. Generated at build time by scripts/vite-sw-plugin.ts (do not edit dist/sw.js).
+/* NatCon service worker. Generated at build time by scripts/vite-sw-plugin.ts (do not edit dist/sw.js).
  * - Every build precaches the whole app into a cache named after a content hash of all files, so any
  *   change in any file changes this script's bytes and the browser sees a new worker.
  * - A new worker installs in the background and WAITS. The page tells it to take over

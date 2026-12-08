@@ -96,6 +96,8 @@ html.ncp-device canvas { touch-action: none; }
 .ncp-row { display: flex; align-items: center; gap: calc(var(--ncp-u) * 3); }
 .ncp-row.ncp-end { justify-content: flex-end; flex-wrap: wrap; }
 .ncp-grow { flex: 1 1 auto; min-width: 0; }
+.ncp-row.ncp-split { justify-content: space-between; }
+.ncp-card .ncp-row > .ncp-btn-go:only-child { flex: 1 1 auto; }
 .ncp-rule { height: var(--ncp-u); background: var(--ncp-panel-lo); box-shadow: 0 var(--ncp-u) 0 var(--ncp-panel-hi); margin: var(--ncp-u) 0; }
 
 /* ---------- buttons ---------- */
@@ -193,7 +195,7 @@ html.ncp-device canvas { touch-action: none; }
 .ncp-dots { display: flex; gap: 0; }
 .ncp-dot {
   appearance: none; -webkit-appearance: none; border: 0; margin: 0; padding: 0;
-  width: 44px; height: 32px; background: transparent; cursor: pointer;
+  width: 44px; height: 44px; background: transparent; cursor: pointer;
   display: inline-flex; align-items: center; justify-content: center;
   touch-action: manipulation;
 }

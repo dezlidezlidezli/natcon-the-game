@@ -72,8 +72,8 @@ function iosTail(chrome: Chrome, toggle: boolean | 'maybe'): StepDef[] {
       shots: [tap(chrome, { kind: 'ios-add', toggle: !!toggle }, 'add', 1.6)],
     },
     {
-      caption: 'Open Natcon from your Home Screen.',
-      long: 'Open Natcon from your Home Screen. It runs full screen and works offline.',
+      caption: 'Open NatCon from your Home Screen.',
+      long: 'Open NatCon from your Home Screen. It runs full screen and works offline.',
       icons: [],
       shots: [{ chrome, overlay: { kind: 'home' }, target: 'icon', act: 'point', dur: 2.2 }],
     },
@@ -90,8 +90,8 @@ function androidTail(chrome: Chrome, dialogTitle: string, ok: string): StepDef[]
       shots: [tap(chrome, { kind: 'dialog', title: dialogTitle, ok }, 'ok', 1.6)],
     },
     {
-      caption: 'Open Natcon from your home screen.',
-      long: 'Open Natcon from your home screen or app drawer. It runs full screen and works offline.',
+      caption: 'Open NatCon from your home screen.',
+      long: 'Open NatCon from your home screen or app drawer. It runs full screen and works offline.',
       icons: [],
       shots: [{ chrome, overlay: { kind: 'home' }, target: 'icon', act: 'point', dur: 2.2 }],
     },
@@ -99,6 +99,7 @@ function androidTail(chrome: Chrome, dialogTitle: string, ok: string): StepDef[]
 }
 
 const INTRO = 'Full screen. Works offline. Your saves stay put.';
+const IOS_INTRO = 'Add it to your Home Screen. Full screen, works offline, saves stay put.';
 
 export function videoKey(p: GuideParams): string | null {
   switch (p.id) {
@@ -139,7 +140,7 @@ export function buildGuide(p: GuideParams): GuideDef {
     case 'ios-safari': {
       if (p.layout === 'compact') {
         const c: Chrome = 'ios-compact';
-        return base('Add Natcon to your Home Screen', INTRO, [
+        return base('Install NatCon', IOS_INTRO, [
           {
             caption: 'Tap ••• then Share.',
             long: 'Tap the ••• button beside the address bar, then tap Share.',
@@ -153,7 +154,7 @@ export function buildGuide(p: GuideParams): GuideDef {
         ]);
       }
       const c: Chrome = p.layout === 'top' ? 'ios-top' : 'ios-bottom';
-      return base('Add Natcon to your Home Screen', INTRO, [
+      return base('Install NatCon', IOS_INTRO, [
         {
           caption: 'Tap Share.',
           long: 'Tap the Share button in the toolbar (the square with an arrow).',
@@ -165,7 +166,7 @@ export function buildGuide(p: GuideParams): GuideDef {
     }
     case 'ios-chrome': {
       const c: Chrome = 'ios-chrome';
-      return base('Add Natcon to your Home Screen', INTRO, [
+      return base('Install NatCon', IOS_INTRO, [
         {
           caption: 'Tap Share in the address bar.',
           long: 'Tap the Share icon at the right of the address bar. No icon there? Tap ••• and then Share.',
@@ -177,7 +178,7 @@ export function buildGuide(p: GuideParams): GuideDef {
     }
     case 'ios-firefox': {
       const c: Chrome = 'ios-firefox';
-      return base('Add Natcon to your Home Screen', INTRO, [
+      return base('Install NatCon', IOS_INTRO, [
         {
           caption: 'Tap the menu, then Share.',
           long: 'Tap the menu button (three lines), then Share.',
@@ -192,7 +193,7 @@ export function buildGuide(p: GuideParams): GuideDef {
     }
     case 'ios-edge': {
       const c: Chrome = 'ios-edge';
-      return base('Add Natcon to your Home Screen', INTRO, [
+      return base('Install NatCon', IOS_INTRO, [
         {
           caption: 'Tap ••• then Share.',
           long: 'Tap ••• in the middle of the bottom bar, then Share.',
@@ -207,7 +208,7 @@ export function buildGuide(p: GuideParams): GuideDef {
     }
     case 'ios-other': {
       const c: Chrome = 'ios-bottom';
-      return base('Add Natcon to your Home Screen', INTRO, [
+      return base('Install NatCon', IOS_INTRO, [
         {
           caption: 'Find Share and tap it.',
           long: "Find your browser's Share button (in the toolbar or its menu) and tap it. No Add to Home Screen there? Open this page in Safari.",
@@ -221,7 +222,7 @@ export function buildGuide(p: GuideParams): GuideDef {
     case 'android-chrome':
     case 'android-other': {
       const c: Chrome = 'and-chrome';
-      return base('Install Natcon', INTRO, [
+      return base('Install NatCon', INTRO, [
         {
           caption: 'Tap the menu, top right.',
           long: 'Tap the browser menu (three dots, top right).',
@@ -239,7 +240,7 @@ export function buildGuide(p: GuideParams): GuideDef {
     }
     case 'android-samsung': {
       const c: Chrome = 'and-samsung';
-      return base('Install Natcon', INTRO, [
+      return base('Install NatCon', INTRO, [
         {
           caption: 'Tap the menu, bottom right.',
           long: 'Tap the menu button (three lines, bottom right). Or tap the install icon in the address bar if you see one.',
@@ -263,7 +264,7 @@ export function buildGuide(p: GuideParams): GuideDef {
     }
     case 'android-firefox': {
       const c: Chrome = 'and-firefox';
-      return base('Install Natcon', INTRO, [
+      return base('Install NatCon', INTRO, [
         {
           caption: 'Tap the menu (three dots).',
           long: 'Tap the menu (three dots) next to the address bar, at the top or bottom.',
@@ -281,7 +282,7 @@ export function buildGuide(p: GuideParams): GuideDef {
     }
     case 'android-edge': {
       const c: Chrome = 'and-edge';
-      return base('Install Natcon', INTRO, [
+      return base('Install NatCon', INTRO, [
         {
           caption: 'Tap ••• at the bottom.',
           long: 'Tap ••• in the middle of the bottom bar.',
@@ -301,7 +302,7 @@ export function buildGuide(p: GuideParams): GuideDef {
       const app = p.appName && p.appName !== 'app' ? p.appName : 'this app';
       return base(
         `Can't install inside ${app}`,
-        `${app[0].toUpperCase() + app.slice(1)} opens links in its own viewer, which can't add apps to your Home Screen. Open Natcon in Safari first.`,
+        `${app[0].toUpperCase() + app.slice(1)} opens links in its own viewer, which can't add apps to your Home Screen. Open NatCon in Safari first.`,
         [
           {
             caption: 'Tap ••• or the compass.',
@@ -323,7 +324,7 @@ export function buildGuide(p: GuideParams): GuideDef {
       const app = p.appName && p.appName !== 'app' ? p.appName : 'this app';
       return base(
         `Can't install inside ${app}`,
-        `${app[0].toUpperCase() + app.slice(1)} opens links in its own viewer, which can't install apps. Open Natcon in Chrome first.`,
+        `${app[0].toUpperCase() + app.slice(1)} opens links in its own viewer, which can't install apps. Open NatCon in Chrome first.`,
         [
           {
             caption: 'Tap the menu.',
@@ -342,11 +343,11 @@ export function buildGuide(p: GuideParams): GuideDef {
       );
     }
     case 'desktop-native':
-      return base('Install Natcon', 'Natcon is built for phones, but it installs here too.', [], false);
+      return base('Install NatCon', 'NatCon is built for phones, but it installs here too.', [], false);
     case 'mac-safari':
       return base(
-        'Add Natcon to your Dock',
-        'Natcon is built for phones. On this Mac:',
+        'Add NatCon to your Dock',
+        'NatCon is built for phones. On this Mac:',
         [
           { caption: 'File, Add to Dock.', long: 'In the menu bar choose File, then Add to Dock.', icons: [], shots: [] },
           { caption: 'Click Add.', long: 'Click Add.', icons: [], shots: [] },
@@ -357,7 +358,7 @@ export function buildGuide(p: GuideParams): GuideDef {
     default:
       return base(
         'Best on your phone',
-        'Natcon is built for phones. Open this link on your phone, then install it from there.',
+        'NatCon is built for phones. Open this link on your phone, then install it from there.',
         [],
         false,
       );

@@ -96,6 +96,12 @@ export function maybeShowUpdate(): void {
   ]);
 }
 
+/** Test hook: pretend a new version is waiting. */
+export function debugShowUpdate(): void {
+  updateReady = true;
+  maybeShowUpdate();
+}
+
 export function hideUpdate(): void {
   document.querySelector('[data-ncp="update"]')?.remove();
 }

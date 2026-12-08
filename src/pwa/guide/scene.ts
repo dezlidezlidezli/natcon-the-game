@@ -193,7 +193,7 @@ function appIcon(g: Px, x: number, y: number, size: 10 | 14): void {
   if (size === 14) rect(g, x + 9, y + 1, 4, 5, C.yellow); // motion paper
 }
 
-// ---------- page underneath (a mini Natcon screen) ----------
+// ---------- page underneath (a mini NatCon screen) ----------
 function page(g: Px, top: number, bottom: number): void {
   rect(g, SX, top, SW, bottom - top, '#aeb6ad');
   const wallY = top + 14;

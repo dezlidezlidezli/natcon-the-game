@@ -30,7 +30,7 @@ import {
 import { currentPlatform, isStandalone as standalone } from './platform';
 import { localStorageAdapter, type SaveAdapter } from './savecode';
 import { openSaveCodeSheet, setSaveAdapter, exportCode, importCode } from './savesheet';
-import { configureUpdates, hideUpdate, markGameReady, maybeShowUpdate, registerServiceWorker, swStatus } from './sw-client';
+import { configureUpdates, debugShowUpdate, hideUpdate, markGameReady, maybeShowUpdate, registerServiceWorker, swStatus } from './sw-client';
 import { closeAllSheets } from './ui';
 
 export type { SaveAdapter } from './savecode';
@@ -142,6 +142,7 @@ function exposeDebugHooks(): void {
     banner: () => showInAppBanner(true),
     welcome: () => welcomeStandalone(),
     closeAll: () => closeAllSheets(),
+    showUpdate: () => debugShowUpdate(),
     exportCode,
     importCode,
     setInteractive,

@@ -226,7 +226,8 @@ export function createPlayer(guide: GuideDef, opts: PlayerOptions): Player {
     }
   };
 
-  root.append(dotRow);
+  // The animation draws its own progress dots; the tappable row is for stepping through stills.
+  if (still) root.append(dotRow);
   useCanvas();
 
   return {
