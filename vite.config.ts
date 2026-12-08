@@ -1,4 +1,7 @@
 import { defineConfig } from 'vitest/config';
+// PWA:start
+import { natconServiceWorker } from './scripts/vite-sw-plugin';
+// PWA:end
 
 // Relative base: the app is served from a sub-path on GitHub Pages.
 export default defineConfig({
@@ -12,6 +15,9 @@ export default defineConfig({
   },
   plugins: [
     // ---- PWA block (owned by the PWA agent; add plugins here, do not edit above) ----
+    // PWA:start
+    natconServiceWorker(), // writes dist/sw.js + version.json after the build
+    // PWA:end
     // ---- end PWA block ----
   ],
   test: {

@@ -1,0 +1,316 @@
+/* PWA shell: device plumbing + overlay UI. Pixel-panel look from concepts/retro (HUD chips).
+   All class names are prefixed ncp- so they never collide with game styles. */
+
+:root {
+  --sat: env(safe-area-inset-top, 0px);
+  --sab: env(safe-area-inset-bottom, 0px);
+  --sal: env(safe-area-inset-left, 0px);
+  --sar: env(safe-area-inset-right, 0px);
+  --app-h: 100vh;
+  --ncp-u: 3px; /* one "pixel" of panel chrome */
+  /* UI tokens from src/view/render/palette.ts (PAL.ui) */
+  --ncp-ink: #17120e;
+  --ncp-panel: #2a2218;
+  --ncp-panel-hi: #4a3d2c;
+  --ncp-panel-lo: #1d1710;
+  --ncp-go: #1e3a2a;
+  --ncp-go-hi: #33604a;
+  --ncp-go-lo: #132619;
+  --ncp-cream: #f6f0dc;
+  --ncp-gold: #ffc83a;
+}
+@supports (height: 100dvh) {
+  :root { --app-h: 100dvh; }
+}
+
+/* No rubber-band, pull-to-refresh, zoom, selection or long-press callouts. */
+html.ncp-device,
+html.ncp-device body {
+  height: 100%;
+  margin: 0;
+  overflow: hidden;
+  overscroll-behavior: none;
+  touch-action: none;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+  -webkit-tap-highlight-color: transparent;
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+html.ncp-device body {
+  position: fixed;
+  inset: 0;
+  height: var(--app-h);
+}
+html.ncp-device canvas { touch-action: none; }
+.ncp-selectable,
+.ncp-selectable * {
+  -webkit-user-select: text;
+  user-select: text;
+  -webkit-touch-callout: default;
+}
+
+/* ---------- layer ---------- */
+#ncp-layer {
+  position: fixed;
+  inset: 0;
+  z-index: 2147483000;
+  pointer-events: none;
+  font: 16px/1.2 ui-monospace, Menlo, Consolas, monospace;
+  color: var(--ncp-cream);
+}
+#ncp-layer > * { pointer-events: auto; }
+
+.ncp-sr {
+  position: absolute !important;
+  width: 1px; height: 1px; margin: -1px; padding: 0;
+  overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0;
+}
+.ncp-text { display: inline-block; line-height: 0; }
+.ncp-text.ncp-wrap { display: block; width: 100%; }
+.ncp-text.ncp-center { text-align: center; }
+.ncp-text canvas,
+.ncp-icon { image-rendering: pixelated; image-rendering: crisp-edges; }
+.ncp-icon { position: relative; display: inline-block; flex: none; }
+
+/* ---------- panels: dark outline with notched corners, bevel, hard drop shadow ----------
+   The outline is four offset shadows, which leaves the corner pixels empty (the notch). */
+.ncp-panel {
+  --o: var(--ncp-u);
+  position: relative;
+  box-sizing: border-box;
+  background: var(--ncp-panel);
+  box-shadow:
+    inset var(--o) var(--o) 0 0 var(--ncp-panel-hi),
+    inset calc(-1 * var(--o)) calc(-1 * var(--o)) 0 0 var(--ncp-panel-lo),
+    0 calc(-1 * var(--o)) 0 0 var(--ncp-ink),
+    0 var(--o) 0 0 var(--ncp-ink),
+    calc(-1 * var(--o)) 0 0 0 var(--ncp-ink),
+    var(--o) 0 0 0 var(--ncp-ink),
+    calc(2 * var(--o)) calc(2 * var(--o)) 0 0 rgba(20, 17, 14, 0.5);
+  padding: calc(var(--ncp-u) * 5);
+}
+
+.ncp-col { display: flex; flex-direction: column; gap: calc(var(--ncp-u) * 4); }
+.ncp-row { display: flex; align-items: center; gap: calc(var(--ncp-u) * 3); }
+.ncp-row.ncp-end { justify-content: flex-end; flex-wrap: wrap; }
+.ncp-grow { flex: 1 1 auto; min-width: 0; }
+.ncp-rule { height: var(--ncp-u); background: var(--ncp-panel-lo); box-shadow: 0 var(--ncp-u) 0 var(--ncp-panel-hi); margin: var(--ncp-u) 0; }
+
+/* ---------- buttons ---------- */
+.ncp-btn {
+  appearance: none;
+  -webkit-appearance: none;
+  margin: 0;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+  min-height: 44px;
+  min-width: 44px;
+  box-sizing: border-box;
+  padding: calc(var(--ncp-u) * 3) calc(var(--ncp-u) * 4);
+  border: 0;
+  margin: var(--ncp-u);
+  background: var(--ncp-panel);
+  --hi: var(--ncp-panel-hi);
+  --lo: var(--ncp-panel-lo);
+  box-shadow:
+    inset var(--ncp-u) var(--ncp-u) 0 0 var(--hi),
+    inset calc(-1 * var(--ncp-u)) calc(-1 * var(--ncp-u)) 0 0 var(--lo),
+    0 calc(-1 * var(--ncp-u)) 0 0 var(--ncp-ink),
+    0 var(--ncp-u) 0 0 var(--ncp-ink),
+    calc(-1 * var(--ncp-u)) 0 0 0 var(--ncp-ink),
+    var(--ncp-u) 0 0 0 var(--ncp-ink),
+    0 calc(2 * var(--ncp-u)) 0 0 var(--ncp-ink);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  touch-action: manipulation;
+}
+.ncp-btn-go {
+  background: var(--ncp-go);
+  --hi: var(--ncp-go-hi);
+  --lo: var(--ncp-go-lo);
+}
+.ncp-btn-link {
+  background: transparent;
+  box-shadow: none;
+  padding-left: calc(var(--ncp-u) * 2);
+  padding-right: calc(var(--ncp-u) * 2);
+}
+.ncp-btn:active { transform: translateY(var(--ncp-u)); }
+.ncp-btn:focus-visible { outline: var(--ncp-u) solid var(--ncp-gold); outline-offset: var(--ncp-u); }
+.ncp-btn-x { min-width: 44px; padding: 0; }
+
+/* ---------- sheets ---------- */
+.ncp-scrim {
+  position: fixed;
+  inset: 0;
+  background: rgba(20, 17, 14, 0.62);
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  padding: max(var(--sat), 12px) max(var(--sar), 8px) max(var(--sab), 8px) max(var(--sal), 8px);
+  box-sizing: border-box;
+  animation: ncp-fade 0.16s steps(3) both;
+}
+.ncp-sheet {
+  width: 100%;
+  max-width: 460px;
+  max-height: 100%;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
+  touch-action: pan-y;
+  animation: ncp-rise 0.18s steps(4) both;
+}
+.ncp-out { animation: ncp-fade 0.16s steps(3) reverse both !important; }
+
+.ncp-head { display: flex; align-items: flex-start; gap: calc(var(--ncp-u) * 4); }
+.ncp-col.ncp-tight { gap: calc(var(--ncp-u) * 2); }
+
+/* layout picker */
+.ncp-seg { display: flex; flex-wrap: wrap; gap: 0 calc(var(--ncp-u) * 1); }
+.ncp-seg .ncp-btn { flex: 1 1 0; padding-left: calc(var(--ncp-u) * 2); padding-right: calc(var(--ncp-u) * 2); }
+
+/* walkthrough */
+.ncp-player { display: flex; flex-direction: column; align-items: center; gap: calc(var(--ncp-u) * 3); }
+.ncp-stage {
+  position: relative;
+  flex: none;
+  background: #17120e;
+  box-shadow: 0 0 0 var(--ncp-u) var(--ncp-ink);
+}
+.ncp-anim {
+  display: block;
+  width: 100%;
+  height: 100%;
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
+  object-fit: contain;
+}
+.ncp-dots { display: flex; gap: 0; }
+.ncp-dot {
+  appearance: none; -webkit-appearance: none; border: 0; margin: 0; padding: 0;
+  width: 44px; height: 32px; background: transparent; cursor: pointer;
+  display: inline-flex; align-items: center; justify-content: center;
+  touch-action: manipulation;
+}
+.ncp-dot::before { content: ''; width: 18px; height: 6px; background: #4a3a2a; box-shadow: 0 0 0 var(--ncp-u) var(--ncp-ink); }
+.ncp-dot.ncp-on::before { background: var(--ncp-gold); }
+.ncp-dot:focus-visible { outline: var(--ncp-u) solid var(--ncp-gold); }
+.ncp-pip-btn { align-self: stretch; }
+.ncp-pip-holder { position: fixed; left: -10px; top: -10px; width: 2px; height: 2px; overflow: hidden; opacity: 0.01; pointer-events: none; }
+
+.ncp-steps { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: calc(var(--ncp-u) * 2); }
+.ncp-step {
+  display: flex;
+  align-items: center;
+  gap: calc(var(--ncp-u) * 3);
+  background: #2a231d;
+  box-shadow: 0 0 0 var(--ncp-u) var(--ncp-ink);
+  margin: var(--ncp-u);
+  padding: calc(var(--ncp-u) * 3);
+}
+.ncp-step.ncp-active { background: #3f3427; box-shadow: 0 0 0 var(--ncp-u) var(--ncp-ink), inset var(--ncp-u) 0 0 0 var(--ncp-gold); }
+.ncp-step-n {
+  flex: none;
+  width: 24px; height: 24px;
+  display: inline-flex; align-items: center; justify-content: center;
+  background: var(--ncp-gold);
+  box-shadow: inset calc(-1 * var(--ncp-u)) calc(-1 * var(--ncp-u)) 0 0 #b39f66;
+}
+.ncp-step-body { flex: 1 1 auto; min-width: 0; }
+.ncp-step-icons { flex: none; display: flex; flex-direction: column; align-items: center; gap: 8px; min-width: 42px; }
+
+.ncp-note {
+  background: #4a3a2a;
+  box-shadow: 0 0 0 var(--ncp-u) var(--ncp-ink), inset var(--ncp-u) 0 0 0 #e8c33c;
+  margin: var(--ncp-u);
+  padding: calc(var(--ncp-u) * 3) calc(var(--ncp-u) * 3) calc(var(--ncp-u) * 3) calc(var(--ncp-u) * 4);
+}
+
+/* ---------- cards / toasts / banner (safe-area aware, one thumb reach) ---------- */
+.ncp-card {
+  position: fixed;
+  left: calc(max(var(--sal), 0px) + 10px);
+  right: calc(max(var(--sar), 0px) + 10px);
+  margin: 0 auto;
+  max-width: 440px;
+  animation: ncp-rise 0.18s steps(4) both;
+}
+.ncp-card-bottom { bottom: max(var(--sab), 12px); }
+.ncp-card-top { top: max(var(--sat), 10px); }
+.ncp-card.ncp-toast { padding: calc(var(--ncp-u) * 4); left: calc(var(--sal) + 40px); right: calc(var(--sar) + 40px); }
+.ncp-card.ncp-iab { --ncp-panel: #4a3a2a; --ncp-panel-hi: #6d5a3e; padding: calc(var(--ncp-u) * 3) calc(var(--ncp-u) * 4); }
+.ncp-card .ncp-col { gap: calc(var(--ncp-u) * 3); }
+.ncp-card > .ncp-row + .ncp-row { margin-top: calc(var(--ncp-u) * 3); }
+.ncp-celebrate { overflow: visible; }
+
+/* confetti: motion papers thrown in the air, stepped like the game */
+.ncp-confetti { position: absolute; left: 0; right: 0; top: 0; height: 0; pointer-events: none; }
+.ncp-confetti i {
+  position: absolute;
+  top: 0;
+  width: 9px;
+  height: 6px;
+  box-shadow: 0 0 0 2px var(--ncp-ink);
+  animation: ncp-toss 1.1s steps(9) both;
+}
+@keyframes ncp-toss {
+  0% { transform: translate(0, 0); opacity: 1; }
+  45% { transform: translate(calc(var(--dx) * 0.6), -46px) rotate(90deg); opacity: 1; }
+  100% { transform: translate(var(--dx), 6px) rotate(180deg); opacity: 0; }
+}
+
+.ncp-code {
+  width: 100%;
+  box-sizing: border-box;
+  min-height: 84px;
+  resize: none;
+  font: 16px/1.35 ui-monospace, Menlo, Consolas, monospace; /* 16px: iOS does not zoom on focus */
+  color: var(--ncp-cream);
+  background: #17120e;
+  border: var(--ncp-u) solid var(--ncp-ink);
+  box-shadow: inset var(--ncp-u) var(--ncp-u) 0 0 #0d0b09;
+  border-radius: 0;
+  padding: 8px;
+  word-break: break-all;
+  touch-action: pan-y;
+  -webkit-user-select: text;
+  user-select: text;
+}
+.ncp-code:focus { outline: var(--ncp-u) solid var(--ncp-gold); }
+.ncp-status { min-height: 14px; }
+
+.ncp-appicon {
+  width: 64px; height: 64px; flex: none;
+  image-rendering: pixelated;
+  box-shadow: 0 0 0 var(--ncp-u) var(--ncp-ink);
+}
+
+/* ---------- rotate overlay (phones held sideways; iOS ignores manifest orientation) ---------- */
+.ncp-rotate {
+  position: fixed;
+  inset: 0;
+  display: none;
+  align-items: center;
+  justify-content: center;
+  flex-direction: column;
+  gap: 18px;
+  padding: var(--sat) var(--sar) var(--sab) var(--sal);
+  background: #17120e;
+  pointer-events: auto;
+}
+@media (orientation: landscape) and (max-height: 540px) and (pointer: coarse) {
+  .ncp-rotate { display: flex; }
+}
+html.ncp-force-rotate .ncp-rotate { display: flex; }
+
+@keyframes ncp-fade { from { opacity: 0; } to { opacity: 1; } }
+@keyframes ncp-rise { from { transform: translateY(24px); opacity: 0; } to { transform: none; opacity: 1; } }
+@media (prefers-reduced-motion: reduce) {
+  .ncp-scrim, .ncp-sheet, .ncp-card, .ncp-out, .ncp-confetti i { animation: none !important; }
+  .ncp-confetti { display: none; }
+}
