@@ -137,6 +137,9 @@ export function createBizcommView(host: ViewHost): MinigameView<BizcommState, Bi
   let plusUntil = 0;
   let prevSlips = 0;
   let pipPulseUntil = 0;
+  /** One-time caption explaining the first slip of the round. */
+  let slipCaption = '';
+  let slipCaptionUntil = 0;
   let phaseAt = 0;
   const wiggle = new Map<number, number>();
   const mouths = new Map<Character, string>();
@@ -220,25 +223,20 @@ export function createBizcommView(host: ViewHost): MinigameView<BizcommState, Bi
   }
 
   /**
-   * The Chair cue, drawn on the Chair itself. About to look: a countdown ring around the head that
-   * fills over the 1 s tell. Looking: big open eyes on the face and a calm red rim on the table.
+   * The Chair cue, drawn on the Chair itself. About to look: the head lifts over the 1 s tell and an
+   * amber "!" shows beside it. Looking: big open eyes on the face and a calm red rim on the table.
    */
   function drawChairCue(ctx: Ctx, s: BizcommState, k: number): { x: number; y: number } {
     const p = toStage(chair.head, k);
     const hx = p.x;
     const hy = p.y - 6;
     if (s.chair === 'tell') {
-      const total = TELL_SECONDS * s.k * STEP_HZ;
-      const q = Math.max(0, Math.min(1, 1 - s.chairTicks / total));
-      const R = 20;
-      const n = 40;
-      for (let i = 0; i < n; i++) {
-        const a = -Math.PI / 2 + (i / n) * Math.PI * 2;
-        const on = i / n < q;
-        const x = Math.round(hx + Math.cos(a) * R) - 1;
-        const y = Math.round(hy + Math.sin(a) * R) - 1;
-        fill(ctx, x, y, 3, 3, on ? PAL.marker[2] : PAL.path[1]);
-      }
+      // About to look: the head lifts (3D) and an amber "!" sits above it. No ring.
+      // Beside the head (the instruction strip sits right above it), big enough to read.
+      const bx = hx - 36;
+      const by = Math.max(17, hy - 8);
+      panel(ctx, { x: bx, y: by, w: 16, h: 22 }, PAL.marker[1], { lo: PAL.marker[2] });
+      drawText(ctx, '!', bx + 8 - textWidth('!'), by + 3, INK, { scale: 2 });
     } else if (s.chair === 'look') {
       for (const ex of [hx - 11, hx + 2]) {
         panel(ctx, { x: ex, y: hy + 4, w: 10, h: 10 }, PAL.paper, { lo: INK });
@@ -254,6 +252,7 @@ export function createBizcommView(host: ViewHost): MinigameView<BizcommState, Bi
 
   /** Opening demo: a hand beside the first red sheet sliding to the BIN. Gone after the first input; back after 5 s stuck. */
   function drawGhost(ctx: Ctx, s: BizcommState, t: number): void {
+    if (s.firstBin) return; // the demo stops for good after the first successful bin
     if (s.lesson && s.chair === 'look') {
       // Guided look-up: the hand lifts off, beside the waiting sheet.
       const sh = s.sheets[0];
@@ -322,7 +321,13 @@ export function createBizcommView(host: ViewHost): MinigameView<BizcommState, Bi
       if (held) drawSheet(ctx, held, true);
       const head = drawChairCue(ctx, s, k);
       // The hands-off caption shows on every one of the round's first 3 look-ups, then the rim alone.
-      if (look && s.looks <= 3 && !s.finished) drawCaption(ctx, "Chair's looking. Hands off.", Math.max(50, Math.min(150, head.y + 30)));
+      if (s.slips > 0 && prevSlips === 0 && !slipCaption) {
+        slipCaption = s.seen > 0 ? 'Slip: the Chair saw you' : 'Slip: a red sheet got past';
+        slipCaptionUntil = t + 2.2;
+      }
+      const capY = Math.max(50, Math.min(150, head.y + 30));
+      if (t < slipCaptionUntil && !s.finished) drawCaption(ctx, slipCaption, capY);
+      else if (look && s.looks <= 3 && !s.finished) drawCaption(ctx, "Chair's looking. Hands off.", capY);
       if (s.slips > prevSlips) {
         pipPulseUntil = t + 0.4;
         tone({ freq: 196, to: 165, dur: 0.12, type: 'sine', gain: 0.07 });
@@ -338,7 +343,8 @@ export function createBizcommView(host: ViewHost): MinigameView<BizcommState, Bi
       if (!s.finished) drawCounter(ctx, s);
       drawGhost(ctx, s, t);
       drawYou(ctx, k);
-      if (!s.finished) drawGuide(ctx);
+      // Hidden behind the intro card (before the first tick) and the result card.
+      if (!s.finished && s.tick > 0) drawGuide(ctx);
     },
 
     fx(name, data, s) {

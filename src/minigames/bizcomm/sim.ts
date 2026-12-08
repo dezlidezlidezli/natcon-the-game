@@ -304,7 +304,8 @@ export const bizcommSim: MinigameSim<BizcommState, BizcommInput> = {
     return {
       score,
       grade,
-      gradeLabel: outBySlips ? copy.jokeGrade : undefined,
+      // "Ruled out of order" only for a starless loss; any starred result keeps the normal success label.
+      gradeLabel: outBySlips && grade === 'lapsed' ? copy.jokeGrade : undefined,
       quip,
       stats: [
         { label: 'Red sheets binned', value: `${s.binned} / ${s.totalTheirs}` },

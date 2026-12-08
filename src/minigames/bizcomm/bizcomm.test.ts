@@ -152,4 +152,13 @@ describe('bizcomm sim', () => {
       }
     }
   });
+  it('a starred round ended by slips keeps a success label; only a starless one is ruled out of order', () => {
+    const s = runHeadless(bizcommSim, { seed: 1, bot: bots.fail }).state;
+    const starred = bizcommSim.result({ ...s, binned: 9, score: 180, over: 'slips', slips: 3 });
+    expect(starred.grade).toBe('amended');
+    expect(starred.gradeLabel).toBeUndefined();
+    const starless = bizcommSim.result({ ...s, binned: 1, score: 20, over: 'slips', slips: 3 });
+    expect(starless.grade).toBe('lapsed');
+    expect(starless.gradeLabel).toBe('Ruled out of order');
+  });
 });
