@@ -21,7 +21,7 @@ export const KIT_ITEMS = [
   { id: 'towel', n: 1, name: 'Spare towel', caption: 'Not yours. Hand it in anyway.', location: 'L3', source: 'owner' },
   { id: 'key-tag', n: 2, name: 'Room key tag', caption: 'Swapping is a fire-safety matter.', location: 'L4', source: 'owner' },
   { id: 'fifty', n: 3, name: 'A $50 note', caption: 'There is no ATM. This is it.', location: 'L5', source: 'owner' },
-  { id: 'warm-oj', n: 4, name: 'Warm orange juice', caption: 'Hour four.', location: 'L1', source: 'reported 2024' },
+  { id: 'lanyard-sleeve', n: 4, name: 'Lanyard sleeve', caption: 'Sealed at check-in. Fiddling is a security matter.', location: 'L1', source: 'owner' },
   { id: 'policy-book', n: 5, name: 'The Policy Book', caption: '523 pages. Weighs about the same as a kettle.', location: 'L8', source: 'reported 2026' },
   { id: 'red-cup', n: 6, name: 'Red cup', caption: 'Smells like 11:45.', location: 'L10', source: 'reported 2025' },
   { id: 'flyer', n: 7, name: 'A flyer', caption: 'You have this one. Have another.', location: 'L12', source: 'reported 2026' },

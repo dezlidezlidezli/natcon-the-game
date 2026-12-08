@@ -8,14 +8,14 @@ export const meta: MinigameMeta = {
   location: 'L1',
   seconds: 75,
   tutorial: {
-    body: 'Keep to the shade. Dig through your bag for the $50 note. Seal your ID, hand over the cash, sign.',
-    controls: ['drag', 'tap', 'trace'],
+    body: 'Dig out the $50. Drag to the desk.',
+    controls: ['drag'],
   },
   moments: {
-    'warm-oj': 'Drank the warm orange juice',
     'found-fifty': 'Handed over the real $50',
     'three-twenties': 'Paid with 3 x $20',
+    'signed-code': 'Handed over the signed Code of Conduct',
     'fiddled-sleeve': 'Fumbled the lanyard sleeve',
-    'late': 'Missed check-in',
+    late: 'Missed check-in',
   },
 };

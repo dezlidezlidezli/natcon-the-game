@@ -130,6 +130,10 @@ export function playMinigame(app: App, def: MinigameDef, opts: PlayOptions = {})
       if (phase !== 'countdown') return;
       phase = 'play';
       pacer.reset();
+      // A thumb already held through the 3-2-1 must steer at once (play-test finding).
+      if (def.options?.stick && source.stick.active) {
+        onGesture({ type: 'stick', x: source.stick.x, y: source.stick.y, active: true } as GestureEvent);
+      }
       events.emit('minigame:start', { id, seed, faction });
     }
 
@@ -247,7 +251,11 @@ export function playMinigame(app: App, def: MinigameDef, opts: PlayOptions = {})
           }
           const dy = Math.floor(age * 8) * 2;
           const col = p.tone === 'good' ? PAL.flyer[4] : p.tone === 'bad' ? PAL.flyer[0] : PAL.paper;
-          drawText(c, p.text, Math.round(p.x - textWidth(p.text) / 2), Math.round(p.y - 10 - dy), col, { outline: INK });
+          // keep the whole popup on the stage (popups near an edge used to run off screen)
+          const pw = textWidth(p.text);
+          const px = Math.max(2, Math.min(f.stage.w - pw - 2, Math.round(p.x - pw / 2)));
+          const py = Math.max(2, Math.min(f.stage.h - 9, Math.round(p.y - 10 - dy)));
+          drawText(c, p.text, px, py, col, { outline: INK });
         }
         c.restore();
         // virtual stick

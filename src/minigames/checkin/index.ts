@@ -8,5 +8,5 @@ export default defineMinigame({
   meta,
   sim: checkinSim,
   createView: createCheckinView,
-  options: { backdrop: PAL.grass[1] },
+  options: { gl: true, backdrop: PAL.sky },
 });

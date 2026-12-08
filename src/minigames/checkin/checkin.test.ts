@@ -1,33 +1,99 @@
 import { describe, expect, it } from 'vitest';
 import { contractProblems, runHeadless } from '../../sim/headless';
 import { FACTION_IDS } from '../../sim/ids';
-import { checkinSim } from './sim';
+import type { Bot } from '../../sim/minigame';
+import { GOAL, LAYOUT, checkinSim, isClutter, coversOf, target, visibleItems, type CheckinInput, type CheckinState } from './sim';
 import { bots } from './bots';
 import { meta } from './meta';
+
+type B = Bot<CheckinState, CheckinInput>;
 
 describe('checkin sim', () => {
   it('meets the minigame contract', () => {
     expect(contractProblems(checkinSim, bots)).toEqual([]);
   });
 
-  it('the win bot finishes well for every faction', () => {
+  it('is one verb: one short sentence and one control', () => {
+    expect(meta.tutorial.controls).toEqual(['drag']);
+    expect(meta.tutorial.body.split(/\s+/).length).toBeLessThanOrEqual(8);
+  });
+
+  it('the win bot digs out all three and finishes well for every faction and many seeds', () => {
     for (const faction of FACTION_IDS) {
-      const run = runHeadless(checkinSim, { seed: 7, faction, bot: bots.win });
-      expect(run.state.finished).toBe(true);
-      expect(run.state.paid).toBe('50');
-      expect(['unanimous', 'carried']).toContain(run.result.grade);
-      expect(run.result.moments).toContain('checkin:found-fifty');
-      expect(run.seconds).toBeLessThan(60);
+      for (let seed = 1; seed <= 12; seed++) {
+        const run = runHeadless(checkinSim, { seed, faction, bot: bots.win });
+        expect(run.state.finished).toBe(true);
+        expect(run.state.paid).toBe('50');
+        expect(run.state.progress).toBe(GOAL);
+        expect(run.state.mistakes).toBe(0);
+        expect(['unanimous', 'carried']).toContain(run.result.grade);
+        expect(run.result.moments).toContain('checkin:found-fifty');
+        expect(run.result.moments).toContain('checkin:signed-code');
+        expect(run.seconds).toBeLessThan(45);
+      }
     }
   });
 
-  it('the fail bot lapses when the clock runs out', () => {
-    const run = runHeadless(checkinSim, { seed: 3, bot: bots.fail });
+  it('buries the target: every dig starts with something on top of it', () => {
+    for (let seed = 1; seed <= 30; seed++) {
+      let checked = 0;
+      runHeadless(checkinSim, {
+        seed,
+        bot: (s, rng, tick) => {
+          if (s.reqTick === 0 && s.beat === 0 && s.phase === 'dig') {
+            const t = target(s);
+            expect(t).toBeDefined();
+            expect(coversOf(s, t!).length).toBeGreaterThan(0);
+            checked++;
+          }
+          return bots.win(s, rng, tick);
+        },
+      });
+      expect(checked).toBe(3);
+    }
+  });
+
+  it('keeps the bag light: at most 7 items, at most 5 clearly visible, all big', () => {
+    for (let seed = 1; seed < 25; seed++) {
+      runHeadless(checkinSim, {
+        seed,
+        bot: (s, rng, tick) => {
+          const inBag = s.items.filter((i) => i.state === 'ready' || i.state === 'held');
+          expect(inBag.length).toBeLessThanOrEqual(7);
+          expect(visibleItems(s).length).toBeLessThanOrEqual(5);
+          for (const i of inBag) expect(Math.min(i.w, i.h)).toBeGreaterThanOrEqual(28);
+          // At rest, everything lies inside the bag.
+          for (const i of inBag) {
+            if (i.state !== 'ready') continue;
+            expect(i.x).toBeGreaterThanOrEqual(LAYOUT.bag.x);
+            expect(i.x + i.w).toBeLessThanOrEqual(LAYOUT.bag.x + LAYOUT.bag.w);
+            expect(i.y + i.h).toBeLessThanOrEqual(LAYOUT.bag.y + LAYOUT.bag.h);
+          }
+          return bots.win(s, rng, tick);
+        },
+      });
+    }
+  });
+
+  it('idling lapses after the full round', () => {
+    const run = runHeadless(checkinSim, { seed: 4 });
     expect(run.result.grade).toBe('lapsed');
-    expect(run.state.mistakes).toBe(3);
+    expect(Math.round(run.seconds)).toBe(75);
     expect(run.result.moments).toContain('checkin:late');
-    // Penalties shorten the round: 75 s minus 3 x 3 s.
-    expect(Math.round(run.seconds)).toBe(66);
+  });
+
+  it('the fail bot offers wrong notes, gets them bounced, and lapses', () => {
+    for (let seed = 1; seed <= 10; seed++) {
+      const run = runHeadless(checkinSim, { seed, bot: bots.fail });
+      expect(run.result.grade).toBe('lapsed');
+      expect(run.state.mistakes).toBe(2); // the play money and the $5
+      expect(run.state.progress).toBe(0);
+    }
+  });
+
+  it('wrong notes cost no time in the first ten seconds', () => {
+    const run = runHeadless(checkinSim, { seed: 3, bot: bots.fail });
+    expect(run.state.penaltyTicks).toBe(0);
   });
 
   it('three twenties finish with the joke grade and a Deposit dock', () => {
@@ -36,6 +102,29 @@ describe('checkin sim', () => {
     expect(run.result.gradeLabel).toBe("We'll hold the full $60");
     expect(run.result.depositDocks?.some((d) => d.amount === 10)).toBe(true);
     expect(run.result.moments).toContain('checkin:three-twenties');
+  });
+
+  it('clutter dropped on the desk is tossed aside, never offered', () => {
+    const run = runHeadless(checkinSim, {
+      seed: 6,
+      maxSeconds: 90,
+      bot: (s, _rng, tick) => {
+        if (tick !== 10) return [];
+        const c = s.items.filter((i) => isClutter(i.kind)).sort((a, b) => b.z - a.z)[0]!;
+        const p = { x: c.x + c.w / 2, y: c.y + c.h / 2 };
+        const d = { x: LAYOUT.desk.x + LAYOUT.desk.w / 2, y: LAYOUT.desk.y + LAYOUT.desk.h / 2 };
+        return [{ t: 'down', ...p }, { t: 'move', x: (p.x + d.x) / 2, y: (p.y + d.y) / 2 }, { t: 'move', ...d }, { t: 'up', ...d }];
+      },
+    });
+    expect(run.state.mistakes).toBe(0);
+    expect(run.state.flung).toBe(1);
+    expect(run.state.react.kind).toBe('none');
+  });
+
+  it('three twenties are a joke, not progress points', () => {
+    const run = runHeadless(checkinSim, { seed: 11, bot: bots.twenties });
+    const win = runHeadless(checkinSim, { seed: 11, bot: bots.win });
+    expect(run.result.score).toBeLessThan(win.result.score - 150);
   });
 
   it('extra time stretches the clock by half', () => {
@@ -50,10 +139,33 @@ describe('checkin sim', () => {
     }
   });
 
-  it('only emits moments it declares', () => {
+  it('only emits moments it declares, and every declared moment is reachable', () => {
     const declared = Object.keys(meta.moments).map((k) => `checkin:${k}`);
-    for (const bot of [bots.win, bots.fail, bots.twenties]) {
-      for (const m of runHeadless(checkinSim, { seed: 9, bot }).result.moments ?? []) expect(declared).toContain(m);
+    const seen = new Set<string>();
+    for (const bot of Object.values(bots)) {
+      for (let seed = 1; seed < 20; seed++) {
+        for (const m of runHeadless(checkinSim, { seed, bot }).result.moments ?? []) {
+          expect(declared).toContain(m);
+          seen.add(m);
+        }
+      }
     }
+    expect([...seen].sort()).toEqual([...declared].sort());
+  });
+
+  it('never mentions the cut drink gag (owner ruling)', () => {
+    const run = runHeadless(checkinSim, { seed: 1, bot: bots.win });
+    expect(JSON.stringify([meta, run.result])).not.toMatch(new RegExp(['ora', 'nge|\\bo', 'j\\b'].join(''), 'i'));
+  });
+
+  it('grades span all four outcomes', () => {
+    const grades = new Set<string>();
+    for (const bot of [bots.win, bots.twenties, bots.fail]) grades.add(runHeadless(checkinSim, { seed: 1, bot }).result.grade);
+    // A dawdler: waits, offers the wrong notes, then digs properly.
+    const slow: B = (s, rng, tick) => (tick < 30 * 60 ? (s.mistakes < 2 ? bots.fail(s, rng, tick) : []) : bots.win(s, rng, tick));
+    grades.add(runHeadless(checkinSim, { seed: 1, bot: slow }).result.grade);
+    const slower: B = (s, rng, tick) => (tick < 52 * 60 ? (s.mistakes < 2 ? bots.fail(s, rng, tick) : []) : bots.win(s, rng, tick));
+    grades.add(runHeadless(checkinSim, { seed: 1, bot: slower }).result.grade);
+    expect([...grades].sort()).toEqual(['amended', 'carried', 'lapsed', 'unanimous']);
   });
 });

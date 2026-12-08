@@ -4,7 +4,7 @@
  * art so everything shares one look. Never restyle the kit's own widgets.
  */
 import { INK, PAL } from '../render/palette';
-import { BODY, LINE_H, TINY, drawText, drawTextBlock, textWidth, wrapText, type Glyphs } from '../render/font';
+import { BODY, LINE_H, TINY, drawText, drawTextBlock, fitText, textWidth, wrapText, type Glyphs } from '../render/font';
 
 export type Ctx = CanvasRenderingContext2D;
 export interface Rect {
@@ -83,16 +83,19 @@ export function chip(ctx: Ctx, x: number, y: number, text: string, o: { fill?: s
   return r;
 }
 
-/** A horizontal meter 0..1 with a label inside. */
+/** A horizontal meter 0..1: label to the left, bar taking the remaining width. */
 export function meter(ctx: Ctx, r: Rect, value: number, label: string, tone: 'good' | 'bad' | 'neutral' = 'neutral'): void {
-  panel(ctx, r, PAL.ui.chip);
+  const lab = fitText(label, Math.floor(r.w / 2));
+  const lw = textWidth(lab) + 4;
+  drawText(ctx, lab, r.x, r.y + Math.floor((r.h - 7) / 2), PAL.paper, { outline: INK });
+  const bar = { x: r.x + lw, y: r.y, w: r.w - lw, h: r.h };
+  panel(ctx, bar, PAL.ui.chip);
   const v = Math.max(0, Math.min(1, value));
   const c = tone === 'good' ? PAL.ui.good : tone === 'bad' ? PAL.ui.bad : PAL.marker[1];
-  const w = Math.round((r.w - 4) * v);
-  if (w > 0) fill(ctx, r.x + 2, r.y + 2, w, r.h - 4, c);
+  const w = Math.round((bar.w - 4) * v);
+  if (w > 0) fill(ctx, bar.x + 2, bar.y + 2, w, bar.h - 4, c);
   // tick marks every quarter: readable without colour
-  for (let i = 1; i < 4; i++) fill(ctx, r.x + 2 + Math.round(((r.w - 4) * i) / 4), r.y + r.h - 3, 1, 1, INK);
-  drawText(ctx, label, r.x + 4, r.y + Math.floor((r.h - 7) / 2), PAL.paper, { outline: INK });
+  for (let i = 1; i < 4; i++) fill(ctx, bar.x + 2 + Math.round(((bar.w - 4) * i) / 4), bar.y + bar.h - 3, 1, 1, INK);
 }
 
 /** Text with a 1 px ink outline: use over the 3D world or busy art. */

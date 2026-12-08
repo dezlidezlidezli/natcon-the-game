@@ -7,7 +7,7 @@
  * infoCard, plus toast() and the HUD (timer, score, meter, status, pause button).
  */
 import { INK, PAL } from '../render/palette';
-import { BODY, LINE_H, drawText, textWidth, wrapText } from '../render/font';
+import { BODY, LINE_H, drawText, textFits, textWidth, wrapText, fitText } from '../render/font';
 import type { PixelLayer } from '../render/layer';
 import { getFrame, type Frame } from '../frame';
 import type { HudState, MinigameMeta, MinigameResult } from '../../sim/minigame';
@@ -217,19 +217,29 @@ export class Ui {
     return new Promise((resolve) => {
       const t0 = this.now;
       const bodyLines = (f: Frame): string[] => wrapText(meta.tutorial.body, Math.min(172, f.uiSafe.w) - 16);
+      const titleFor = (f: Frame): { lines: string[]; scale: number; extra: number } => {
+        const maxW = Math.min(172, f.uiSafe.w) - 16;
+        const t = meta.title.toUpperCase();
+        let lines = wrapText(t, maxW, BODY, 2);
+        if (lines.length <= 2 && lines.every((l) => textWidth(l) * 2 <= maxW)) return { lines, scale: 2, extra: (lines.length - 1) * 15 };
+        lines = wrapText(t, maxW, BODY, 1);
+        return { lines, scale: 1, extra: 0 };
+      };
       const o: Overlay = {
         modal: true,
         draw: (ctx, _t, f) => {
           const lines = bodyLines(f);
-          const h = 36 + lines.length * LINE_H + 22 + 40;
+          const ti = titleFor(f);
+          const h = 36 + ti.extra + lines.length * LINE_H + 22 + 40;
           const r = this.cardRect(f, h);
           r.y += this.slide(t0);
           card(ctx, r);
-          fill(ctx, r.x + 1, r.y + 1, r.w - 2, 26, PAL.ui.chip);
-          drawText(ctx, meta.title.toUpperCase(), r.x + 8, r.y + 7, PAL.marker[2], { scale: 2 });
-          lines.forEach((l, i) => drawText(ctx, l, r.x + 8, r.y + 34 + i * LINE_H, INK));
+          fill(ctx, r.x + 1, r.y + 1, r.w - 2, 26 + ti.extra, PAL.ui.chip);
+          if (ti.scale === 2) ti.lines.forEach((l, i) => drawText(ctx, l, r.x + 8, r.y + 7 + i * 15, PAL.marker[2], { scale: 2 }));
+          else drawText(ctx, ti.lines.join(' '), r.x + 8, r.y + 10, PAL.marker[2]);
+          lines.forEach((l, i) => drawText(ctx, l, r.x + 8, r.y + 34 + ti.extra + i * LINE_H, INK));
           let cx = r.x + 8;
-          const cy = r.y + 36 + lines.length * LINE_H + 4;
+          const cy = r.y + 36 + ti.extra + lines.length * LINE_H + 4;
           for (const c of meta.tutorial.controls) {
             const cr = chip(ctx, cx, cy, CONTROL_WORDS[c] ?? c.toUpperCase(), { fill: PAL.unity[0], hi: PAL.unity[1] });
             cx += cr.w + 3;
@@ -237,7 +247,7 @@ export class Ui {
         },
         hits: (f) => {
           const lines = bodyLines(f);
-          const h = 36 + lines.length * LINE_H + 22 + 40;
+          const h = 36 + titleFor(f).extra + lines.length * LINE_H + 22 + 40;
           const r = this.cardRect(f, h);
           r.y += this.slide(t0);
           const by = r.y + r.h - 34;
@@ -312,6 +322,7 @@ export class Ui {
       const stats = (r0.stats ?? []).slice(0, 3);
       const layout = (f: Frame): { r: Rect; quip: string[]; grade: string[] } => {
         const quip = wrapText(r0.quip, Math.min(172, f.uiSafe.w) - 16);
+        if (r0.headline) quip.push(...wrapText(r0.headline, Math.min(172, f.uiSafe.w) - 16).slice(0, 2));
         const grade = wrapText(gradeText.toUpperCase(), Math.min(172, f.uiSafe.w) - 24);
         const h = 30 + 30 + grade.length * LINE_H + 10 + quip.length * LINE_H + 6 + stats.length * LINE_H + 14 + 22 + 36;
         const r = this.cardRect(f, h);
@@ -506,13 +517,26 @@ export function drawHud(ctx: Ctx, f: Frame, hud: HudState, o: { leftHand: boolea
     const maxRight = o.leftHand ? right : right - pauseW - 3;
     const room = maxRight - x;
     if (room > 30) {
+      const avail = room - 8;
       let s = hud.status;
-      while (s.length > 3 && textWidth(s) + 8 > room) s = s.slice(0, -1);
+      if (!textFits(s, avail)) {
+        const words = s.split(/\s+/);
+        let cut = '';
+        while (words.length > 1) {
+          words.pop();
+          const c = words.join(' ') + '…';
+          if (textFits(c, avail)) {
+            cut = c;
+            break;
+          }
+        }
+        s = cut || fitText(s, avail);
+      }
       chip(ctx, x, top, s, { fill: PAL.ui.chip });
     }
   }
   if (hud.meter) {
-    meter(ctx, { x: left, y: top + 15, w: f.uiSafe.w - pauseW - 3, h: 9 }, hud.meter.value, hud.meter.label, hud.meter.tone);
+    meter(ctx, { x: left, y: top + 13, w: f.uiSafe.w - pauseW - 3, h: 9 }, hud.meter.value, hud.meter.label, hud.meter.tone);
   }
   return { id: 'hud-pause', rect: pauseRect, label: '⏸', variant: 'ghost', onPress: o.onPause };
 }

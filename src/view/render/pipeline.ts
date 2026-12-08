@@ -68,7 +68,10 @@ export class LowResPipeline {
     this.renderer.setPixelRatio(1);
     const opt = { minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter, generateMipmaps: false };
     this.rtColor = new THREE.WebGLRenderTarget(4, 4, opt);
-    this.rtMask = new THREE.WebGLRenderTarget(4, 4, { ...opt, type: THREE.FloatType });
+    // Float colour targets need EXT_color_buffer_float (missing on some phones): fall back to half
+    // float (ids stay exact up to 2048) rather than an incomplete framebuffer and no outlines.
+    const floatOk = this.renderer.capabilities.isWebGL2 && this.renderer.extensions.has('EXT_color_buffer_float');
+    this.rtMask = new THREE.WebGLRenderTarget(4, 4, { ...opt, type: floatOk ? THREE.FloatType : THREE.HalfFloatType });
     this.post = new THREE.ShaderMaterial({
       uniforms: {
         tColor: { value: this.rtColor.texture },
@@ -76,26 +79,29 @@ export class LowResPipeline {
         texel: { value: new THREE.Vector2() },
         ink: { value: new THREE.Color(parseInt(INK.slice(1), 16)) },
         outlines: { value: 1 },
+        fogRange: { value: new THREE.Vector2(1e6, 2e6) },
       },
       vertexShader: 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = vec4(position.xy, 0., 1.); }',
       fragmentShader: `
-        uniform sampler2D tColor, tMask; uniform vec2 texel; uniform vec3 ink; uniform float outlines; varying vec2 vUv;
+        uniform sampler2D tColor, tMask; uniform vec2 texel; uniform vec3 ink; uniform float outlines; uniform vec2 fogRange; varying vec2 vUv;
         const float EPS = 0.0015; // 0.3 m in depth/200 units
         void main(){
           vec3 c = texture2D(tColor, vUv).rgb;
           if (outlines > .5) {
             vec4 m = texture2D(tMask, vUv); if (m.a < .5) m.g = 1e3;
-            float k = 0.;
+            float k = 0.; float zn = m.g;
             vec2 o[4]; o[0]=vec2(1.,0.); o[1]=vec2(-1.,0.); o[2]=vec2(0.,1.); o[3]=vec2(0.,-1.);
             for (int i=0;i<4;i++){
               vec4 n = texture2D(tMask, vUv + o[i]*texel); if (n.a < .5) n.g = 1e3;
               if (abs(n.r - m.r) > .5) {
                 float dz = m.g - n.g;
                 bool front = dz > EPS || (abs(dz) <= EPS && n.b > m.b);
-                if (front && max(n.b, m.b) > 0.) { if (n.b >= .5) k = 2.; else k = max(k, 1.); }
+                if (front && max(n.b, m.b) > 0.) { if (n.b >= .5) k = 2.; else k = max(k, 1.); zn = min(zn, n.g); }
               }
             }
-            if (k > 1.5) c = ink; else if (k > .5) c *= .62;
+            // Lines fade with the scene fog, so fogged-out buildings do not leave ink ghosts in the sky.
+            float vis = 1. - smoothstep(fogRange.x, fogRange.y, min(zn, m.g) * 200.);
+            if (k > 1.5) c = mix(c, ink, vis); else if (k > .5) c *= mix(1., .62, vis);
           }
           gl_FragColor = vec4(c, 1.);
         }`,
@@ -169,6 +175,10 @@ export class LowResPipeline {
       }
     }
     (this.post.uniforms.outlines as THREE.IUniform<number>).value = this.outlines ? 1 : 0;
+    const sf = scene.fog as THREE.Fog | null;
+    const fr = (this.post.uniforms.fogRange as THREE.IUniform<THREE.Vector2>).value;
+    if (sf && sf.isFog) fr.set(sf.near, sf.far);
+    else fr.set(1e6, 2e6);
     if (this.lost) return;
     r.setRenderTarget(this.rtColor);
     r.render(scene, camera);

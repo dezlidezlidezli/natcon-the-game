@@ -10,7 +10,7 @@ export { GestureSource, TraceRecorder, STICK_RADIUS, type GestureEvent, type Sti
 export { haptic } from './haptics';
 export { Ui, drawHud, type HitSpec, type Overlay } from './ui';
 export { PAL, INK, hex } from '../render/palette';
-export { BODY, TINY, LINE_H, CAP_H, drawText, drawTextBlock, textWidth, wrapText } from '../render/font';
+export { BODY, TINY, LINE_H, CAP_H, drawText, drawTextBlock, textWidth, wrapText, textFits, fitText } from '../render/font';
 export { LOOKS, KIND_TAGS, delegateSprite, type CharacterKind, type KindLook, type TagSpec } from '../render/looks';
 export { getFrame, onFrameChange, type Frame } from '../frame';
 export { defineMinigame, type MinigameDef, type MinigameView, type ViewHost, type ViewKit, type GlHost } from '../minigame-view';

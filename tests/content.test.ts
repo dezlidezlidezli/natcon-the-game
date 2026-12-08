@@ -327,7 +327,7 @@ describe('political substance (DECISIONS: Motions and political substance)', () 
   });
 
   it('keeps policy titles plain: no conference references or gag words', () => {
-    const gag = /\b(conference|policy book|bizcomm|business committee|quorum|chapter|en bloc|motion|lunch|orange juice|kettle|duck|towel|punch|secretariat|re-accreditation|accreditation|friday|8am|midnight|eaten)\b/i;
+    const gag = /\b(conference|policy book|bizcomm|business committee|quorum|chapter|en bloc|motion|lunch|catering|kettle|duck|towel|punch|secretariat|re-accreditation|accreditation|friday|8am|midnight|eaten)\b/i;
     expect(POLICY_MOTIONS.filter((m) => gag.test(m.title) || gag.test(m.short)).map((m) => m.id)).toEqual([]);
   });
 

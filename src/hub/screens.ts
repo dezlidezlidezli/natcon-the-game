@@ -1,0 +1,550 @@
+/**
+ * Hub screens painted with the kit on the UI layer: title, set-up (faction, name, look), the
+ * menu, the "Where to?" map list, the Lanyard Kit corkboard and the NatCon Bingo card.
+ * Each screen is a base overlay (kit buttons) plus an art overlay painted on top of them.
+ */
+import type { App } from '../view/app';
+import type { Frame } from '../view/frame';
+import type { HitSpec, Overlay } from '../view/kit/ui';
+import { button, card, centredText, fill, panel, type Ctx, type Rect } from '../view/kit/draw';
+import { INK, PAL } from '../view/render/palette';
+import { BODY, LINE_H, TINY, drawText, textWidth, wrapText } from '../view/render/font';
+import { LOOKS } from '../view/render/looks';
+import { FACTIONS, SETUP_ORDER, type ContentFactionId } from '../data/content/factions';
+import { TITLE_SCREEN, SETUP, NAME_SYLLABLES, PAUSE_MENU, BINGO_UI } from '../data/content/ui';
+import { KIT_COPY } from '../data/content/collectibles';
+import { DOOR_ORDER, DOORS } from '../data/hub';
+import { locationById } from '../data/locations';
+import { METAS, isBuilt } from '../minigames/registry';
+import { GRADE_LABELS } from '../sim/minigame';
+import type { FactionId, MinigameId } from '../sim/ids';
+import type { Look } from '../sim/save';
+import { loadSave } from '../view/store';
+import { createRng } from '../sim/rng';
+import { bestGrade, currentCard, KIT_ON_MAP } from './meta';
+import { isTicked } from './bingo';
+
+export interface Screen {
+  close(): void;
+}
+
+function pushScreen(app: App, o: { modal: boolean; draw?: (ctx: Ctx, t: number, f: Frame) => void; hits: (f: Frame) => HitSpec[]; top?: (ctx: Ctx, t: number, f: Frame) => void }): Screen {
+  const base: Overlay = { modal: o.modal, draw: o.draw ?? (() => {}), hits: o.hits };
+  const top: Overlay = { modal: false, draw: o.top ?? (() => {}), hits: () => [] };
+  app.ui.push(base);
+  app.ui.push(top);
+  return {
+    close() {
+      app.ui.remove(base);
+      app.ui.remove(top);
+    },
+  };
+}
+
+/** A button face with scale-2 lettering, painted in the art overlay over the kit button. */
+function bigFace(ctx: Ctx, r: Rect, label: string, variant: 'primary' | 'secondary'): void {
+  button(ctx, r, '', variant);
+  const w = textWidth(label) * 2;
+  drawText(ctx, label, r.x + Math.floor((r.w - w) / 2), r.y + Math.floor((r.h - 14) / 2), INK, { scale: 2 });
+}
+
+export const titleName = 'NatCon';
+
+const titleLayout = (f: Frame): { play: Rect; logoY: number } => {
+  const s = f.uiSafe;
+  const bw = Math.min(140, s.w - 20);
+  return { play: { x: Math.floor(s.x + (s.w - bw) / 2), y: s.y + s.h - 74, w: bw, h: 34 }, logoY: s.y + Math.max(26, Math.floor(s.h * 0.1)) };
+};
+
+/** Title: logo, one line, one big Play button. No ceremonial or legal text. */
+export function titleScreen(app: App, onPlay: () => void): Screen {
+  let sc: Screen | null = null;
+  sc = pushScreen(app, {
+    modal: false,
+    hits: (f) => [{ id: 'title-play', rect: titleLayout(f).play, label: 'Play', variant: 'primary', onPress: () => { sc?.close(); onPlay(); } }],
+    top: (ctx, t, f) => {
+      const s = f.uiSafe;
+      const { play, logoY } = titleLayout(f);
+      const cx = Math.floor(s.x + s.w / 2);
+      // logo on a lanyard card
+      const cw = Math.min(170, s.w - 8);
+      const ch = 74;
+      const card0 = { x: cx - (cw >> 1), y: logoY, w: cw, h: ch };
+      fill(ctx, cx - 30, 0, 3, logoY + 2, PAL.you[1]);
+      fill(ctx, cx + 27, 0, 3, logoY + 2, PAL.you[1]);
+      fill(ctx, cx - 31, 0, 1, logoY + 2, INK);
+      fill(ctx, cx + 30, 0, 1, logoY + 2, INK);
+      panel(ctx, card0, PAL.paper, { hi: PAL.path[3], lo: PAL.path[1], shadow: true });
+      fill(ctx, card0.x + 1, card0.y + 1, cw - 2, 12, PAL.unity[0]);
+      fill(ctx, cx - 8, card0.y + 4, 16, 3, PAL.metal[1]);
+      centredText(ctx, titleName, cx, card0.y + 18, INK, { scale: 4 });
+      centredText(ctx, 'THE GAME', cx, card0.y + 52, PAL.ui.accentDark, { scale: 2 });
+      // subtitle under the card
+      const sub = wrapText(TITLE_SCREEN.subtitle, s.w - 16);
+      sub.forEach((l, i) => centredText(ctx, l, cx, card0.y + ch + 8 + i * LINE_H, PAL.paper, { outline: INK }));
+      const pressed = Math.floor(t * 1.5) % 2 === 0;
+      bigFace(ctx, play, '▶ Play', 'primary');
+      if (pressed) fill(ctx, play.x + 3, play.y + play.h + 3, play.w - 6, 1, PAL.marker[2]);
+    },
+  });
+  return sc;
+}
+
+// ------------------------------------------------------------------ set-up
+
+export interface SetupState {
+  faction: FactionId | null;
+  name: string;
+  look: Look;
+}
+
+const FACTION_BY_ID = new Map(FACTIONS.map((f) => [f.id as string, f]));
+
+export function rollName(seed: number): string {
+  const r = createRng(seed);
+  const a = r.pick(NAME_SYLLABLES.start);
+  const b = r.pick(NAME_SYLLABLES.end);
+  const c = r.pick(NAME_SYLLABLES.start);
+  const d = r.pick(NAME_SYLLABLES.end);
+  return `${a}${b} ${c}${d}`;
+}
+
+interface SetupLayout {
+  panel: Rect;
+  main: Rect[];
+  other: Rect[];
+  tagY: number;
+  name: Rect;
+  roll: Rect;
+  look: Rect[];
+  just: Rect;
+  go: Rect;
+}
+
+function setupLayout(f: Frame): SetupLayout {
+  const s = f.uiSafe;
+  const w = Math.min(s.w, 186);
+  const x = Math.floor(s.x + (s.w - w) / 2);
+  const H = 232;
+  const y = s.y + s.h - H;
+  const pad = 6;
+  const iw = w - pad * 2;
+  let yy = y + 18;
+  const col3 = (n: number, yv: number, h: number): Rect[] => {
+    const cw = Math.floor((iw - 2 * 3) / 3);
+    return [...Array(n)].map((_, i) => ({ x: x + pad + i * (cw + 3), y: yv, w: cw, h }));
+  };
+  const main = col3(3, yy, 26);
+  yy += 29;
+  const other = [...col3(3, yy, 22), ...col3(2, yy + 25, 22)];
+  yy += 50;
+  const tagY = yy;
+  yy += 22;
+  const roll = { x: x + w - pad - 40, y: yy, w: 40, h: 24 };
+  const name = { x: x + pad, y: yy, w: iw - 43, h: 24 };
+  yy += 27;
+  const lw = Math.floor((iw - 9) / 4);
+  const look = [...Array(4)].map((_, i) => ({ x: x + pad + i * (lw + 3), y: yy, w: lw, h: 24 }));
+  yy += 30;
+  const bw = Math.floor((iw - 4) / 2);
+  return { panel: { x, y, w, h: H }, main, other, tagY, name, roll, look, just: { x: x + pad, y: yy, w: bw - 10, h: 28 }, go: { x: x + pad + bw - 6, y: yy, w: iw - bw + 6, h: 28 } };
+}
+
+const LOOK_LABELS = ['Skin', 'Hair', 'Style', 'Specs'] as const;
+
+/**
+ * One screen: faction tiles, optional name and look, and two ways in. "Just play" picks a
+ * faction at random. `onChange` updates the 3D preview.
+ */
+export function setupScreen(app: App, init: SetupState, onChange: (s: SetupState) => void, onDone: (s: SetupState) => void): Screen {
+  const st: SetupState = { faction: init.faction, name: init.name, look: { ...init.look } };
+  let rolls = (Date.now() & 0xffff) >>> 0;
+  const input = document.createElement('input');
+  input.type = 'text';
+  input.maxLength = 16;
+  input.value = st.name;
+  input.autocomplete = 'off';
+  input.spellcheck = false;
+  input.setAttribute('aria-label', SETUP.namePrompt);
+  input.dataset.ui = 'setup-name';
+  input.style.cssText =
+    'position:absolute;background:transparent;border:0;outline:0;color:transparent;caret-color:transparent;font-size:16px;padding:0;margin:0;touch-action:manipulation;-webkit-user-select:text;user-select:text';
+  app.hitRoot.appendChild(input);
+  input.addEventListener('input', () => {
+    st.name = input.value.replace(/[^\x20-\x7e]/g, '').slice(0, 16);
+    onChange(st);
+  });
+  input.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') input.blur();
+  });
+  const change = (): void => onChange(st);
+  const pick = (id: ContentFactionId): void => {
+    st.faction = id as FactionId;
+    change();
+  };
+  const finish = (random: boolean): void => {
+    input.blur();
+    if (random || !st.faction) {
+      const all = [...SETUP_ORDER.main, ...SETUP_ORDER.other];
+      st.faction = all[(Date.now() >>> 3) % all.length] as FactionId;
+    }
+    sc.close();
+    input.remove();
+    onDone(st);
+  };
+  const tileVariant = (id: string): 'primary' | 'secondary' => (st.faction === id ? 'primary' : 'secondary');
+  const sc = pushScreen(app, {
+    modal: false,
+    draw: (ctx, _t, f) => {
+      const L = setupLayout(f);
+      // place the DOM input over the drawn field
+      const k = f.ui.css;
+      input.style.left = `${L.name.x * k}px`;
+      input.style.top = `${L.name.y * k}px`;
+      input.style.width = `${L.name.w * k}px`;
+      input.style.height = `${L.name.h * k}px`;
+      card(ctx, L.panel);
+      fill(ctx, L.panel.x + 1, L.panel.y + 1, L.panel.w - 2, 14, PAL.unity[0]);
+      drawText(ctx, 'Who are you here with?', L.panel.x + 6, L.panel.y + 4, PAL.paper);
+    },
+    hits: (f) => {
+      const L = setupLayout(f);
+      const hs: HitSpec[] = [];
+      SETUP_ORDER.main.forEach((id, i) => hs.push({ id: `su-${id}`, rect: L.main[i] as Rect, label: FACTION_BY_ID.get(id)?.short ?? id, variant: tileVariant(id), onPress: () => pick(id) }));
+      SETUP_ORDER.other.forEach((id, i) => hs.push({ id: `su-${id}`, rect: L.other[i] as Rect, label: FACTION_BY_ID.get(id)?.short ?? id, variant: tileVariant(id), onPress: () => pick(id) }));
+      hs.push({ id: 'su-roll', rect: L.roll, label: 'Roll', variant: 'secondary', onPress: () => { st.name = rollName(rolls++); input.value = st.name; change(); } });
+      const looks: (() => void)[] = [
+        () => (st.look.skin = (st.look.skin + 1) % 4),
+        () => (st.look.hair = (st.look.hair + 1) % 5),
+        () => (st.look.hairStyle = (st.look.hairStyle + 1) % 4),
+        () => (st.look.glasses = !st.look.glasses),
+      ];
+      LOOK_LABELS.forEach((lb, i) => hs.push({ id: `su-look-${i}`, rect: L.look[i] as Rect, label: lb, variant: 'secondary', onPress: () => { looks[i]?.(); change(); } }));
+      hs.push({ id: 'su-just', rect: L.just, label: SETUP.skip === 'Skip' ? 'Just play' : 'Just play', variant: 'secondary', onPress: () => finish(true) });
+      hs.push({ id: 'su-go', rect: L.go, label: SETUP.confirm, variant: 'primary', onPress: () => finish(false) });
+      return hs;
+    },
+    top: (ctx, t, f) => {
+      const L = setupLayout(f);
+      // colour swatches on the faction tiles (silhouette colour blocks)
+      const sw = (r: Rect, id: string): void => {
+        const lk = LOOKS[id as keyof typeof LOOKS];
+        if (!lk) return;
+        const x = r.x + 3;
+        const y = r.y + Math.floor((r.h - 9) / 2);
+        panel(ctx, { x, y, w: 7, h: 9 }, lk.shirt);
+        fill(ctx, x + 1, y + 3, 5, 2, lk.accent);
+      };
+      SETUP_ORDER.main.forEach((id, i) => {
+        const r = L.main[i] as Rect;
+        sw(r, id);
+      });
+      // tagline of the chosen faction
+      const fac = st.faction ? FACTION_BY_ID.get(st.faction) : null;
+      const line = fac ? `${fac.name}: ${fac.tagline}` : SETUP.subtitle;
+      wrapText(line, L.panel.w - 12).slice(0, 2).forEach((l, i) => drawText(ctx, l, L.panel.x + 6, L.tagY + i * 10, fac ? INK : PAL.metal[0]));
+      // the name field
+      panel(ctx, L.name, PAL.ui.paperDim, { border: INK });
+      const focused = document.activeElement === input;
+      const shown = st.name || (focused ? '' : SETUP.namePrompt);
+      let txt = shown;
+      while (txt.length > 1 && textWidth(txt) > L.name.w - 10) txt = txt.slice(1);
+      drawText(ctx, txt, L.name.x + 5, L.name.y + 8, st.name ? INK : PAL.metal[0]);
+      if (focused && Math.floor(t * 2) % 2 === 0) fill(ctx, L.name.x + 6 + (st.name ? textWidth(txt) : 0), L.name.y + 6, 1, 11, INK);
+      // look buttons show their state
+      fill(ctx, (L.look[0] as Rect).x + 3, (L.look[0] as Rect).y + 3, 4, 4, PAL.skin[st.look.skin % 4] as string);
+      fill(ctx, (L.look[1] as Rect).x + 3, (L.look[1] as Rect).y + 3, 4, 4, PAL.hair[st.look.hair % 5] as string);
+      if (st.look.glasses) drawText(ctx, '✓', (L.look[3] as Rect).x + (L.look[3] as Rect).w - 8, (L.look[3] as Rect).y + 2, PAL.ui.goodDark);
+    },
+  });
+  return {
+    close() {
+      sc.close();
+      input.remove();
+    },
+  };
+}
+
+// ------------------------------------------------------------------ menu
+
+export interface MenuActions {
+  kit(): void;
+  bingo(): void;
+  settings(): void;
+  setup(): void;
+  install: (() => void) | null;
+  saveCode(): void;
+}
+
+export function menuScreen(app: App, a: MenuActions): Screen {
+  const rows: [string, string, () => void][] = [
+    ['m-resume', PAUSE_MENU.resume, () => {}],
+    ['m-kit', `${PAUSE_MENU.lanyardKit}  ${loadSave().kit.filter((k) => KIT_ON_MAP.some((x) => x.id === k)).length}/${KIT_ON_MAP.length}`, a.kit],
+    ['m-bingo', PAUSE_MENU.bingo, a.bingo],
+    ['m-settings', PAUSE_MENU.settings, a.settings],
+    ['m-setup', 'Faction and look', a.setup],
+    ...(a.install ? ([['m-install', 'Install the app', a.install]] as [string, string, () => void][]) : []),
+    ['m-save', 'Save code', a.saveCode],
+  ];
+  const rectFor = (f: Frame): Rect => app.ui.cardRect(f, 40 + rows.length * 28 + 4, 172);
+  let sc: Screen | null = null;
+  sc = pushScreen(app, {
+    modal: true,
+    draw: (ctx, _t, f) => {
+      const r = rectFor(f);
+      card(ctx, r);
+      fill(ctx, r.x + 1, r.y + 1, r.w - 2, 22, PAL.ui.chip);
+      drawText(ctx, 'MENU', r.x + 8, r.y + 8, PAL.marker[2]);
+      drawText(ctx, PAUSE_MENU.subtitle, r.x + 8, r.y + 27, PAL.metal[0]);
+    },
+    hits: (f) => {
+      const r = rectFor(f);
+      return rows.map(([id, label, fn], i) => ({
+        id,
+        rect: { x: r.x + 8, y: r.y + 40 + i * 28, w: r.w - 16, h: 25 },
+        label,
+        variant: i === 0 ? 'primary' : 'secondary',
+        onPress: () => {
+          sc?.close();
+          fn();
+        },
+      }));
+    },
+  });
+  return sc;
+}
+
+// ------------------------------------------------------------------ map list
+
+const GRADE_SHORT: Record<string, string> = { unanimous: 'Unanimous', carried: 'Carried', amended: 'Amended', lapsed: 'Lapsed' };
+
+export function mapScreen(app: App, current: MinigameId | null, onPick: (id: MinigameId) => void, onClose: () => void): Screen {
+  const rowH = 24;
+  const rectFor = (f: Frame): Rect => app.ui.cardRect(f, 36 + DOOR_ORDER.length * (rowH + 2) + 34, 180);
+  let sc: Screen | null = null;
+  const close = (): void => {
+    sc?.close();
+    onClose();
+  };
+  sc = pushScreen(app, {
+    modal: true,
+    draw: (ctx, _t, f) => {
+      const r = rectFor(f);
+      card(ctx, r);
+      fill(ctx, r.x + 1, r.y + 1, r.w - 2, 22, PAL.ui.chip);
+      drawText(ctx, 'WHERE TO?', r.x + 8, r.y + 8, PAL.marker[2]);
+      drawText(ctx, 'Tap one. Follow the arrow.', r.x + 8, r.y + 25, PAL.metal[0]);
+    },
+    hits: (f) => {
+      const r = rectFor(f);
+      const hs: HitSpec[] = DOOR_ORDER.map((id, i) => ({
+        id: `map-${id}`,
+        rect: { x: r.x + 6, y: r.y + 36 + i * (rowH + 2), w: r.w - 12, h: rowH },
+        label: METAS.get(id)?.title ?? id,
+        variant: id === current ? 'primary' : 'secondary',
+        onPress: () => {
+          sc?.close();
+          onPick(id);
+        },
+      }));
+      hs.push({ id: 'map-close', rect: { x: r.x + 6, y: r.y + r.h - 30, w: r.w - 12, h: 25 }, label: 'Close', variant: 'ghost', onPress: close });
+      return hs;
+    },
+    top: (ctx, _t, f) => {
+      const r = rectFor(f);
+      const save = loadSave();
+      DOOR_ORDER.forEach((id, i) => {
+        const row = { x: r.x + 6, y: r.y + 36 + i * (rowH + 2), w: r.w - 12, h: rowH };
+        button(ctx, row, '', id === current ? 'primary' : 'secondary');
+        const title = METAS.get(id)?.title ?? titleFor(id);
+        const played = (save.plays[id] ?? 0) > 0;
+        const ty = row.y + Math.floor((row.h - 7) / 2);
+        drawText(ctx, played ? '✓' : '·', row.x + 4, ty, played ? PAL.ui.goodDark : PAL.metal[0]);
+        drawText(ctx, title, row.x + 12, ty, INK);
+        const g = bestGrade(id);
+        const best = save.best[id];
+        const right = !isBuilt(id) ? 'Soon' : g ? GRADE_SHORT[g] ?? '' : best !== undefined ? `Best ${best}` : locationById(DOORS.find((d) => d.minigame === id)!.loc).sign.replace(/^[A-Z] /, '');
+        let rt = right;
+        while (rt.length > 3 && textWidth(rt) + textWidth(title) + 22 > row.w) rt = rt.slice(0, -1);
+        drawText(ctx, rt, row.x + row.w - 4 - textWidth(rt), ty, g === 'lapsed' ? PAL.ui.badDark : g ? PAL.ui.goodDark : PAL.metal[0]);
+      });
+    },
+  });
+  return { close };
+}
+
+/** Title for a door whose minigame is not built yet. */
+/** Break words too wide for a bingo cell (TINY font) into hyphenated pieces. */
+function hyphenate(label: string, maxW: number): string {
+  return label
+    .split(' ')
+    .map((w) => {
+      if (textWidth(w, TINY) <= maxW) return w;
+      const out: string[] = [];
+      let rest = w;
+      while (textWidth(rest, TINY) > maxW) {
+        let n = rest.length - 1;
+        while (n > 1 && textWidth(rest.slice(0, n) + '-', TINY) > maxW) n--;
+        out.push(rest.slice(0, n) + '-');
+        rest = rest.slice(n);
+      }
+      out.push(rest);
+      return out.join(' ');
+    })
+    .join(' ');
+}
+
+export function titleFor(id: MinigameId): string {
+  const t: Record<MinigameId, string> = {
+    checkin: 'Check-in', cog: 'Cog the motions', bizcomm: 'Business committee', dining: 'Dining hall rush', media: 'Avoid student media',
+    punch: 'Mix the punch', quorum: 'Quorum Pull', enbloc: 'En Bloc Rush', chant: 'Chant-off', keytowel: 'Key AND Towel',
+  };
+  return METAS.get(id)?.title ?? t[id];
+}
+
+// ------------------------------------------------------------------ Lanyard Kit corkboard
+
+export function kitScreen(app: App, onClose: () => void): Screen {
+  let sel: string | null = null;
+  const items = KIT_ON_MAP;
+  const cols = 3;
+  const rowsN = Math.ceil(items.length / cols);
+  const cellH = 40;
+  const rectFor = (f: Frame): Rect => app.ui.cardRect(f, 30 + rowsN * (cellH + 2) + 30 + 32, 180);
+  const cellRect = (r: Rect, i: number): Rect => {
+    const cw = Math.floor((r.w - 12 - 4) / cols);
+    return { x: r.x + 6 + (i % cols) * (cw + 2), y: r.y + 28 + Math.floor(i / cols) * (cellH + 2), w: cw, h: cellH };
+  };
+  let sc: Screen | null = null;
+  const close = (): void => {
+    sc?.close();
+    onClose();
+  };
+  sc = pushScreen(app, {
+    modal: true,
+    draw: (ctx, _t, f) => {
+      const r = rectFor(f);
+      panel(ctx, r, PAL.wood[2], { hi: PAL.wood[3], lo: PAL.wood[0], shadow: true });
+      fill(ctx, r.x + 1, r.y + 1, r.w - 2, 22, PAL.ui.chip);
+      const have = loadSave().kit;
+      const n = items.filter((k) => have.includes(k.id)).length;
+      drawText(ctx, KIT_COPY.boardTitle.toUpperCase(), r.x + 8, r.y + 8, PAL.marker[2]);
+      const prog = `${n} of ${items.length}`;
+      drawText(ctx, prog, r.x + r.w - 8 - textWidth(prog), r.y + 8, PAL.paper);
+    },
+    hits: (f) => {
+      const r = rectFor(f);
+      const have = loadSave().kit;
+      const hs: HitSpec[] = items.map((k, i) => ({
+        id: `kit-${k.id}`,
+        rect: cellRect(r, i),
+        label: have.includes(k.id) ? k.name : 'Not found yet',
+        variant: 'secondary',
+        onPress: () => (sel = k.id),
+      }));
+      hs.push({ id: 'kit-close', rect: { x: r.x + 6, y: r.y + r.h - 30, w: r.w - 12, h: 25 }, label: 'Done', variant: 'primary', onPress: close });
+      return hs;
+    },
+    top: (ctx, _t, f) => {
+      const r = rectFor(f);
+      const have = loadSave().kit;
+      items.forEach((k, i) => {
+        const c = cellRect(r, i);
+        const got = have.includes(k.id);
+        panel(ctx, c, got ? (sel === k.id ? PAL.marker[3] : PAL.paper) : PAL.wood[1], { hi: got ? PAL.path[3] : PAL.wood[2] });
+        // a pin
+        fill(ctx, c.x + (c.w >> 1) - 1, c.y + 1, 3, 3, PAL.ui.bad);
+        if (got) {
+          const [a, b] = KIT_ICON[k.id] ?? [PAL.marker[1], INK];
+          panel(ctx, { x: c.x + (c.w >> 1) - 7, y: c.y + 5, w: 14, h: 9 }, a);
+          fill(ctx, c.x + (c.w >> 1) - 5, c.y + 8, 10, 2, b);
+          wrapText(k.name, c.w - 4).slice(0, 2).forEach((l, j) => centredText(ctx, l, c.x + (c.w >> 1), c.y + 17 + j * 10, INK));
+        } else {
+          centredText(ctx, KIT_COPY.emptySlot, c.x + (c.w >> 1), c.y + 10, PAL.wood[3], { scale: 2 });
+          centredText(ctx, locationById(k.location).sign.slice(0, 9), c.x + (c.w >> 1), c.y + 28, PAL.wood[3], { font: TINY });
+        }
+      });
+      const capY = r.y + 28 + rowsN * (cellH + 2) + 2;
+      const it = sel ? items.find((k) => k.id === sel) : null;
+      const got = it && have.includes(it.id);
+      const cap = got ? it.caption : 'Walk over things on campus to clip them on.';
+      panel(ctx, { x: r.x + 6, y: capY, w: r.w - 12, h: 26 }, PAL.paper);
+      wrapText(cap, r.w - 20).slice(0, 2).forEach((l, j) => drawText(ctx, l, r.x + 10, capY + 3 + j * 10, INK));
+    },
+  });
+  return { close };
+}
+
+const KIT_ICON: Record<string, [string, string]> = {
+  towel: [PAL.paper, PAL.flyer[2]], 'key-tag': [PAL.marker[1], PAL.metal[1]], fifty: [PAL.flyer[1], PAL.marker[0]],
+  'lanyard-sleeve': [PAL.you[2], PAL.you[1]], 'policy-book': [PAL.ui.bad, PAL.paper], 'red-cup': [PAL.ui.cupRed, PAL.paper],
+  flyer: [PAL.flyer[3], PAL.flyer[5]], notepad: [PAL.paper, PAL.media[1]], 'hecs-badge': [PAL.unity[0], PAL.unity[2]],
+  'cog-leg': [PAL.wood[2], PAL.wood[0]], nameplate: [PAL.wood[3], INK], 'atm-sign': [PAL.paper, PAL.flyer[0]],
+};
+
+// ------------------------------------------------------------------ bingo card
+
+export function bingoScreen(app: App, onClose: () => void): Screen {
+  let sel = 12;
+  const cell = 34;
+  const rectFor = (f: Frame): Rect => app.ui.cardRect(f, 28 + 5 * (cell - 4) + 4 + 30 + 32, 180);
+  const cellRect = (r: Rect, i: number): Rect => {
+    const x0 = r.x + Math.floor((r.w - 5 * cell - 4) / 2);
+    return { x: x0 + (i % 5) * (cell + 1), y: r.y + 28 + Math.floor(i / 5) * (cell - 3), w: cell, h: cell - 4 };
+  };
+  let sc: Screen | null = null;
+  const close = (): void => {
+    sc?.close();
+    onClose();
+  };
+  sc = pushScreen(app, {
+    modal: true,
+    draw: (ctx, _t, f) => {
+      const r = rectFor(f);
+      card(ctx, r);
+      fill(ctx, r.x + 1, r.y + 1, r.w - 2, 22, PAL.ui.chip);
+      drawText(ctx, BINGO_UI.title.toUpperCase(), r.x + 8, r.y + 8, PAL.marker[2]);
+      const s = loadSave();
+      const pins = s.bingo.pins ? `★ ${s.bingo.pins}` : '';
+      if (pins) drawText(ctx, pins, r.x + r.w - 8 - textWidth(pins), r.y + 8, PAL.marker[2]);
+    },
+    hits: (f) => {
+      const r = rectFor(f);
+      const card0 = currentCard();
+      const hs: HitSpec[] = card0.map((sq, i) => ({ id: `bingo-${i}`, rect: cellRect(r, i), label: sq.label, variant: 'ghost', onPress: () => (sel = i) }));
+      hs.push({ id: 'bingo-close', rect: { x: r.x + 6, y: r.y + r.h - 30, w: r.w - 12, h: 25 }, label: 'Done', variant: 'primary', onPress: close });
+      return hs;
+    },
+    top: (ctx, t, f) => {
+      const r = rectFor(f);
+      const card0 = currentCard();
+      const ticked = loadSave().bingo.ticked;
+      card0.forEach((sq, i) => {
+        const c = cellRect(r, i);
+        const on = isTicked(card0, ticked, i);
+        panel(ctx, c, on ? PAL.ui.note : i === sel ? PAL.marker[3] : PAL.ui.paperDim, { border: i === sel ? PAL.ui.accentDark : INK });
+        const lines = wrapText(hyphenate(sq.label.toUpperCase(), c.w - 4), c.w - 4, TINY).slice(0, 4);
+        const y0 = c.y + Math.floor((c.h - lines.length * 6) / 2);
+        lines.forEach((l, j) => centredText(ctx, l, c.x + (c.w >> 1), y0 + j * 6, INK, { font: TINY }));
+        if (on && !sq.free) {
+          // a stamped tick in the corner
+          fill(ctx, c.x + c.w - 9, c.y + 1, 8, 8, PAL.ui.good);
+          drawText(ctx, '✓', c.x + c.w - 9, c.y + 1, PAL.paper);
+        }
+      });
+      const sq = card0[sel];
+      const by = r.y + 28 + 5 * (cell - 3) + 3;
+      panel(ctx, { x: r.x + 6, y: by, w: r.w - 12, h: 26 }, PAL.paper);
+      const txt = sq ? `${sq.label}${isTicked(card0, ticked, sel) ? '  ✓' : ''}` : BINGO_UI.hint;
+      wrapText(txt, r.w - 20).slice(0, 1).forEach((l) => drawText(ctx, l, r.x + 10, by + 4, INK));
+      {
+        const hint = wrapText(BINGO_UI.hint, r.w - 20);
+        drawText(ctx, hint.length > 1 ? `${BINGO_UI.hint.split('. ')[0]}.` : hint[0] ?? '', r.x + 10, by + 14, PAL.metal[0]);
+      }
+      void t;
+    },
+  });
+  return { close };
+}
+
+export { GRADE_LABELS, BODY };

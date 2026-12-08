@@ -127,7 +127,7 @@ export const POLICY_MOTIONS = [
 
 /** Conference business: the only motions that may be the joke. */
 export const PROCEDURAL_MOTIONS = [
-  { id: 'pr-1', chapter: 'procedural', title: 'Orange Juice at Lunch to Be Served Cold', short: 'Cold orange juice', destructible: true },
+  { id: 'pr-1', chapter: 'procedural', title: 'Print Enough Agendas for Everyone in the Room', short: 'Enough agendas', destructible: true },
   { id: 'pr-2', chapter: 'procedural', title: 'Free Sunscreen at Any Queue Over Four Hours', short: 'Queue sunscreen', destructible: true },
   { id: 'pr-3', chapter: 'procedural', title: 'A Working Kettle in Every Common Room', short: 'Working kettles', destructible: true },
   { id: 'pr-4', chapter: 'procedural', title: 'Re-accreditation to Take Less Than an Hour', short: 'Quick accrediting', destructible: true },
@@ -160,7 +160,7 @@ export const ENBLOC_DUPLICATE_POOL = PROCEDURAL_MOTIONS;
 
 export const CHECKIN_WAIT = [
   'Hour one. The shade is generous.',
-  'Hour two. Orange juice arrives. It is warm.',
+  'Hour two. The queue moves one delegate.',
   'Hour three. Someone starts a chant. Someone stops it.',
   'Hour four. The shade is a rumour.',
 ] as const;
@@ -423,7 +423,7 @@ export const PUNCH_RECIPES = [
 
 export const PUNCH_LINES = {
   ratioFormat: '{a} : {b} : classified',
-  ingredients: ['Orange stuff', 'Red stuff', 'Classified'],
+  ingredients: ['Yellow stuff', 'Red stuff', 'Classified'],
   clock: ['11:45', '11:50', '11:55', '11:59'],
   noiseLabel: 'Noise',
   torchWarn: 'A torch drifts toward the window...',
@@ -563,7 +563,7 @@ export const MINIGAMES = {
       'Key, towel, lanyard. You are now legally a delegate.',
       'Exact $50. The volunteer nearly cried.',
       'Four hours, one note, zero ATMs. Flawless.',
-      'ID sealed. Code signed. Orange juice still warm.',
+      'ID sealed. Code signed. Towel acquired.',
       'Checked in before the shade moved. Unheard of.',
       'Your lanyard is pristine. Security is disappointed.',
       'Found the fifty under the Policy Book. Classic hiding spot.',
@@ -573,7 +573,7 @@ export const MINIGAMES = {
       'That was a board-game fifty. They noticed.',
       "Three twenties. We'll hold the full $60.",
       'The $5 note was a bold choice.',
-      'You signed the orange juice. Please sign the Code.',
+      'You handed over socks. Please hand over the Code.',
       'Lanyard sleeve fiddled. Security has thoughts.',
       "The shade moved. You didn't.",
       'Still in the queue. Hour five.',

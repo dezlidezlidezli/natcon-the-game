@@ -1,13 +1,15 @@
 /**
  * M5 Check-in — the reference sim. Pure and deterministic: no DOM, no three.js.
  *
- * Round: the wait (keep to the shade) -> the bag (find the real $50) -> hand-over (seal the ID in
- * the lanyard sleeve, hand over the cash, trace the Code of Conduct signature) -> key and towel.
+ * One verb: DRAG. Your open bag is a pile: a few big notes and cards at the bottom, chunky
+ * clutter on top. Drag clutter aside (or flick it out of the bag) to dig, then drag the asked-for
+ * thing onto the check-in desk. Three digs, each in a re-shuffled bag: the real $50 note, your
+ * photo ID, the signed Code of Conduct. Then the volunteer hands over lanyard, key AND towel.
+ *
  * Coordinates are stage pixels (STAGE_W x STAGE_H, origin top-left).
  */
 import type { FactionId, MomentKey } from '../../sim/ids';
 import {
-  STEP_DT,
   STEP_HZ,
   gradeFor,
   roundTicks,
@@ -17,8 +19,8 @@ import {
   type MinigameResult,
   type MinigameSim,
 } from '../../sim/minigame';
-import { clamp, inRect, traceScore, type Pt, type Rect } from '../../sim/geom';
-import type { Rng } from '../../sim/rng';
+import { inRect, type Pt, type Rect } from '../../sim/geom';
+import { MINIGAMES } from '../../data/content/minigames';
 
 // ---------------------------------------------------------------- inputs
 
@@ -31,240 +33,262 @@ export type CheckinInput =
 // ---------------------------------------------------------------- tuning
 
 export const ROUND_SECONDS = 75;
-export const WAIT_SECONDS = 7;
-export const PENALTY_SECONDS = 3;
-const TAP_MAX_MOVE = 6;
-const TAP_MAX_TICKS = 24;
+export const PENALTY_SECONDS = 2;
+/** No time penalties in the first seconds (the guide: the first 10 seconds are easy). */
+export const GRACE_SECONDS = 10;
+/** Pause after a correct hand-over before the next dig. */
+export const BEAT_TICKS = 50;
+export const OUTRO_TICKS = 110;
+/** Seconds into a dig before the buried target gets a hint outline. */
+export const HINT_SECONDS = 6;
+export const GOAL = 3;
+/** Release speed (stage px/s) that flicks clutter out of the bag. */
+export const FLICK_SPEED = 240;
 
 /** Layout (stage px). Exported so the view draws exactly what the sim hit-tests. */
 export const LAYOUT = {
-  /** Wait phase: the queue walkway the delegate shuffles along. */
-  queueY: 214,
-  queueMinX: 16,
-  queueMaxX: 164,
-  playerSpeed: 70, // px/s
-  oj: { x: 128, y: 150, w: 16, h: 18 } as Rect,
-  ojWindow: [2.2, 5.6] as const, // seconds into the wait
-  /** Bag phase: the open bag interior. */
-  bag: { x: 8, y: 58, w: 164, h: 222 } as Rect,
-  /** Hand-over phase. */
-  sleeve: { x: 16, y: 70, w: 60, h: 44 } as Rect,
-  idStart: { x: 104, y: 84, w: 42, h: 28 } as Rect,
-  tray: { x: 96, y: 28, w: 72, h: 30 } as Rect,
-  cashStart: { x: 20, y: 128, w: 44, h: 22 } as Rect,
-  sheet: { x: 12, y: 160, w: 156, h: 116 } as Rect,
-  signTolerance: 7,
+  /** The instruction banner across the top of the stage. */
+  banner: { x: 0, y: 0, w: 180, h: 27 } as Rect,
+  /** Drop zone on the check-in desk (the 3D desk is pinned under it by the view). */
+  desk: { x: 6, y: 64, w: 120, h: 46 } as Rect,
+  /** The open bag's interior: items live here; dropping outside it flings clutter away. */
+  bag: { x: 6, y: 120, w: 168, h: 166 } as Rect,
+  /** Four bottom slots (2 x 2) for the notes and cards. */
+  slots: [
+    { x: 12, y: 136 },
+    { x: 94, y: 136 },
+    { x: 12, y: 222 },
+    { x: 94, y: 222 },
+  ] as Pt[],
 };
 
-export type ItemKind =
-  | 'n50' | 'n20' | 'n5' | 'fake50' | 'corner'
-  | 'charger' | 'snacks' | 'policy' | 'socks' | 'flavour';
+export const NOTE_W = 72;
+export const NOTE_H = 42;
+export const CLUTTER_W = 80;
+export const CLUTTER_H = 56;
 
-export interface BagItem {
+export type Request = 'fifty' | 'id' | 'code';
+
+export type ItemKind =
+  // notes and cards (the bottom layer)
+  | 'n50' | 'n20x3' | 'play50' | 'n5'
+  | 'id' | 'sleeve' | 'buspass'
+  | 'code' | 'code-blank'
+  // clutter (the top layer, drawn as pictures)
+  | 'socks' | 'charger' | 'snack' | 'bottle' | 'sunnies' | 'policy' | 'phone' | 'flavour';
+
+export const CLUTTER_KINDS: readonly ItemKind[] = ['socks', 'charger', 'snack', 'bottle', 'sunnies', 'policy', 'phone'];
+
+export const isClutter = (k: ItemKind): boolean => CLUTTER_KINDS.includes(k) || k === 'flavour';
+
+export type ItemState = 'ready' | 'held' | 'given' | 'flung';
+
+export interface Item {
   id: number;
   kind: ItemKind;
-  /** Label for flavour clutter (faction specific), e.g. 'PROXY FORMS'. */
-  label: string;
   x: number;
   y: number;
   w: number;
   h: number;
+  /** Where it springs back to (its last resting place in the bag). */
+  hx: number;
+  hy: number;
   z: number;
-  /** Removed from the bag (taken into hand). */
-  taken: boolean;
-  /** A rejected decoy: greyed, stays in the bag. */
+  state: ItemState;
+  /** Offered and refused once (drawn with a small cross). */
   rejected: boolean;
+  /** Tick of the last state change (pop-in, settle bounce, fling, hand-over animations). */
+  t: number;
+  /** Fling velocity (stage px per tick) for the fly-away animation. */
+  vx: number;
+  vy: number;
 }
 
-export type Phase = 'wait' | 'bag' | 'handover' | 'outro' | 'done';
-export type HandStep = 'sleeve' | 'cash' | 'sign';
+export type Phase = 'dig' | 'outro' | 'done';
 
 export interface CheckinState {
   faction: FactionId;
   phase: Phase;
   tick: number;
-  phaseTick: number;
   limitTicks: number;
   penaltyTicks: number;
-  // pointer
   ptr: { down: boolean; x: number; y: number; x0: number; y0: number; t0: number; moved: number };
-  // wait
-  playerX: number;
-  targetX: number;
-  shadeX: number;
-  shadeW: number;
-  shadeTicks: number;
-  waitTicks: number;
-  ojState: 'none' | 'offered' | 'drunk' | 'gone';
-  // bag
-  items: BagItem[];
-  grabbed: number; // item id or -1
+  /** Recent pointer samples [tick, x, y] for the release speed. */
+  trail: [number, number, number][];
+  requests: Request[];
+  reqIdx: number;
+  reqTick: number;
+  /** Ticks until the next dig loads (0 = none pending). */
+  beat: number;
+  items: Item[];
+  nextId: number;
+  nextZ: number;
+  held: number;
   grabDx: number;
   grabDy: number;
-  twenties: number;
-  paid: 'none' | '50' | '3x20';
+  progress: number;
+  points: number;
+  combo: number;
+  bestCombo: number;
   mistakes: number;
-  // hand-over
-  step: HandStep;
-  idCard: Rect;
-  sealed: boolean;
-  misdrops: number;
-  cash: Rect;
-  cashHanded: boolean;
-  signPath: Pt[];
-  stroke: Pt[];
-  signed: boolean;
-  signScore: number;
-  holding: 'none' | 'id' | 'cash' | 'pen';
-  // feedback
+  flung: number;
+  /** Moves made (any drag that did something): ends the ghost-hand demo. */
+  actions: number;
+  /** Tick of the last useful move: the ghost-hand demo returns 4 s after it. */
+  lastProgress: number;
+  paid: 'none' | '50' | '3x20';
+  /** Last volunteer reaction for the view. */
+  react: { kind: 'none' | 'good' | 'bad' | 'joke'; tick: number };
   msg: string;
   msgTicks: number;
+  msgTone: 'good' | 'bad' | 'info';
+  phaseTick: number;
+  quip: number;
   moments: MomentKey[];
   docks: DepositDock[];
   finished: boolean;
-  finishTick: number;
 }
+
+// ---------------------------------------------------------------- copy
+
+/** The instruction, always at the top: a small lead-in and the big key words. */
+export const INSTRUCTION: Record<Request, { lead: string; big: string }> = {
+  fifty: { lead: 'Dig out the', big: '$50 NOTE' },
+  id: { lead: 'Dig out your', big: 'PHOTO ID' },
+  code: { lead: 'Dig out the signed', big: 'CODE' },
+};
+
+const STATUS: Record<Request, string> = { fifty: 'Dig out the $50', id: 'Dig out your ID', code: 'Dig out the Code' };
+
+/** Why the volunteer slid it back (three words at most). */
+export const REJECT: Partial<Record<ItemKind, string>> = {
+  play50: 'Play money. No.',
+  n5: "That's a $5.",
+  sleeve: "Sleeve's empty.",
+  buspass: "That's a bus pass.",
+  'code-blank': 'Not signed.',
+  socks: 'Socks? No.',
+  charger: 'A charger? No.',
+  snack: 'A muesli bar?',
+  bottle: 'Water? No.',
+  sunnies: 'Sunnies? No.',
+  policy: '523 pages. No.',
+  phone: 'Phone? No.',
+  flavour: 'Not that.',
+};
+
+const CORRECT: Record<Request, ItemKind> = { fifty: 'n50', id: 'id', code: 'code' };
+export const targetKind = (r: Request): ItemKind => CORRECT[r];
 
 // ---------------------------------------------------------------- set-up
 
-const CLUTTER: { kind: ItemKind; label: string; w: number; h: number }[] = [
-  { kind: 'charger', label: 'CHARGER', w: 40, h: 26 },
-  { kind: 'snacks', label: 'SNACKS', w: 48, h: 34 },
-  { kind: 'policy', label: 'POLICY BOOK', w: 70, h: 50 },
-  { kind: 'socks', label: 'SOCKS', w: 38, h: 30 },
-];
-
-/** Faction flavour: one extra bag item each (PROPOSAL M5). Regional instead has cash on top. */
-const FLAVOUR: Record<FactionId, { label: string; w: number; h: number } | null> = {
-  salt: { label: 'PAPERS', w: 62, h: 44 },
-  unity: { label: 'PROXY FORMS', w: 64, h: 40 },
-  left: { label: 'BADGES', w: 44, h: 34 },
-  grassroots: { label: 'BANNER', w: 66, h: 28 },
-  regional: null,
-  observer: { label: 'OBSERVER GUIDE', w: 66, h: 40 },
-  media: { label: 'NOTEPAD', w: 40, h: 46 },
-  liberal: { label: 'EARPLUGS', w: 38, h: 26 },
-};
-
-const NOTE_W = 40;
-const NOTE_H = 20;
-
-function placeNotes(rng: Rng): BagItem[] {
-  const kinds: ItemKind[] = ['n50', 'n20', 'n20', 'n20', 'n5', 'fake50', 'corner'];
-  const bag = LAYOUT.bag;
-  const items: BagItem[] = [];
-  // A 3 x 3 grid of slots with jitter keeps notes from fully hiding each other.
-  const slots = rng.shuffle([0, 1, 2, 3, 4, 5, 6, 7, 8]);
-  kinds.forEach((kind, i) => {
-    const slot = slots[i] as number;
-    const cw = (bag.w - NOTE_W - 8) / 2;
-    const ch = (bag.h - NOTE_H - 8) / 2;
-    const w = kind === 'corner' ? 18 : NOTE_W;
-    const h = kind === 'corner' ? 14 : NOTE_H;
-    items.push({
-      id: i,
-      kind,
-      label: '',
-      x: Math.round(bag.x + 4 + (slot % 3) * cw + rng.range(-6, 6)),
-      y: Math.round(bag.y + 4 + Math.floor(slot / 3) * ch + rng.range(-8, 8)),
-      w,
-      h,
-      z: i,
-      taken: false,
-      rejected: false,
-    });
-  });
-  return items;
+function makeItem(s: CheckinState, kind: ItemKind, x: number, y: number): Item {
+  const clutter = isClutter(kind);
+  return {
+    id: s.nextId++,
+    kind,
+    x,
+    y,
+    w: clutter ? CLUTTER_W : NOTE_W,
+    h: clutter ? CLUTTER_H : NOTE_H,
+    hx: x,
+    hy: y,
+    z: s.nextZ++,
+    state: 'ready',
+    rejected: false,
+    t: s.tick,
+    vx: 0,
+    vy: 0,
+  };
 }
 
-function makeSignPath(rng: Rng): Pt[] {
-  const s = LAYOUT.sheet;
-  const pts: Pt[] = [];
-  const baseY = s.y + 76;
-  const n = 7;
-  for (let i = 0; i < n; i++) {
-    const x = s.x + 18 + (i * (s.w - 36)) / (n - 1);
-    const y = baseY + (i % 2 === 0 ? -1 : 1) * rng.range(5, 11);
-    pts.push({ x: Math.round(x), y: Math.round(y) });
-  }
-  return pts;
+/** Fill the bag for the current dig: notes in the bottom slots, clutter piled on top. */
+function loadDig(s: CheckinState, ctx: MinigameContext): void {
+  const rng = ctx.rng;
+  const req = s.requests[s.reqIdx] as Request;
+  const bottom: ItemKind[] =
+    req === 'fifty' ? ['n50', 'n20x3', 'play50', 'n5']
+      : req === 'id' ? ['id', 'sleeve', 'buspass']
+        : ['code', 'code-blank'];
+  const pool = rng.shuffle(CLUTTER_KINDS);
+  const tops: ItemKind[] = req === 'id' ? ['flavour', ...pool.slice(0, 3)] : pool.slice(0, req === 'fifty' ? 3 : 4);
+  const order = rng.shuffle([0, 1, 2, 3]);
+  s.items = [];
+  s.nextZ = 0;
+  const notes = bottom.map((k, i) => {
+    const slot = LAYOUT.slots[order[i] as number] as Pt;
+    return makeItem(s, k, slot.x + rng.int(-2, 2), slot.y + rng.int(-2, 2));
+  });
+  s.items.push(...notes);
+  s.nextZ = 10;
+  // Cover the target first, then other notes; a corner of each note always peeks out.
+  // Regional flavour: exact cash, nearly on top (only the target is covered).
+  const covered = [notes[0] as Item, ...rng.shuffle(notes.slice(1))];
+  const covers = s.faction === 'regional' && req === 'fifty' ? 1 : Math.min(tops.length, covered.length);
+  const free = [0, 1, 2, 3].slice(bottom.length).map((j) => LAYOUT.slots[order[j] as number] as Pt);
+  const b = LAYOUT.bag;
+  tops.forEach((k, i) => {
+    const under = i < covers ? covered[i] : undefined;
+    let x: number;
+    let y: number;
+    if (under) {
+      // The target is hidden completely; other notes show a corner.
+      x = under.x + (i === 0 ? rng.int(-8, 0) : rng.int(12, 16) * (under.x > 60 ? -1 : 1));
+      y = under.y + (i === 0 ? rng.int(-14, 0) : rng.int(-16, -10));
+    } else {
+      const at = free[i - covers] ?? { x: 40 + rng.int(0, 60), y: 170 + rng.int(0, 40) };
+      x = at.x + rng.int(0, 8);
+      y = at.y + rng.int(-8, 0);
+    }
+    x = Math.max(b.x + 2, Math.min(b.x + b.w - CLUTTER_W - 2, x));
+    y = Math.max(b.y + 4, Math.min(b.y + b.h - CLUTTER_H - 2, y));
+    s.items.push(makeItem(s, k, x, y));
+  });
+  s.reqTick = 0;
+  s.held = -1;
 }
 
 export function initCheckin(ctx: MinigameContext): CheckinState {
   const rng = ctx.rng;
-  const items = placeNotes(rng);
-  const flavour = FLAVOUR[ctx.faction];
-  const clutter = flavour ? [...CLUTTER, { kind: 'flavour' as ItemKind, ...flavour }] : CLUTTER;
-  const bag = LAYOUT.bag;
-  const real = items.find((i) => i.kind === 'n50') as BagItem;
-  let z = 100;
-  clutter.forEach((c, i) => {
-    let x: number;
-    let y: number;
-    if (i < 2) {
-      // The first two clutter items always land over the real $50.
-      x = real.x + real.w / 2 - c.w / 2 + rng.range(-10, 10);
-      y = real.y + real.h / 2 - c.h / 2 + rng.range(-8, 8);
-    } else {
-      x = rng.range(bag.x, bag.x + bag.w - c.w);
-      y = rng.range(bag.y, bag.y + bag.h - c.h);
-    }
-    items.push({
-      id: items.length,
-      kind: c.kind,
-      label: c.label,
-      x: Math.round(clamp(x, bag.x, bag.x + bag.w - c.w)),
-      y: Math.round(clamp(y, bag.y, bag.y + bag.h - c.h)),
-      w: c.w,
-      h: c.h,
-      z: z++,
-      taken: false,
-      rejected: false,
-    });
-  });
-  // Regional flavour: exact cash right on top.
-  if (ctx.faction === 'regional') real.z = 1000;
-
-  return {
+  const s: CheckinState = {
     faction: ctx.faction,
-    phase: 'wait',
+    phase: 'dig',
     tick: 0,
-    phaseTick: 0,
     limitTicks: roundTicks(ROUND_SECONDS, ctx.extraTime),
     penaltyTicks: 0,
     ptr: { down: false, x: 0, y: 0, x0: 0, y0: 0, t0: 0, moved: 0 },
-    playerX: 40,
-    targetX: 40,
-    shadeX: 130,
-    shadeW: 76,
-    shadeTicks: 0,
-    waitTicks: 0,
-    ojState: 'none',
-    items,
-    grabbed: -1,
+    trail: [],
+    requests: ['fifty', 'id', 'code'],
+    reqIdx: 0,
+    reqTick: 0,
+    beat: 0,
+    items: [],
+    nextId: 0,
+    nextZ: 0,
+    held: -1,
     grabDx: 0,
     grabDy: 0,
-    twenties: 0,
-    paid: 'none',
+    progress: 0,
+    points: 0,
+    combo: 0,
+    bestCombo: 0,
     mistakes: 0,
-    step: 'sleeve',
-    idCard: { ...LAYOUT.idStart },
-    sealed: false,
-    misdrops: 0,
-    cash: { ...LAYOUT.cashStart },
-    cashHanded: false,
-    signPath: makeSignPath(rng),
-    stroke: [],
-    signed: false,
-    signScore: 0,
-    holding: 'none',
-    msg: 'Shuffle into the shade',
-    msgTicks: 150,
+    flung: 0,
+    actions: 0,
+    lastProgress: 0,
+    paid: 'none',
+    react: { kind: 'none', tick: 0 },
+    msg: '',
+    msgTicks: 0,
+    msgTone: 'info',
+    phaseTick: 0,
+    quip: rng.int(0, MINIGAMES.checkin.win.length - 1),
     moments: [],
     docks: [],
     finished: false,
-    finishTick: 0,
   };
+  loadDig(s, ctx);
+  return s;
 }
 
 // ---------------------------------------------------------------- helpers
@@ -273,201 +297,258 @@ export function timeLeftTicks(s: Readonly<CheckinState>): number {
   return Math.max(0, s.limitTicks - s.tick - s.penaltyTicks);
 }
 
-/** Shade band on the queue walkway at the current moment of the wait. */
-export function shadeRect(s: Readonly<CheckinState>): Rect {
-  return { x: s.shadeX - s.shadeW / 2, y: LAYOUT.queueY - 10, w: s.shadeW, h: 20 };
+export const centre = (r: Rect): Pt => ({ x: r.x + r.w / 2, y: r.y + r.h / 2 });
+
+export function currentRequest(s: Readonly<CheckinState>): Request | null {
+  return s.phase === 'dig' ? (s.requests[s.reqIdx] ?? null) : null;
 }
 
-/** Topmost bag item under a point, or undefined. */
-export function topItemAt(s: Readonly<CheckinState>, p: Pt): BagItem | undefined {
-  let best: BagItem | undefined;
+/** Topmost touchable item under a point. */
+export function itemAt(s: Readonly<CheckinState>, p: Pt, pad = 2): Item | undefined {
+  let best: Item | undefined;
   for (const it of s.items) {
-    if (it.taken || !inRect(p, it)) continue;
+    if (it.state !== 'ready' || !inRect(p, it, pad)) continue;
     if (!best || it.z > best.z) best = it;
   }
   return best;
 }
 
-export function isNote(k: ItemKind): boolean {
-  return k === 'n50' || k === 'n20' || k === 'n5' || k === 'fake50' || k === 'corner';
+/** The thing the player is digging for (undefined between digs). */
+export function target(s: Readonly<CheckinState>): Item | undefined {
+  const req = currentRequest(s);
+  if (!req || s.beat > 0) return undefined;
+  return s.items.find((i) => i.kind === CORRECT[req] && (i.state === 'ready' || i.state === 'held'));
 }
 
-function say(s: CheckinState, msg: string, seconds = 1.6): void {
+/** Items lying on top of `it` (overlapping and higher). */
+export function coversOf(s: Readonly<CheckinState>, it: Item): Item[] {
+  return s.items.filter(
+    (o) => o !== it && o.state === 'ready' && o.z > it.z && o.x < it.x + it.w && o.x + o.w > it.x && o.y < it.y + it.h && o.y + o.h > it.y,
+  );
+}
+
+/** Items whose centre is not covered: what the player can clearly see and grab. */
+export function visibleItems(s: Readonly<CheckinState>): Item[] {
+  return s.items.filter((i) => i.state === 'ready' && itemAt(s, centre(i), 0) === i);
+}
+
+/** A point where `it` itself is on top (so pressing there grabs it), or undefined. */
+export function grabPoint(s: Readonly<CheckinState>, it: Item): Pt | undefined {
+  const c = centre(it);
+  if (itemAt(s, c, 0) === it) return c;
+  for (let fy = 0.15; fy < 1; fy += 0.17) {
+    for (let fx = 0.1; fx < 1; fx += 0.2) {
+      const p = { x: it.x + it.w * fx, y: it.y + it.h * fy };
+      if (itemAt(s, p, 0) === it) return p;
+    }
+  }
+  return undefined;
+}
+
+/** Dig towards `want`: the thing to touch next is `want` if it can be grabbed, else its top cover. */
+export function digFor(s: Readonly<CheckinState>, want: Item | undefined): Item | undefined {
+  if (!want) return undefined;
+  // Whatever is on top at the wanted thing's centre: the thing itself once uncovered, otherwise
+  // an item that really covers it.
+  return itemAt(s, centre(want), 0);
+}
+
+/** The next thing to touch on the way to the target (the guide arrow and ghost hand point here). */
+export function nextTouch(s: Readonly<CheckinState>): Item | undefined {
+  return digFor(s, target(s));
+}
+
+/** True while the ghost-hand demo should play: before the first move, and 4 s after the last. */
+export function showDemo(s: Readonly<CheckinState>): boolean {
+  return s.phase === 'dig' && s.beat === 0 && s.held < 0 && (s.actions === 0 || s.tick - s.lastProgress > 4 * STEP_HZ);
+}
+
+export function isCorrect(s: Readonly<CheckinState>, it: Item): boolean {
+  const req = currentRequest(s);
+  return req !== null && it.kind === CORRECT[req];
+}
+
+function say(s: CheckinState, msg: string, tone: 'good' | 'bad' | 'info', seconds = 1.3): void {
   s.msg = msg;
+  s.msgTone = tone;
   s.msgTicks = Math.round(seconds * STEP_HZ);
 }
 
-function moment(s: CheckinState, slug: string): void {
+function moment(s: CheckinState, ctx: MinigameContext, slug: string): void {
   const key = `checkin:${slug}` as MomentKey;
-  if (!s.moments.includes(key)) s.moments.push(key);
+  if (s.moments.includes(key)) return;
+  s.moments.push(key);
+  ctx.fx('moment', { key });
 }
 
-function setPhase(s: CheckinState, p: Phase): void {
-  s.phase = p;
-  s.phaseTick = 0;
-  s.grabbed = -1;
-  s.holding = 'none';
+/** Back to where it was picked up from, with a settle bounce. */
+function springBack(s: CheckinState, it: Item): void {
+  it.x = it.hx;
+  it.y = it.hy;
+  it.state = 'ready';
+  it.t = s.tick;
 }
 
-function penalise(s: CheckinState, ctx: MinigameContext, msg: string): void {
+// ---------------------------------------------------------------- offers and drops
+
+function offer(s: CheckinState, it: Item, ctx: MinigameContext): void {
+  const req = currentRequest(s) as Request;
+  const d = LAYOUT.desk;
+  const accept = (): void => {
+    it.state = 'given';
+    it.t = s.tick;
+    it.x = Math.round(d.x + (d.w - it.w) / 2);
+    it.y = Math.round(d.y + (d.h - it.h) / 2);
+    s.progress++;
+    s.beat = BEAT_TICKS;
+    s.actions++;
+    s.lastProgress = s.tick;
+  };
+  if (it.kind === CORRECT[req]) {
+    const pts = 150 + 30 * s.combo;
+    s.points += pts;
+    s.combo++;
+    s.bestCombo = Math.max(s.bestCombo, s.combo);
+    if (req === 'fifty') {
+      s.paid = '50';
+      moment(s, ctx, 'found-fifty');
+      say(s, 'One $50. Lovely.', 'good');
+    } else if (req === 'code') {
+      moment(s, ctx, 'signed-code');
+      say(s, 'Signed. Thank you.', 'good');
+    } else say(s, 'ID checked. Sealed.', 'good');
+    s.react = { kind: 'good', tick: s.tick };
+    ctx.fx('good', { points: pts });
+    accept();
+    return;
+  }
+  if (it.kind === 'n20x3') {
+    // Still accepted, as a joke: no score, a $10 dock and the joke grade (PROPOSAL M5).
+    s.combo = 0;
+    s.paid = '3x20';
+    s.docks.push({ amount: 10, reason: 'Three twenties, held sixty' });
+    moment(s, ctx, 'three-twenties');
+    say(s, "We'll hold the full $60.", 'bad', 2.2);
+    s.react = { kind: 'joke', tick: s.tick };
+    ctx.fx('gavel', { joke: true });
+    accept();
+    return;
+  }
+  // Refused: it bounces back into the bag with a reason.
+  springBack(s, it);
+  s.react = { kind: 'bad', tick: s.tick };
+  say(s, REJECT[it.kind] ?? 'Not that one.', 'bad');
+  if (it.kind === 'sleeve') moment(s, ctx, 'fiddled-sleeve');
+  it.rejected = true;
   s.mistakes++;
-  s.penaltyTicks += PENALTY_SECONDS * STEP_HZ;
-  say(s, msg);
-  ctx.fx('bad', { penalty: PENALTY_SECONDS });
+  s.combo = 0;
+  s.points -= 30;
+  const penalty = s.tick < GRACE_SECONDS * STEP_HZ ? 0 : PENALTY_SECONDS;
+  s.penaltyTicks += penalty * STEP_HZ;
+  ctx.fx('bad', { penalty });
 }
 
-// ---------------------------------------------------------------- pointer handling per phase
+function releaseSpeed(s: CheckinState): number {
+  const tr = s.trail;
+  const last = tr[tr.length - 1];
+  if (!last) return 0;
+  let first = last;
+  for (let i = tr.length - 1; i >= 0; i--) {
+    const e = tr[i] as [number, number, number];
+    if (last[0] - e[0] > 6) break;
+    first = e;
+  }
+  const dt = Math.max(1, last[0] - first[0]) / STEP_HZ;
+  return Math.hypot(last[1] - first[1], last[2] - first[2]) / dt;
+}
+
+function fling(s: CheckinState, it: Item, ctx: MinigameContext): void {
+  const tr = s.trail;
+  const last = tr[tr.length - 1];
+  const first = tr[Math.max(0, tr.length - 4)];
+  let vx = last && first ? last[1] - first[1] : 0;
+  let vy = last && first ? last[2] - first[2] : 0;
+  if (Math.hypot(vx, vy) < 1) {
+    vx = centre(it).x < 90 ? -1 : 1;
+    vy = -0.4;
+  }
+  const k = 5 / Math.max(1, Math.hypot(vx, vy));
+  it.vx = vx * k;
+  it.vy = vy * k;
+  it.state = 'flung';
+  it.t = s.tick;
+  s.flung++;
+  s.actions++;
+  s.lastProgress = s.tick;
+  s.points += 5;
+  ctx.fx('whoosh');
+}
+
+// ---------------------------------------------------------------- pointer
+
+function heldItem(s: CheckinState): Item | undefined {
+  return s.held >= 0 ? s.items.find((i) => i.id === s.held) : undefined;
+}
 
 function onDown(s: CheckinState, p: Pt, ctx: MinigameContext): void {
-  if (s.phase === 'wait') {
-    s.targetX = clamp(p.x, LAYOUT.queueMinX, LAYOUT.queueMaxX);
-    if (s.ojState === 'offered' && inRect(p, LAYOUT.oj, 4)) {
-      s.ojState = 'drunk';
-      moment(s, 'warm-oj');
-      say(s, 'Warm orange juice. Hour four.');
-      ctx.fx('tap');
-    }
-  } else if (s.phase === 'bag') {
-    const it = topItemAt(s, p);
-    if (it && !isNote(it.kind)) {
-      s.grabbed = it.id;
-      s.grabDx = p.x - it.x;
-      s.grabDy = p.y - it.y;
-      it.z = 100 + s.tick; // lift to top
-    }
-  } else if (s.phase === 'handover') {
-    if (s.step === 'sleeve' && inRect(p, s.idCard, 4)) s.holding = 'id';
-    else if (s.step === 'cash' && inRect(p, s.cash, 4)) s.holding = 'cash';
-    else if (s.step === 'sign' && inRect(p, LAYOUT.sheet)) {
-      s.holding = 'pen';
-      s.stroke = [{ x: p.x, y: p.y }];
-    }
-    if (s.holding !== 'none') {
-      s.grabDx = p.x;
-      s.grabDy = p.y;
-    }
-  }
+  if (s.phase !== 'dig' || s.beat > 0) return;
+  const it = itemAt(s, p);
+  if (!it) return;
+  s.held = it.id;
+  it.state = 'held';
+  it.hx = it.x;
+  it.hy = it.y;
+  it.z = s.nextZ++;
+  it.t = s.tick;
+  s.grabDx = p.x - it.x;
+  s.grabDy = p.y - it.y;
+  ctx.fx('pickup');
 }
 
-function onMove(s: CheckinState, p: Pt, last: Pt): void {
-  if (s.phase === 'wait') {
-    s.targetX = clamp(p.x, LAYOUT.queueMinX, LAYOUT.queueMaxX);
-  } else if (s.phase === 'bag' && s.grabbed >= 0) {
-    const it = s.items[s.grabbed] as BagItem;
-    const bag = LAYOUT.bag;
-    it.x = Math.round(clamp(p.x - s.grabDx, bag.x - it.w / 2, bag.x + bag.w - it.w / 2));
-    it.y = Math.round(clamp(p.y - s.grabDy, bag.y - it.h / 2, bag.y + bag.h - it.h / 2));
-  } else if (s.phase === 'handover') {
-    const dx = p.x - last.x;
-    const dy = p.y - last.y;
-    if (s.holding === 'id') {
-      s.idCard.x += dx;
-      s.idCard.y += dy;
-    } else if (s.holding === 'cash') {
-      s.cash.x += dx;
-      s.cash.y += dy;
-    } else if (s.holding === 'pen' && s.stroke.length < 400) {
-      s.stroke.push({ x: p.x, y: p.y });
-    }
-  }
+function onMove(s: CheckinState, p: Pt): void {
+  const it = heldItem(s);
+  if (!it) return;
+  // 1:1 under the finger.
+  it.x = Math.round(p.x - s.grabDx);
+  it.y = Math.round(p.y - s.grabDy);
 }
 
 function onUp(s: CheckinState, p: Pt, ctx: MinigameContext): void {
-  const isTap = s.ptr.moved <= TAP_MAX_MOVE && s.tick - s.ptr.t0 <= TAP_MAX_TICKS;
-  if (s.phase === 'bag') {
-    s.grabbed = -1;
-    if (isTap) tapBag(s, p, ctx);
-  } else if (s.phase === 'handover') {
-    if (s.holding === 'id') {
-      const c = { x: s.idCard.x + s.idCard.w / 2, y: s.idCard.y + s.idCard.h / 2 };
-      if (inRect(c, LAYOUT.sleeve, 6)) {
-        s.sealed = true;
-        s.step = 'cash';
-        say(s, 'Sealed. No fiddling.');
-        ctx.fx('good');
-      } else {
-        s.misdrops++;
-        s.idCard = { ...LAYOUT.idStart };
-        if (s.misdrops === 2) {
-          s.docks.push({ amount: 10, reason: 'Fiddled lanyard sleeve' });
-          moment(s, 'fiddled-sleeve');
-          say(s, 'Security noticed the fiddling. -$10');
-          ctx.fx('bad');
-        } else {
-          say(s, 'Into the sleeve, please');
-          ctx.fx('tap');
-        }
-      }
-    } else if (s.holding === 'cash') {
-      const c = { x: s.cash.x + s.cash.w / 2, y: s.cash.y + s.cash.h / 2 };
-      if (inRect(c, LAYOUT.tray, 8)) {
-        s.cashHanded = true;
-        s.step = 'sign';
-        say(s, s.paid === '50' ? 'One $50. Lovely.' : "Three twenties? We'll hold the sixty.", 2);
-        ctx.fx(s.paid === '50' ? 'good' : 'bad');
-      } else {
-        s.cash = { ...LAYOUT.cashStart };
-      }
-    } else if (s.holding === 'pen') {
-      const r = traceScore(s.stroke, s.signPath, LAYOUT.signTolerance);
-      if (r.coverage >= 0.6) {
-        s.signed = true;
-        s.signScore = r.score;
-        say(s, 'Code of Conduct signed');
-        ctx.fx('good');
-        setPhase(s, 'outro');
-      } else {
-        s.stroke = [];
-        say(s, 'Follow the dotted line');
-        ctx.fx('bad');
-      }
-    }
-    s.holding = 'none';
+  const it = heldItem(s);
+  s.held = -1;
+  if (!it) return;
+  const c = centre(it);
+  const bag = LAYOUT.bag;
+  if (s.ptr.moved <= 6) {
+    springBack(s, it);
+    say(s, isCorrect(s, it) ? 'Drag it to the desk!' : 'Drag it aside.', 'info');
+    return;
   }
-}
-
-function tapBag(s: CheckinState, p: Pt, ctx: MinigameContext): void {
-  const it = topItemAt(s, p);
-  if (!it || !isNote(it.kind)) return;
-  if (it.rejected) return;
-  switch (it.kind) {
-    case 'n50':
-      it.taken = true;
-      s.paid = '50';
-      moment(s, 'found-fifty');
-      say(s, 'The $50. The real one.');
-      ctx.fx('good');
-      setPhase(s, 'handover');
-      break;
-    case 'n20':
-      it.taken = true;
-      s.twenties++;
+  // Only a note or card released clearly on the desk tray is an offer. Clutter is never offered:
+  // dragged or flicked out of the bag (any edge, the desk included) it is just tossed aside.
+  if (!isClutter(it.kind) && inRect(c, LAYOUT.desk, 0)) {
+    offer(s, it, ctx);
+    return;
+  }
+  const outside = !inRect(p, bag, -4) || !inRect(c, bag, 0);
+  if (outside || (releaseSpeed(s) >= FLICK_SPEED && isClutter(it.kind))) {
+    if (isCorrect(s, it)) {
+      springBack(s, it);
+      say(s, 'Keep that one!', 'info');
       ctx.fx('tap');
-      if (s.twenties >= 3) {
-        s.paid = '3x20';
-        moment(s, 'three-twenties');
-        s.docks.push({ amount: 10, reason: 'Three twenties, held sixty' });
-        say(s, 'Three twenties. That will do. Sort of.');
-        setPhase(s, 'handover');
-      } else {
-        say(s, `$20 x ${s.twenties}. Not a fifty.`);
-      }
-      break;
-    case 'n5':
-      it.rejected = true;
-      penalise(s, ctx, "That's a $5.");
-      break;
-    case 'fake50':
-      it.rejected = true;
-      penalise(s, ctx, 'Board-game money. Nice try.');
-      break;
-    case 'corner':
-      it.rejected = true;
-      penalise(s, ctx, 'Just a folded corner.');
-      break;
-    default:
-      break;
+    } else fling(s, it, ctx);
+    return;
   }
+  // Dropped inside the bag: it stays where it lands (kept inside), with a settle bounce.
+  it.x = Math.round(Math.max(bag.x, Math.min(bag.x + bag.w - it.w, it.x)));
+  it.y = Math.round(Math.max(bag.y + 2, Math.min(bag.y + bag.h - it.h, it.y)));
+  it.hx = it.x;
+  it.hy = it.y;
+  it.state = 'ready';
+  it.t = s.tick;
+  s.actions++;
+  if (!isCorrect(s, it)) s.lastProgress = s.tick;
+  ctx.fx('tap');
 }
 
 // ---------------------------------------------------------------- step
@@ -479,109 +560,93 @@ export function stepCheckin(s: CheckinState, inputs: readonly CheckinInput[], ct
     const p = { x: inp.x, y: inp.y };
     if (inp.t === 'down') {
       s.ptr = { down: true, x: p.x, y: p.y, x0: p.x, y0: p.y, t0: s.tick, moved: 0 };
+      s.trail = [[s.tick, p.x, p.y]];
       onDown(s, p, ctx);
     } else if (inp.t === 'move') {
       if (!s.ptr.down) continue;
-      const last = { x: s.ptr.x, y: s.ptr.y };
       s.ptr.moved = Math.max(s.ptr.moved, Math.hypot(p.x - s.ptr.x0, p.y - s.ptr.y0));
       s.ptr.x = p.x;
       s.ptr.y = p.y;
-      onMove(s, p, last);
+      s.trail.push([s.tick, p.x, p.y]);
+      if (s.trail.length > 12) s.trail.shift();
+      onMove(s, p);
     } else {
       if (!s.ptr.down) continue;
       s.ptr.down = false;
+      s.ptr.x = p.x;
+      s.ptr.y = p.y;
+      s.trail.push([s.tick, p.x, p.y]);
       onUp(s, p, ctx);
     }
   }
 
   s.tick++;
   s.phaseTick++;
+  s.reqTick++;
   if (s.msgTicks > 0) s.msgTicks--;
 
-  if (s.phase === 'wait') {
-    const t = s.phaseTick / STEP_HZ;
-    const k = clamp(t / WAIT_SECONDS, 0, 1);
-    // The sun moves: the shade drifts west and shrinks.
-    s.shadeX = 132 - 84 * k;
-    s.shadeW = 76 - 40 * k;
-    const dx = s.targetX - s.playerX;
-    const stepPx = LAYOUT.playerSpeed * STEP_DT;
-    s.playerX += Math.abs(dx) <= stepPx ? dx : Math.sign(dx) * stepPx;
-    const shade = shadeRect(s);
-    if (s.playerX >= shade.x && s.playerX <= shade.x + shade.w) s.shadeTicks++;
-    s.waitTicks++;
-    if (s.ojState === 'none' && t >= LAYOUT.ojWindow[0]) {
-      s.ojState = 'offered';
-      ctx.fx('tick');
+  if (s.beat > 0) {
+    s.beat--;
+    if (s.beat === 0 && s.phase === 'dig') {
+      if (s.reqIdx + 1 < s.requests.length) {
+        s.reqIdx++;
+        loadDig(s, ctx);
+        ctx.fx('whoosh');
+      } else {
+        s.phase = 'outro';
+        s.phaseTick = 0;
+        s.held = -1;
+        say(s, 'Lanyard, key AND towel.', 'good', 3);
+        ctx.fx('score');
+      }
     }
-    if (s.ojState === 'offered' && t >= LAYOUT.ojWindow[1]) s.ojState = 'gone';
-    if (s.phaseTick % STEP_HZ === 0) ctx.fx('tick');
-    if (t >= WAIT_SECONDS) {
-      setPhase(s, 'bag');
-      say(s, 'Find the $50. Not 3 x $20.', 2);
-    }
-  } else if (s.phase === 'outro') {
-    if (s.phaseTick >= STEP_HZ * 1.2) finish(s, ctx);
   }
 
-  const ph = s.phase as Phase; // finish() may have changed it above
-  if (ph !== 'done' && ph !== 'outro' && timeLeftTicks(s) <= 0) {
-    moment(s, 'late');
-    finish(s, ctx);
+  if (s.phase === 'outro') {
+    if (s.phaseTick >= OUTRO_TICKS) finish(s, ctx);
+    return;
   }
+  const left = timeLeftTicks(s);
+  if (left <= 0) {
+    moment(s, ctx, 'late');
+    finish(s, ctx);
+  } else if (left <= 10 * STEP_HZ && left % STEP_HZ === 0) ctx.fx('tick');
 }
 
 function finish(s: CheckinState, ctx: MinigameContext): void {
   s.finished = s.phase === 'outro';
-  s.finishTick = s.tick;
-  setPhase(s, 'done');
+  s.held = -1;
+  s.phase = 'done';
+  s.phaseTick = 0;
   ctx.fx(s.finished && s.paid === '50' ? 'win' : 'lose');
 }
 
 // ---------------------------------------------------------------- scoring
 
-export interface ScoreParts {
-  completion: number;
-  time: number;
-  shade: number;
-  signature: number;
-  oj: number;
-  mistakes: number;
-  twenties: number;
-}
-
-export function scoreParts(s: Readonly<CheckinState>): ScoreParts {
-  const shadeShare = s.waitTicks > 0 ? s.shadeTicks / s.waitTicks : 0;
-  const progress = s.finished ? 1 : s.cashHanded ? 0.6 : s.sealed ? 0.45 : s.paid !== 'none' ? 0.3 : 0;
-  return {
-    completion: Math.round(300 * progress),
-    time: s.finished ? Math.round((timeLeftTicks(s) / STEP_HZ) * 6) : 0,
-    shade: Math.round(shadeShare * 100),
-    signature: Math.round(s.signScore * 200),
-    oj: s.ojState === 'drunk' ? 20 : 0,
-    mistakes: -25 * s.mistakes,
-    twenties: s.paid === '3x20' ? -100 : 0,
-  };
+export function timeBonus(s: Readonly<CheckinState>): number {
+  return s.finished ? Math.round((timeLeftTicks(s) / STEP_HZ) * 5) : 0;
 }
 
 export function liveScore(s: Readonly<CheckinState>): number {
-  const p = scoreParts(s);
-  return Math.max(0, p.completion + p.time + p.shade + p.signature + p.oj + p.mistakes + p.twenties);
+  return Math.max(0, s.points + timeBonus(s));
 }
 
 const fmt = (sec: number): string => `${Math.floor(sec / 60)}:${String(Math.floor(sec % 60)).padStart(2, '0')}`;
 
+/** Win lines from the content pool (the shade wait is gone, so lines about it are skipped). */
+const WIN_QUIPS = MINIGAMES.checkin.win.filter((q) => !/shade/i.test(q));
+
+export const GRADE_AT = [300, 600, 750] as const;
+
 export function resultCheckin(s: Readonly<CheckinState>): MinigameResult {
   const score = liveScore(s);
   const stats = [
+    { label: 'Handed over', value: `${s.progress} / ${GOAL}` },
+    { label: 'Wrong offers', value: String(s.mistakes) },
     { label: 'Time left', value: s.finished ? fmt(timeLeftTicks(s) / STEP_HZ) : '0:00' },
-    { label: 'In the shade', value: `${Math.round((s.waitTicks ? s.shadeTicks / s.waitTicks : 0) * 100)}%` },
-    { label: 'Wrong notes', value: String(s.mistakes) },
   ];
   const base = { score, stats, moments: [...s.moments], depositDocks: [...s.docks] };
-  if (!s.finished) {
-    return { ...base, grade: 'lapsed', quip: 'Check-in closed. Late arrivals check in on the floor.' };
-  }
+  if (!s.finished) return { ...base, grade: 'lapsed', quip: 'Still in the queue. Hour five.' };
   if (s.paid === '3x20') {
     return {
       ...base,
@@ -591,23 +656,18 @@ export function resultCheckin(s: Readonly<CheckinState>): MinigameResult {
       headline: 'Delegate discovers there is no ATM',
     };
   }
-  const grade = gradeFor(score, [300, 600, 800]);
+  const g = gradeFor(score, GRADE_AT);
+  const grade = g === 'lapsed' ? 'amended' : g;
   const quip =
-    grade === 'unanimous'
-      ? 'Lanyard sealed, key and towel. Deposit safe, for now.'
-      : grade === 'carried'
-        ? 'Checked in. The orange juice was warm. So were you.'
-        : 'Checked in, eventually. The bus driver remembers you.';
+    grade === 'amended'
+      ? 'Checked in, eventually. The queue remembers your face.'
+      : (WIN_QUIPS[s.quip % WIN_QUIPS.length] as string);
   return { ...base, grade, quip };
 }
 
 export function hudCheckin(s: Readonly<CheckinState>): HudState {
-  const status =
-    s.phase === 'wait' ? 'Stay in the shade'
-      : s.phase === 'bag' ? (s.twenties > 0 ? `Find the $50 ($20 x ${s.twenties})` : 'Find the $50')
-        : s.phase === 'handover'
-          ? s.step === 'sleeve' ? 'Seal your ID' : s.step === 'cash' ? 'Hand over the cash' : 'Sign the Code'
-          : 'Key and towel';
+  const req = currentRequest(s);
+  const status = req ? STATUS[req] : s.phase === 'outro' ? 'Key AND towel' : 'Checked in';
   return { timeLeft: timeLeftTicks(s) / STEP_HZ, score: liveScore(s), status };
 }
 

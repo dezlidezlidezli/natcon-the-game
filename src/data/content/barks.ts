@@ -240,7 +240,7 @@ export const BARKS = [
   { id: 'B161', speaker: 'secretariat', context: 'idle', text: "Please be kind. I've been here since seven.", source: 'owner' },
   { id: 'B162', speaker: 'secretariat', context: 'location', location: 'L13', text: "Policy Book's in a separate email. Check spam.", source: 'owner' },
   { id: 'B163', speaker: 'secretariat', context: 'location', location: 'L2', text: "No room swapping. It's a fire safety thing.", source: 'owner' },
-  { id: 'B164', speaker: 'checkin', context: 'location', location: 'L1', text: 'Warm orange juice? Hour four. Help yourself.', source: 'reported 2024' },
+  { id: 'B164', speaker: 'checkin', context: 'location', location: 'L1', text: "One $50 note, please. We don't do change.", source: 'owner' },
 
   // ---------------------------------------------------------------- Chair and Business Committee (10)
   { id: 'B30', speaker: 'chair', context: 'idle', text: 'Can we have quorum, please? Anyone?', moment: 'hub:heard-quorum-anyone', source: 'reported 2025' },

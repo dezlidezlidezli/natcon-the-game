@@ -4,6 +4,38 @@ How to build a NatCon: The Game minigame. Read this, `docs/DECISIONS.md` and the
 (`docs/PROPOSAL.md` section 7) first. The reference implementation is `src/minigames/checkin/`:
 copy its shape.
 
+## 0. Readability and fun (owner feedback, overrides anything below)
+
+The owner found the first Check-in build hard to read and off-style: flat tiny 2D sprites, three
+verbs, small overlapping labels, big empty areas. Every minigame must meet all of these.
+
+1. **One verb.** One core action for the whole round (tap, or drag, or swipe, or hold, or steer).
+   A second phase is allowed only if it uses the same verb. The tutorial is ONE sentence of at most
+   8 words ("Drag the $50 to the desk.") and one control chip.
+2. **Looks like the campus.** Use the 3D retro pipeline (`options.gl: true`, `src/view/render`)
+   with the same big-head characters (`makeCharacter`), name tags, ink outlines, textured ground
+   and props as the hub. People are ALWAYS the 3D big-head characters, never the 14x24 2D sprite
+   and never a hand-drawn stick figure. A 2D layer on top is for big chunky interactive objects,
+   arrows and popups only, drawn with ink outlines in the kit palette.
+3. **Fill the stage.** The scene fills all of 180x288 and bleeds past it; no flat empty bands.
+   The thing you act on is large and central.
+4. **Big and few.** At most 5 interactive things on screen at once. Each at least 28x28 stage px
+   with 6 px gaps; labels never overlap or get covered. Text on objects: at most 2 words, `BODY`
+   font, key words at `scale: 2`. Never `TINY` for anything the player must read.
+5. **Show, don't tell.** The round opens with a 1.5 s looping ghost-hand demonstration of the verb
+   on the real objects (until the first correct input). The next thing to touch always has a
+   pulsing outline or a bouncing arrow. A big goal counter ("3 / 8") is always visible in the stage.
+6. **Juice.** Every input gets an immediate reaction: popup (+10, "Carried!"), squash or hop,
+   cue sound, haptic; mistakes shake and say why in 3 words. Streaks build a visible combo.
+7. **Forgiving.** Mistakes cost a little time or points, never the round. First 10 seconds are easy.
+8a. **The guide stays on screen, automatically.** The one-line instruction (with a small picture of
+   the target where there is one) is pinned at the top of the stage for the WHOLE round, never
+   dismissed, never needing a tap. The arrow/pulse on the next thing to touch never switches off,
+   and the ghost-hand demo comes back by itself after 4 s without a correct input.
+8. **The 3-second test.** Look at each mid-play screenshot for 3 seconds: a stranger must be able
+   to say what to do and how well it is going. If not, simplify and repeat.
+9. Nothing about orange juice anywhere (owner: not funny, not accurate).
+
 ## 1. Folder rules
 
 - You own **only** `src/minigames/<id>/`. Do not edit anything outside it. If you need a core
@@ -126,13 +158,28 @@ Screens differ. Two pixel grids, both exact integer scales of the device:
 `host.frame()` returns the current `Frame` (re-read it each render; it changes on rotation or
 resize). Check yours with `?probe=1`.
 
+### Clipping rules (guarded by `node tests/e2e/clipping.cjs` and `tests/clipping.test.ts`)
+
+1. Text: measure before you draw (`textFits`), else `wrapText` or `fitText`. Keep 2 px to the
+   panel edge and 3 px under a line above `scale: 2` text. Size boxes for the longest value.
+2. Nothing readable or touchable outside `0..180 x 0..288` of the stage; clamp popups, tags and
+   dragged items to it (the host clamps `kit.popup`). Only backdrop paint may bleed.
+3. Labels never cover labels: place them with `placeLabel(x, y, w, h, placed, bounds)` (or
+   `drawTags`) and hide the ones that return null. Keep tags out of your own banner and the HUD.
+4. Ground layers (lawn, path, water, decals, shadows) are flat, face up, within 0.25 m of y = 0 and
+   at least 0.01 m apart; use `groundPlane/Strip/Shape`. Never stack two faces at the same height.
+5. Camera: near >= 0.5, far <= 200, the whole play area inside the frustum at 375x667 and 430x932.
+   Set `frustumCulled = false` on any mesh whose vertices you move after creation.
+6. People stand on free floor: at least 0.9 m between characters, 0.5 m from walls and props, and
+   no prop or tree between the camera and a character or sign the player must read.
+
 ## 5. Kit API (`src/view/kit/index.ts`)
 
 - Palette: `PAL` ramps (dark to light) and `PAL.ui` tokens (`ink paper accent good bad chip
   numbers shade note`...), `INK`. Use only these colours. Flat fills, 1 px grout lines, no
   gradients, no dither, no smoothing, no rotation of sprites (flip only).
 - Text: `drawText(ctx, s, x, y, colour, { font: BODY|TINY, outline, shadow, scale })`, `textWidth`,
-  `wrapText`, `drawTextBlock`. `BODY` (5x7, upper and lower case, `$ % & … ' –`, ✓ ✗ ★ ♥ ▶);
+  `wrapText`, `drawTextBlock`, `textFits`, `fitText`. `BODY` (5x7, upper and lower case, `$ % & … ' –`, ✓ ✗ ★ ♥ ▶);
   `TINY` (3x5, caps, digits, `' . ! - $ / : & ?`). Body text never below `BODY`.
 - Painters: `fill`, `panel(ctx, rect, fill, {hi, lo, border, shadow})`, `card`, `button`, `chip`,
   `meter`, `line`, `dottedPath`, `outlinedText`, `centredText`, `sprite(rows, palette)` +

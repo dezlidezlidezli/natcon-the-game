@@ -39,6 +39,37 @@ export function pixelPanel(ctx: Ctx, x: number, y: number, w: number, h: number,
   }
 }
 
+export interface TagRect {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+/**
+ * Find a free spot for a w x h label that wants its top-left at (x, y): clamped inside `bounds`,
+ * then moved up (or down, when there is no room above) until it touches nothing in `placed`.
+ * Pure. Returns null when no free spot exists, so the caller hides the label instead of
+ * drawing it on top of another one.
+ */
+export function placeLabel(x: number, y: number, w: number, h: number, placed: readonly TagRect[], bounds: TagRect, gap = 1): TagRect | null {
+  const cx = Math.max(bounds.x, Math.min(bounds.x + bounds.w - w, x));
+  const lo = bounds.y;
+  const hi = bounds.y + bounds.h - h;
+  if (w > bounds.w || hi < lo) return null;
+  const hitAt = (yy: number): TagRect | undefined => placed.find((q) => cx < q.x + q.w + gap && cx + w + gap > q.x && yy < q.y + q.h + gap && yy + h + gap > q.y);
+  for (const dir of [-1, 1] as const) {
+    let yy = Math.max(lo, Math.min(hi, y));
+    for (let k = 0; k <= placed.length; k++) {
+      const q = hitAt(yy);
+      if (!q) return { x: cx, y: yy, w, h };
+      yy = dir < 0 ? q.y - h - gap - 1 : q.y + q.h + gap + 1;
+      if (yy < lo || yy > hi) break;
+    }
+  }
+  return null;
+}
+
 const v3 = new THREE.Vector3();
 function project(obj: THREE.Object3D, camera: THREE.Camera, W: number, H: number): [number, number] {
   obj.getWorldPosition(v3);
@@ -54,7 +85,8 @@ export function speechBubble(ctx: Ctx, text: string, x: number, y: number, maxW 
   const h = lines.length * 10 + 5;
   let bx = x - (w >> 1);
   if (bounds) bx = Math.max(2, Math.min(bounds.W - w - 2, bx));
-  const by = y - h - 4;
+  // never off the top of the layer: the bubble drops below its anchor line instead
+  const by = Math.max(bounds ? 1 : -1e6, y - h - 4);
   pixelPanel(ctx, bx, by, w, h, PAL.paper);
   // tail
   ctx.fillStyle = INK;
@@ -76,7 +108,8 @@ export function drawTags(layer: PixelLayer, camera: THREE.Camera, items: readonl
   const ctx = layer.ctx;
   const W = layer.W;
   const H = layer.H;
-  const placed: { x: number; y: number; w: number; h: number }[] = [];
+  const placed: TagRect[] = [];
+  const bounds: TagRect = { x: 2, y: 1, w: W - 4, h: H - 2 };
   const list = items
     .map((it) => ({ it, p: project(it.anchor, camera, W, H) }))
     .filter((e) => !Number.isNaN(e.p[0]))
@@ -85,15 +118,11 @@ export function drawTags(layer: PixelLayer, camera: THREE.Camera, items: readonl
     const door = it.style === 'door';
     const w = textWidth(it.tag.text, BODY) + 6 + (it.shout ? 4 : 0);
     const h = 11;
-    let x = p[0] - (w >> 1);
-    let y = door ? p[1] - (h >> 1) : p[1] - h - 2;
-    x = Math.max(2, Math.min(W - w - 2, x));
-    for (let k = 0; k < 6; k++) {
-      const hit = placed.find((q) => x < q.x + q.w + 1 && x + w + 1 > q.x && y < q.y + q.h + 1 && y + h + 1 > q.y);
-      if (!hit) break;
-      y = hit.y - h - 2;
-    }
-    placed.push({ x, y, w, h });
+    // inside the layer and clear of every earlier tag; a tag with no free spot is hidden
+    const spot = placeLabel(p[0] - (w >> 1), door ? p[1] - (h >> 1) : p[1] - h - 2, w, h, placed, bounds);
+    if (!spot) continue;
+    const { x, y } = spot;
+    placed.push(spot);
     if (!door) {
       ctx.fillStyle = INK;
       const sx = Math.max(x + 2, Math.min(x + w - 3, p[0]));

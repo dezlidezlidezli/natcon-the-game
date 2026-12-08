@@ -131,7 +131,53 @@ export function drawText(ctx: Ctx2D, s: string, x: number, y: number, col: strin
   if (o.outline) for (const [ox, oy] of [[-1, 0], [1, 0], [0, -1], [0, 1], [-1, -1], [1, -1], [-1, 1], [1, 1]] as const) plot(ox * k, oy * k, o.outline);
   if (o.shadow) plot(k, k, o.shadow);
   plot(0, 0, col);
-  return textWidth(s, font) * k;
+  const tw = textWidth(s, font) * k;
+  const log = (globalThis as { __ncClip?: ClipRecord[] | null }).__ncClip;
+  if (log && s.trim() && 'getTransform' in ctx) {
+    const m = ctx.getTransform();
+    const pad = o.outline ? k : 0;
+    log.push({
+      text: s,
+      x: Math.round(m.e + x * m.a) - pad,
+      y: Math.round(m.f + y * m.d) - pad,
+      w: tw * m.a + pad * 2 + (o.shadow ? k : 0),
+      h: (glyph(font, 'A').length * k) * m.d + pad * 2 + (o.shadow ? k : 0),
+      cw: ctx.canvas.width,
+      ch: ctx.canvas.height,
+      tiny: font === TINY,
+    });
+  }
+  return tw;
+}
+
+/**
+ * Clipping audit hook (tests/e2e/clipping.cjs): while `globalThis.__ncClip` is an array, every
+ * drawText call appends the rect it covered, in pixels of the canvas it drew to.
+ */
+export interface ClipRecord {
+  text: string;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  /** Size of the target canvas (tells the UI grid, the world grid and sprite caches apart). */
+  cw: number;
+  ch: number;
+  tiny: boolean;
+}
+
+/** True when `s` fits in `maxW` pixels on one line. */
+export function textFits(s: string, maxW: number, font: Glyphs = BODY, scale = 1): boolean {
+  return textWidth(s, font) * scale <= maxW;
+}
+
+/** `s` cut to fit `maxW` pixels on one line, ending in an ellipsis when cut. Never overflows. */
+export function fitText(s: string, maxW: number, font: Glyphs = BODY, scale = 1): string {
+  if (textFits(s, maxW, font, scale)) return s;
+  const dots = '…' in font ? '…' : '.';
+  let cut = [...s];
+  while (cut.length && !textFits(cut.join('').trimEnd() + dots, maxW, font, scale)) cut = cut.slice(0, -1);
+  return cut.length ? cut.join('').trimEnd() + dots : '';
 }
 
 /** Greedy word wrap into lines no wider than maxW pixels. Honours '\n'. */

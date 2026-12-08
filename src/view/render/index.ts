@@ -11,7 +11,7 @@ export {
   TEX, GROUND, propId, animateWater, box, groundPlane, groundStrip, groundShape, blobShadow, youRing, doorMarker,
   gumTree, bench, noticeboard, signBoard, building, type DoorMarker, type GumTree, type BuildingOptions,
 } from './props';
-export { drawTags, speechBubble, pixelPanel, doorTag, type TagItem } from './tags';
+export { drawTags, speechBubble, pixelPanel, placeLabel, doorTag, type TagItem, type TagRect } from './tags';
 export { PixelLayer } from './layer';
 export { PAL, INK, hex } from './palette';
 export { BODY, TINY, drawText, textWidth, wrapText, drawTextBlock } from './font';

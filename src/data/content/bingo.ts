@@ -20,10 +20,10 @@ export type ContentMinigameId =
 /** Slug -> description, per minigame. Keys become `<id>:<slug>`. */
 export const MINIGAME_MOMENTS = {
   checkin: {
-    'warm-oj': 'Drank the warm orange juice',
     'found-fifty': 'Handed over the real $50',
     'three-twenties': 'Paid with 3 x $20',
     'fiddled-sleeve': 'Fumbled the lanyard sleeve',
+    'signed-code': 'Handed over the signed Code of Conduct',
     late: 'Missed check-in',
   },
   cog: {
@@ -153,8 +153,8 @@ export const FREE_SQUARE = {
 
 export const BINGO_SQUARES = [
   // Check-in
-  { id: 'sq-warm-oj', label: 'Warm orange juice', key: 'checkin:warm-oj', moments: ['checkin:warm-oj'], source: 'reported 2024' },
   { id: 'sq-found-fifty', label: 'Found the $50', key: 'checkin:found-fifty', moments: ['checkin:found-fifty'], source: 'owner' },
+  { id: 'sq-signed-code', label: 'Signed the Code', key: 'checkin:signed-code', moments: ['checkin:signed-code'], source: 'owner' },
   { id: 'sq-hold-sixty', label: "We'll hold the $60", key: 'checkin:three-twenties', moments: ['checkin:three-twenties', 'hub:heard-hold-sixty'], source: 'owner' },
   { id: 'sq-fiddled-sleeve', label: 'Fiddled the sleeve', key: 'checkin:fiddled-sleeve', moments: ['checkin:fiddled-sleeve'], source: 'owner' },
   // Cog the motions
