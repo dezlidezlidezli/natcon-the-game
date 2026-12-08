@@ -71,7 +71,6 @@ export const MINIGAME_MOMENTS = {
     'hecs-best': 'Chanted "HECS is best"',
     shame: 'Chanted "SHAME!"',
     'unity-up': 'Chanted "Unity up!"',
-    'do-you-fight': 'Chanted "Do. You. Fight?"',
   },
   keytowel: {
     'both-returned': 'Handed back key AND towel',
@@ -207,7 +206,6 @@ export const BINGO_SQUARES = [
   { id: 'sq-which-left', label: 'Which Left?', key: 'hub:heard-which-left', moments: ['hub:heard-which-left', 'hub:heard-cog-table'], source: 'reported 2025' },
   { id: 'sq-why-though', label: 'Why is that though?', key: 'hub:heard-why-though', moments: ['hub:heard-why-though'], source: 'reported 2024' },
   { id: 'sq-second-flyer', label: 'Handed a second flyer', key: 'hub:heard-second-flyer', moments: ['hub:heard-second-flyer'], source: 'reported 2026' },
-  { id: 'sq-do-you-fight', label: 'Do. You. Fight?', key: 'chant:do-you-fight', moments: ['chant:do-you-fight'], source: 'reported 2025' },
   { id: 'sq-all-three', label: 'All three made it', key: 'hub:heard-all-three', moments: ['hub:heard-all-three', 'hub:heard-barely-meet'], source: 'reported 2026' },
   { id: 'sq-where-sorry', label: "Where's that, sorry?", key: 'hub:heard-where-sorry', moments: ['hub:heard-where-sorry'], source: 'invented' },
   { id: 'sq-sandwich', label: 'Is BizComm a sandwich?', key: 'hub:heard-eats-paper', moments: ['hub:heard-eats-paper'], source: 'owner' },

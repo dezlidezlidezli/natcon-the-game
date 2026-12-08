@@ -13,10 +13,11 @@ export const win: B = (s) => {
   const n = s.notes[s.next];
   if (!n) return [];
   // A fixed offset per note (from its tick), so the bot is deterministic: one in twenty is
-  // missed, a few are early or late.
+  // skipped, a few are early or late (inside the window).
   const h = Math.imul(n.tick + s.next * 31, 2654435761) >>> 0;
   const r = h % 20;
-  const off = r === 0 ? 30 : r < 5 ? -10 : r < 9 ? 6 : 0;
+  if (r === 0) return [];
+  const off = r < 5 ? -10 : r < 9 ? 6 : 0;
   return s.tick === n.tick + off ? TAP : [];
 };
 
@@ -26,13 +27,10 @@ export const perfect: B = (s) => {
   return n && s.tick === n.tick ? TAP : [];
 };
 
-/** Chants on the off-beat, every time: every word missed. Lapses. */
+/** Taps just before every word, outside its window: all strays. */
 export const fail: B = (s) => {
   const n = s.notes[s.next];
-  if (!n) return [];
-  const bar = s.bars[n.bar];
-  const half = bar ? Math.floor(bar.tpb / 2) : 18;
-  return s.tick === n.tick - half ? TAP : [];
+  return n && s.tick === n.tick - 18 ? TAP : [];
 };
 
 /** Hits every other word, dead on: a patchy bloc (about half the beats). */
@@ -47,4 +45,7 @@ export const idle: B = () => [];
 /** Random mashing. Used to check the sim never throws and spamming does not pay. */
 export const chaos: B = (_s, rng) => (rng.chance(0.25) ? TAP : []);
 
-export const bots = { win, perfect, half, fail, idle, chaos };
+/** Taps steadily every 0.6 s whatever the words are doing (the tester's masher). */
+export const masher: B = (s) => (s.tick % 36 === 0 ? TAP : []);
+
+export const bots = { win, perfect, half, fail, idle, chaos, masher };

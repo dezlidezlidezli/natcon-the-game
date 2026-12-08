@@ -1,22 +1,19 @@
 /**
  * X4 Chant-off view. A 3D paddock (the campus pipeline: big-head delegates, ink outlines, gum
- * trees, a fence) with a 2D layer on top: the volume tug bar, the chant banner, the beat lane with
- * one word bubble per beat, and the ring. Reads state only; rebuildable at any time.
+ * trees, a fence) with a deliberately bare 2D layer on top: the pinned instruction line, the beat
+ * lane with one word tile per spoken chunk arriving at the ring, and the tug bar (the one counter).
+ * Reads state only; rebuildable at any time.
  */
 import * as THREE from 'three';
 import { STAGE_W } from '../../sim/minigame';
 import type { FactionId } from '../../sim/ids';
-import { INK, LOOKS, PAL, drawText, fitText, textFits, fill, panel, sprite, drawSprite, textWidth, wrapText, type Ctx, type MinigameView, type ViewHost } from '../../view/kit';
+import { INK, LOOKS, PAL, drawText, fitText, fill, panel, sprite, drawSprite, textWidth, type Ctx, type MinigameView, type ViewHost } from '../../view/kit';
 import {
-  LowResPipeline, OUTLINE, TEX, box, col, gumTree, groundPlane, hex, makeCharacter, pixelPanel, propId, speechBubble, tex, youRing,
+  LowResPipeline, OUTLINE, TEX, box, col, gumTree, groundPlane, hex, makeCharacter, propId, tex,
   type Character, type GumTree, type Mouth,
 } from '../../view/render';
 import { noise, tone } from '../../audio/index';
-import { CHANT_LINES_UI, MINIGAMES } from '../../data/content/minigames';
-import {
-  LEAD_IN, barAt, chantBeats, chantText, factionTag, share,
-  type Bar, type ChantInput, type ChantState, type Note,
-} from './sim';
+import { barAt, factionTag, share, type Bar, type ChantInput, type ChantState, type Note } from './sim';
 
 /** Lane geometry (stage px). */
 const LANE_Y = 142;
@@ -27,8 +24,6 @@ const RING_R = 15;
 /** Height of the pinned one-line guide at the top of the stage. */
 const GUIDE_H = 14;
 const GUIDE_TEXT = 'Tap when each word hits the ring.';
-/** Ghost hand comes back after this long without a hit (ticks). */
-const GHOST_AFTER = 300;
 /** Your bloc's depth (m): near the camera, under the lane. */
 const ME_Z = 6.6;
 const ME_X = -0.45;
@@ -77,7 +72,6 @@ interface Scene3D {
   rivals: Character[];
   chair: Character;
   trees: GumTree[];
-  you: THREE.Mesh;
 }
 
 function buildScene(faction: FactionId, rivalF: FactionId, look: ViewHost['look'], seed: number): Scene3D {
@@ -111,7 +105,7 @@ function buildScene(faction: FactionId, rivalF: FactionId, look: ViewHost['look'
   const rivals: Character[] = [];
   const rx = [-2.4, -0.8, 0.8, 2.4];
   rx.forEach((x, i) => {
-    const c = makeCharacter({ kind: rivalF, seed: seed * 7 + i * 13 + 1, tag: i === 1 ? undefined : null });
+    const c = makeCharacter({ kind: rivalF, seed: seed * 7 + i * 13 + 1, tag: null });
     c.root.position.set(x, 0, -4.4 + (i % 2) * 0.5);
     c.root.rotation.y = -x * 0.06;
     scene.add(c.root);
@@ -119,7 +113,7 @@ function buildScene(faction: FactionId, rivalF: FactionId, look: ViewHost['look'
   });
 
   // Your bloc (near): you in front, two of yours behind.
-  const me = makeCharacter({ kind: faction, look, player: true, tag: { text: 'YOU', bg: PAL.you[0], fg: PAL.paper } });
+  const me = makeCharacter({ kind: faction, look, player: true, tag: null });
   me.root.position.set(ME_X, 0, ME_Z);
   scene.add(me.root);
   const mates: Character[] = [];
@@ -130,9 +124,6 @@ function buildScene(faction: FactionId, rivalF: FactionId, look: ViewHost['look'
     scene.add(c.root);
     mates.push(c);
   });
-  const you = youRing();
-  you.position.set(ME_X, you.position.y, ME_Z);
-  scene.add(you);
 
   // The chair, on the side, with papers.
   const chair = makeCharacter({ kind: 'secretariat', seed: 9, pose: 'papers', tag: null });
@@ -143,15 +134,13 @@ function buildScene(faction: FactionId, rivalF: FactionId, look: ViewHost['look'
   const camera = new THREE.PerspectiveCamera(40, 1, 0.5, 120);
   camera.position.set(0, 12.5, 19.5);
   camera.lookAt(0, 0.6, -1.2);
-  return { scene, camera, me, mates, rivals, chair, trees, you };
+  return { scene, camera, me, mates, rivals, chair, trees };
 }
 
 export function createChantView(host: ViewHost): MinigameView<ChantState, ChantInput> {
   let built: Scene3D | null = null;
   let builtFor = '';
   const mouths = new Map<Character, Mouth>();
-  const v = new THREE.Vector3();
-  const flavour = MINIGAMES.chant.flavour[host.faction];
 
   function scene3d(s: ChantState): Scene3D {
     const key = `${s.faction}:${s.rivalFaction}`;
@@ -172,16 +161,6 @@ export function createChantView(host: ViewHost): MinigameView<ChantState, ChantI
     });
   }
 
-  /** World object -> stage px. */
-  function toStage(obj: THREE.Object3D, cam: THREE.Camera): [number, number] {
-    const f = host.frame();
-    obj.getWorldPosition(v);
-    v.project(cam);
-    const x = ((v.x * 0.5 + 0.5) * f.world.W * f.world.s) / f.ui.s - f.stage.x;
-    const y = ((-v.y * 0.5 + 0.5) * f.world.H * f.world.s) / f.ui.s - f.stage.y;
-    return [Math.round(x), Math.round(y)];
-  }
-
   function setMouth(c: Character, m: Mouth): void {
     if (mouths.get(c) === m) return;
     mouths.set(c, m);
@@ -197,18 +176,6 @@ export function createChantView(host: ViewHost): MinigameView<ChantState, ChantI
       c.armL.rotation.x = 0;
     }
     c.body.position.y = 0.1 * p;
-  }
-
-  function lastRivalBeat(s: ChantState, now: number): number {
-    const bi = barAt(s, now);
-    for (let i = bi; i >= Math.max(0, bi - 1); i--) {
-      const b = s.bars[i] as Bar;
-      for (let k = chantBeats(b.rival) - 1; k >= 0; k--) {
-        const bt = b.tick + k * b.tpb;
-        if (bt <= now) return bt;
-      }
-    }
-    return -999;
   }
 
   function animate(sc: Scene3D, s: ChantState, now: number, t: number): void {
@@ -229,21 +196,14 @@ export function createChantView(host: ViewHost): MinigameView<ChantState, ChantI
     for (const g of sc.trees) g.update(t);
   }
 
-  function nameTag(ctx: Ctx, x: number, y: number, text: string, bg: string, fg: string): void {
-    const w = textWidth(text) + 6;
-    pixelPanel(ctx, x - (w >> 1), y - 13, w, 11, bg);
-    drawText(ctx, text, x - (w >> 1) + 3, y - 11, fg);
-    fill(ctx, x, y - 2, 1, 2, INK);
-  }
-
   // ------------------------------------------------------------------ 2D layer
 
-  /** The one progress counter: your share of the noise, number above the bar. */
+  /** The one progress counter: a tug between YOU (left) and the rival bloc (right), no numbers. */
   function volumeBar(ctx: Ctx, s: ChantState): void {
     const x = 4;
     const w = STAGE_W - 8;
-    const h = 10;
-    const y = 288 - h - 3;
+    const h = 15;
+    const y = 288 - h - 4;
     const sh = share(s);
     const mineC = LOOKS[s.faction].tag?.bg ?? PAL.you[1];
     const rivalC = s.faction === 'observer' ? PAL.path[2] : PAL.metal[1];
@@ -252,89 +212,79 @@ export function createChantView(host: ViewHost): MinigameView<ChantState, ChantI
     if (split > 0) fill(ctx, x + 1, y + 1, split, h - 2, mineC);
     fill(ctx, x + split, y, 1, h, INK);
     fill(ctx, x + (w >> 1), y + h - 3, 1, 2, INK); // majority mark
-    const label = `YOU ${Math.round(sh * 100)}%`;
-    drawText(ctx, label, x, y - 10, PAL.paper, { outline: INK });
+    drawText(ctx, 'YOU', x + 4, y + 4, PAL.paper, { outline: INK });
     const rt = factionTag(s.rivalFaction);
-    drawText(ctx, rt, x + w - textWidth(rt), y - 10, PAL.paper, { outline: INK });
+    drawText(ctx, rt, x + w - 4 - textWidth(rt), y + 4, PAL.paper, { outline: INK });
   }
 
-  function banner(ctx: Ctx, s: ChantState, now: number): void {
-    const n = s.notes[s.next];
-    const bi = n ? n.bar : barAt(s, now);
-    const bar = s.bars[bi];
-    if (!bar || s.finished) return;
-    const text = chantText(bar.mine);
-    const maxW = STAGE_W - 8;
-    let scale = 2;
-    let lines = wrapText(text, maxW, undefined, 2);
-    if (lines.length > 2 || !lines.every((l) => textFits(l, maxW, undefined, 2))) {
-      scale = 1;
-      lines = wrapText(text, maxW).map((l) => fitText(l, maxW));
-    }
-    const colr = PAL.paper;
-    const lh = scale === 2 ? 17 : 10;
-    const y0 = LANE_Y - 6 - lines.length * lh;
-    const hop = 0;
-    lines.forEach((l, i) => {
-      const w = textWidth(l) * scale;
-      drawText(ctx, l, (STAGE_W - w) >> 1, y0 + i * lh - hop, colr, { outline: INK, scale });
-    });
-  }
-
-  function lane(ctx: Ctx, s: ChantState, now: number, t: number, ringX: number, dir: number): void {
+  function lane(ctx: Ctx, s: ChantState, now: number, ringX: number, dir: number): void {
     // band
     ctx.fillStyle = PAL.ui.shade;
     ctx.fillRect(-60, LANE_Y, STAGE_W + 120, LANE_H);
     fill(ctx, -60, LANE_Y - 1, STAGE_W + 120, 1, INK);
     fill(ctx, -60, LANE_Y + LANE_H, STAGE_W + 120, 1, INK);
     const xAt = (tick: number): number => Math.round(ringX + dir * (tick - now) * SPEED);
-    // beat marks: a short tick on every beat, a dot where the beat is silent
+    // beat marks: a short tick on every beat
     const b0 = Math.max(0, barAt(s, now) - 1);
     for (let i = b0; i < Math.min(s.bars.length, b0 + 4); i++) {
       const b = s.bars[i] as Bar;
-      for (let k = 0; k < 4; k++) {
+      for (let k = 0; k * b.tpb < b.len; k++) {
         const bt = b.tick + k * b.tpb;
         const x = xAt(bt);
         if (x < -10 || x > STAGE_W + 10 || bt >= s.end) continue;
         fill(ctx, x, LANE_Y + 1, 1, 3, PAL.path[0]);
         fill(ctx, x, LANE_Y + LANE_H - 4, 1, 3, PAL.path[0]);
-        if (k >= b.count) fill(ctx, x - 1, LANE_MID - 1, 3, 3, PAL.path[0]);
       }
     }
-    // the ring (static)
-    disc(ctx, ringX, LANE_MID, RING_R - 2, PAL.ui.chip);
-    ring(ctx, ringX, LANE_MID, RING_R, INK, 1);
-    ring(ctx, ringX, LANE_MID, RING_R - 1, PAL.marker[1], 2);
+    // the ring reacts to every tap: a quick swell, gold for a clean word, red for a stray
+    const age = now - s.lastTap;
+    const pulse = age >= 0 && age < 10 ? Math.round(4 * (1 - age / 10)) : 0;
+    const hitNow = pulse > 0 && s.lastHitTick === s.lastTap;
+    const strayNow = pulse > 0 && s.lastStrayTick === s.lastTap;
+    const R = RING_R + pulse;
+    if (hitNow) disc(ctx, ringX, LANE_MID, R + 2, PAL.paper);
+    disc(ctx, ringX, LANE_MID, R - 2, hitNow ? PAL.marker[1] : PAL.ui.chip);
+    ring(ctx, ringX, LANE_MID, R, INK, 1);
+    ring(ctx, ringX, LANE_MID, R - 1, strayNow ? PAL.flyer[0] : PAL.marker[1], 2);
     ring(ctx, ringX, LANE_MID, RING_R - 3, INK, 1);
     // notes: the passed ones first, then the pending ones from the far end in
     const lo = Math.max(0, s.next - 6);
     const hi = Math.min(s.notes.length, s.next + 6);
     for (let i = hi - 1; i >= lo; i--) {
       const n = s.notes[i] as Note;
+      const a = now - n.at;
       if (n.res === 1 || n.res === 2) {
-        const a = now - n.at;
-        if (a < 20) drawText(ctx, '✓', ringX - 2, LANE_MID - 3, PAL.ui.note);
+        // hit: the tile pops in gold on the ring, then is gone
+        if (a < 26) bubble(ctx, n, n.text, ringX, 'hit', -Math.min(4, Math.round(a / 2)));
         continue;
       }
-      const x = xAt(n.tick);
-      const bw = bubbleW(n.text, n.bonus);
+      // miss: the tile greys and drops out of the lane
+      if (n.res === 3 && a > 36) continue;
+      const x = n.res === 3 ? ringX : xAt(n.tick);
+      // Close notes (custom rhythms) get their label shortened so bubbles never overlap.
+      const prev = s.notes[i - 1];
+      const nxt = s.notes[i + 1];
+      const gap = Math.min(prev ? n.tick - prev.tick : 999, nxt ? nxt.tick - n.tick : 999);
+      const label = fitText(n.text, Math.max(16, Math.floor(gap * SPEED) - 16));
+      const bw = bubbleW(label, n.bonus);
       if (x - bw / 2 < 1 || x + bw / 2 > STAGE_W - 1) continue;
-      bubble(ctx, n, x, n.res === 3, i === s.next, t);
+      bubble(ctx, n, label, x, n.res === 3 ? 'missed' : i === s.next ? 'next' : 'idle', n.res === 3 ? Math.min(14, Math.round(a * 0.6)) : 0);
     }
   }
 
-  function bubble(ctx: Ctx, n: Note, x: number, missed: boolean, next: boolean, t: number): void {
-    const w = bubbleW(n.text, n.bonus);
+  function bubble(ctx: Ctx, n: Note, label: string, x: number, look: 'idle' | 'next' | 'hit' | 'missed', dy: number): void {
+    const missed = look === 'missed';
+    const next = look === 'next';
+    const w = bubbleW(label, n.bonus);
     const h = 24;
-    const x0 = Math.round(x - w / 2);
-    const y0 = LANE_MID - (h >> 1);
-    const bg = missed ? PAL.metal[1] : PAL.paper;
+    const x0 = Math.max(1, Math.min(STAGE_W - 1 - w, Math.round(x - w / 2)));
+    const y0 = LANE_MID - (h >> 1) + dy;
+    const bg = missed ? PAL.metal[1] : look === 'hit' ? PAL.marker[1] : PAL.paper;
     if (next) panel(ctx, { x: x0 - 2, y: y0 - 2, w: w + 4, h: h + 4 }, PAL.marker[1]);
     panel(ctx, { x: x0, y: y0, w, h }, bg, { hi: missed ? PAL.metal[2] : PAL.path[3], lo: missed ? PAL.metal[0] : PAL.path[1] });
-    const tw = textWidth(n.text) + (n.bonus ? textWidth(' x3') : 0);
-    const tx = drawText(ctx, n.text, x0 + Math.round((w - tw) / 2), y0 + 8, missed ? PAL.metal[0] : INK);
+    const tw = textWidth(label) + (n.bonus ? textWidth(' x3') : 0);
+    const tx = drawText(ctx, label, x0 + Math.round((w - tw) / 2), y0 + 8, missed ? PAL.metal[0] : INK);
     if (n.bonus) drawText(ctx, ' x3', x0 + Math.round((w - tw) / 2) + tx, y0 + 8, missed ? PAL.metal[0] : PAL.ui.accentDark);
-    void t;
     if (missed) fill(ctx, x0 + 3, y0 + 11, w - 6, 1, PAL.metal[0]);
   }
 
@@ -342,31 +292,40 @@ export function createChantView(host: ViewHost): MinigameView<ChantState, ChantI
     return Math.max(30, textWidth(text) + (bonus ? textWidth(' x3') : 0) + 10);
   }
 
-  function judgeLine(ctx: Ctx, s: ChantState, now: number, ringX: number, dir: number): void {
+  /** One short verdict per word, above the ring, one at a time. */
+  function verdict(ctx: Ctx, s: ChantState, now: number, ringX: number): void {
+    if (!s.judge || s.finished) return;
     const age = now - s.judgeTick;
-    const y = LANE_Y + LANE_H + 4;
-    if (s.judge && age < 45) {
-      if (ghostOn(s, now)) return;
-      const [text, c] = s.judge === 'perfect' ? ['Loud!', PAL.paper] : s.judge === 'good' ? ['Good', PAL.paper] : ['Missed it', PAL.flyer[0]];
-      const w = textWidth(text);
-      const x = dir > 0 ? Math.max(2, ringX - RING_R) : Math.min(STAGE_W - 2 - w, ringX + RING_R - w);
-      drawText(ctx, text, x, y, c, { outline: INK });
+    if (s.judge === 'stray') {
+      // a small red "-1" by the ring, drifting up
+      if (age < 30) drawText(ctx, '-1', ringX + RING_R + 4, LANE_Y - 10 - Math.min(6, age >> 2), PAL.flyer[0], { outline: INK });
+      return;
     }
+    if (age >= 36) return;
+    const text = s.judge === 'perfect' ? 'Nice' : s.judge === 'early' ? 'Early' : s.judge === 'late' ? 'Late' : 'Miss';
+    const c = s.judge === 'miss' ? PAL.metal[2] : s.judge === 'perfect' ? PAL.marker[1] : PAL.paper;
+    const w = textWidth(text) * 2;
+    const x = Math.max(2, Math.min(STAGE_W - 2 - w, ringX - (w >> 1)));
+    drawText(ctx, text, x, LANE_Y - 22, c, { outline: INK, scale: 2 });
   }
 
-  function ghostOn(s: ChantState, now: number): boolean {
-    if (s.finished) return false;
-    return s.lastTap < 0 || now - Math.max(s.lastHitTick, s.lastTap) > GHOST_AFTER;
+  /** The ghost hand shows until the first word lands, then never again. */
+  function ghostOn(s: ChantState): boolean {
+    return s.tick > 0 && !s.finished && s.perfect + s.good === 0;
   }
 
-  function ghost(ctx: Ctx, s: ChantState, now: number, ringX: number): void {
-    if (!ghostOn(s, now)) return;
+  /** Beside the ring (below it, never over the arriving tile), pressing on each word. */
+  function ghost(ctx: Ctx, s: ChantState, now: number, ringX: number, dir: number): void {
+    if (!ghostOn(s)) return;
     const n = s.notes[s.next];
     if (!n) return;
-    const d = n.tick - now;
-    const down = Math.abs(d) <= 4;
-    drawSprite(ctx, HAND, ringX - 7, LANE_MID + 2 + (down ? 0 : 5), { scale: 2 });
-    if (down) drawText(ctx, 'Tap!', ringX + 14, LANE_MID + 14, PAL.paper, { outline: INK });
+    const down = Math.abs(n.tick - now) <= 4;
+    const y = LANE_Y + LANE_H + 4 + (down ? 0 : 4);
+    drawSprite(ctx, HAND, ringX - 12, y, { scale: 2 });
+    if (down) {
+      const w = textWidth('Tap!');
+      drawText(ctx, 'Tap!', dir > 0 ? ringX + 16 : ringX - 16 - w, y + 8, PAL.paper, { outline: INK });
+    }
   }
 
   /** The instruction, pinned for the whole round, with a little ring + bubble picture. */
@@ -377,14 +336,6 @@ export function createChantView(host: ViewHost): MinigameView<ChantState, ChantI
     fill(ctx, 16, 4, 7, 7, PAL.paper);
     fill(ctx, 16, 4, 7, 1, INK);
     drawText(ctx, GUIDE_TEXT, 27, 3, PAL.paper);
-  }
-
-  function caption(ctx: Ctx, text: string): void {
-    const lines = wrapText(text, 160);
-    const h = lines.length * 10 + 6;
-    const y = 288 - h - 3;
-    panel(ctx, { x: 4, y, w: 172, h }, PAL.ui.chip, { hi: PAL.ui.chipHi });
-    lines.forEach((l, i) => drawText(ctx, l, 9, y + 4 + i * 10, PAL.paper));
   }
 
   return {
@@ -407,34 +358,21 @@ export function createChantView(host: ViewHost): MinigameView<ChantState, ChantI
       const ringX = left ? STAGE_W - 34 : 34;
       const dir = left ? -1 : 1;
 
-      // tags and bubbles over the 3D
-      const [mx, my] = toStage(sc.me.anchor, sc.camera);
-      nameTag(ctx, mx, Math.max(my, LANE_Y + LANE_H + 28), 'YOU', PAL.you[0], PAL.paper);
-      const lead = sc.rivals[1] as Character;
-      const [rx, ry] = toStage(lead.anchor, sc.camera);
-      const bar = s.bars[barAt(s, now)];
-      if (bar && !s.finished && now >= LEAD_IN - 40) {
-        const nextBar = s.bars[barAt(s, now) + 1];
-        if (nextBar?.bonus && now >= bar.tick) {
-          const [cx, cy] = toStage(sc.chair.anchor, sc.camera);
-          speechBubble(ctx, CHANT_LINES_UI.call, cx, cy, 90, { W: STAGE_W });
-        } else if (now - lastRivalBeat(s, now) < bar.tpb * 1.5) {
-          speechBubble(ctx, chantText(bar.rival), rx, ry, 120, { W: STAGE_W });
-        }
-      }
-
-      guide(ctx);
-      banner(ctx, s, now);
-      lane(ctx, s, now, t, ringX, dir);
-      judgeLine(ctx, s, now, ringX, dir);
-      ghost(ctx, s, now, ringX);
-      if (s.tick < 230) caption(ctx, flavour);
-      else volumeBar(ctx, s);
+      // Only the instruction line, the lane (ring + word tiles) and the tug bar.
+      // (not over the intro card or the countdown, nor under the result card)
+      if (s.tick > 0 && !s.finished && s.perfect + s.good === 0) guide(ctx); // learned after the first word
+      lane(ctx, s, now, ringX, dir);
+      verdict(ctx, s, now, ringX);
+      ghost(ctx, s, now, ringX, dir);
+      volumeBar(ctx, s);
     },
 
     fx(name, data) {
-      if (name === 'good' || name === 'tap') {
+      if (name === 'good') {
         noise({ dur: 0.12, freq: data?.bonus ? 1400 : 900, q: 1.4, gain: 0.22 });
+        tone({ freq: 660, dur: 0.07, gain: 0.12 });
+      } else if (name === 'stray') {
+        noise({ dur: 0.09, freq: 160, q: 0.8, gain: 0.3 }); // a dull thud
       } else if (name === 'call') {
         host.kit.cue('gavel');
       } else if (name === 'sixseven') {

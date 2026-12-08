@@ -467,7 +467,7 @@ export interface ChantLine {
 
 /**
  * Only real, clean chants verbatim ("HECS is best", "Student Unity Forever", "SHAME!",
- * "Unity up!", "Six seven!", "Why is that though?"), plus "<faction> up!" calls built on the
+ * "Unity up!", "Six seven!"), plus "<faction> up!" calls built on the
  * reported 2025 "[faction] up" voting call. Nothing else is presented as a real chant.
  */
 export const CHANT_LINES = [
@@ -476,7 +476,6 @@ export const CHANT_LINES = [
   { id: 'unity-up', text: 'Unity up!', beats: 3, faction: 'unity', source: 'reported 2025' },
   { id: 'shame', text: 'SHAME!', beats: 1, source: 'reported 2025' },
   { id: 'shame-3', text: 'SHAME! SHAME! SHAME!', beats: 3, source: 'reported 2025' },
-  { id: 'why-though', text: 'Why is that though?', beats: 4, faction: 'salt', source: 'reported 2024' },
   { id: 'six-seven', text: 'Six seven!', beats: 2, source: 'reported 2025' },
   { id: 'left-up', text: 'Left up!', beats: 2, faction: 'left', source: 'reported 2025' },
   { id: 'grassroots-up', text: 'Grassroots up!', beats: 3, faction: 'grassroots', source: 'reported 2025' },
@@ -484,14 +483,13 @@ export const CHANT_LINES = [
   { id: 'observers-up', text: 'Observers... up?', beats: 3, faction: 'observer', source: 'invented' },
   { id: 'no-comment', text: 'No comment!', beats: 3, faction: 'media', source: 'invented' },
   { id: 'libs-up', text: 'Libs up!', beats: 2, faction: 'liberal', source: 'invented' },
-  { id: 'do-you-fight', text: 'Do. You. Fight?', beats: 3, faction: 'salt', source: 'reported 2025' },
 ] as const satisfies readonly ChantLine[];
 
 /** Lead chant per faction (your faction's line leads). */
 export const CHANT_LEAD = {
   unity: 'unity-forever',
   left: 'left-up',
-  salt: 'why-though',
+  salt: 'shame-3',
   grassroots: 'grassroots-up',
   regional: 'indies-up',
   observer: 'observers-up',
