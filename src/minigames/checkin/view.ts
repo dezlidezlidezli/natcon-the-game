@@ -10,6 +10,7 @@ import {
   GROUND, LowResPipeline, OUTLINE, TEX, blobShadow, box, col, decalTex, drawTags, flat, groundPlane, gumTree, hex, makeCharacter,
   propId, rect, signBoard, tex, type Character, type GumTree, type PixelLayer, type TagItem,
 } from '../../view/render';
+import { mergeStatic } from '../../view/render/props';
 import {
   INSTRUCTION, LAYOUT, OUTRO_TICKS, centre, currentRequest, isClutter, target, isCorrect, nextTouch, showDemo, showHint,
   type CheckinInput, type CheckinState, type Item, type ItemKind,
@@ -293,12 +294,14 @@ export function createCheckinView(host: ViewHost): MinigameView<CheckinState, Ch
   grass.position.z = -20;
   scene.add(grass);
   const lineMat = flat({ color: hex(PAL.paper) });
+  const lines = new THREE.Group();
   for (let i = -4; i <= 4; i++) {
     if (Math.abs(i) <= 1) continue;
-    const l = box(0.12, 0.01, 4.2, lineMat, i * 2.6, 0.02, 5.8);
-    l.userData.noMask = true;
-    scene.add(l);
+    box(0.12, 0.01, 4.2, lineMat, i * 2.6, 0.02, 5.8, lines);
   }
+  mergeStatic(lines); // one draw call for the bay lines (performance budget)
+  lines.traverse((o) => (o.userData.noMask = true));
+  scene.add(lines);
   const trees: GumTree[] = [];
   for (const [x, z, s] of [[-6, -8, 1.3], [-1.5, -10, 1.1], [4, -9, 1.4], [8.5, -7, 1.2], [-9.5, -5, 1.1]] as const) {
     const g = gumTree(Math.abs(Math.round(x * 13 + z)) + 3, s);
@@ -312,6 +315,7 @@ export function createCheckinView(host: ViewHost): MinigameView<CheckinState, Ch
     box(1.8, 0.7, 3.6, col(c), 0, 0.55, 0, car);
     box(1.6, 0.55, 1.9, col(PAL.glass[1]), 0, 1.15, -0.2, car);
     for (const sx of [-0.8, 0.8]) for (const sz of [-1.1, 1.1]) box(0.25, 0.5, 0.6, col(INK), sx, 0.25, sz, car);
+    mergeStatic(car);
     LowResPipeline.mark(car, propId(), OUTLINE.prop);
     car.add(blobShadow(1.2, 2));
     car.position.set(x, 0, -4.8);
@@ -347,9 +351,11 @@ export function createCheckinView(host: ViewHost): MinigameView<CheckinState, Ch
   box(0.42, 0.16, 0.3, col(PAL.metal[1]), -1.45, 1.06, -0.2, desk);
   box(0.36, 0.1, 0.3, col(PAL.you[1]), 1.5, 1.03, -0.22, desk);
   for (let i = 0; i < 3; i++) box(0.5, 0.09, 0.36, col(i % 2 ? PAL.paper : PAL.flyer[2]), 1.0, 1.03 + i * 0.09, -0.25, desk);
+  mergeStatic(desk);
   LowResPipeline.mark(desk, propId(), OUTLINE.prop);
   desk.add(blobShadow(1.6, 0.7));
   tent.add(desk);
+  mergeStatic(tent);
   for (const c of tent.children) if (c !== desk && !c.userData.mask) LowResPipeline.mark(c, propId(), OUTLINE.prop);
   scene.add(tent);
 
@@ -438,6 +444,8 @@ export function createCheckinView(host: ViewHost): MinigameView<CheckinState, Ch
 
   /** One quiet line pinned at the top: the instruction (or what you are handed) and the n/3 counter. */
   function drawBanner(ctx: Ctx, s: Readonly<CheckinState>): void {
+    // Hidden once the round ends: the result card takes over.
+    if (s.phase === 'done') return;
     const b = LAYOUT.banner;
     panel(ctx, { x: b.x - 2, y: b.y, w: b.w + 4, h: b.h }, PAL.paper, { border: INK, lo: PAL.path[1] });
     const cnt = `${s.progress}/3`;
@@ -527,18 +535,32 @@ export function createCheckinView(host: ViewHost): MinigameView<CheckinState, Ch
     arrowDown(ctx, Math.round(gp.x), Math.round(next.y - 5));
   }
 
+  /** The ghost hand. On the very first item, before any touch, it shows both moves in turn:
+   * slide the top thing off the pile, then drag the $50 to the desk. Otherwise, the next move. */
   function drawGhost(ctx: Ctx, s: Readonly<CheckinState>, t: number): void {
     if (!showDemo(s)) return;
     const next = nextTouch(s);
     if (!next) return;
     const tg = target(s);
-    const a = tg ? centre(tg) : centre(next);
-    const toDesk = isCorrect(s, next);
-    const b = toDesk ? centre(LAYOUT.desk) : { x: a.x < 90 ? -6 : 186, y: a.y - 18 };
-    const cyc = (t % 1.6) / 1.6;
+    const aside = (it: Item): { x: number; y: number } => ({ x: centre(it).x < 90 ? -6 : 186, y: centre(it).y - 18 });
+    const legs: { it: Item; a: { x: number; y: number }; b: { x: number; y: number } }[] = [];
+    const press = tg ? centre(tg) : centre(next);
+    if (isCorrect(s, next)) legs.push({ it: next, a: press, b: centre(LAYOUT.desk) });
+    else {
+      legs.push({ it: next, a: press, b: aside(next) });
+      if (tg && s.reqIdx === 0 && s.touches === 0) legs.push({ it: tg, a: centre(tg), b: centre(LAYOUT.desk) });
+    }
+    const period = 1.8;
+    const leg = legs[Math.floor(t / period) % legs.length]!;
+    const { a, b, it } = leg;
+    const cyc = (t % period) / period;
     const f = cyc < 0.2 ? 0 : cyc > 0.8 ? 1 : (cyc - 0.2) / 0.6;
     const p = { x: a.x + (b.x - a.x) * f, y: a.y + (b.y - a.y) * f };
-    // dotted path, then the hand (pressing = shifted down a pixel)
+    // a faint copy of the thing being moved, then the dotted path and the hand
+    ctx.save();
+    ctx.globalAlpha = 0.55;
+    drawItem(ctx, it.kind, Math.round(p.x - it.w / 2), Math.round(p.y - it.h / 2), it.w, it.h, { faction: factionShirt });
+    ctx.restore();
     const n = Math.max(2, Math.round(Math.hypot(b.x - a.x, b.y - a.y) / 5));
     for (let i = 0; i <= n; i++) {
       const q = { x: a.x + ((b.x - a.x) * i) / n, y: a.y + ((b.y - a.y) * i) / n };
@@ -563,10 +585,10 @@ export function createCheckinView(host: ViewHost): MinigameView<CheckinState, Ch
 
   /** Outro: the lanyard, then the key, then the towel, one at a time on the desk. */
   function drawOutro(ctx: Ctx, s: Readonly<CheckinState>): void {
-    if (s.phase !== 'outro' && s.phase !== 'done') return;
+    if (s.phase !== 'outro') return;
     const d = LAYOUT.desk;
     const i = outroIndex(s);
-    const age = s.phase === 'done' ? OUTRO_TICKS : s.phaseTick - (i * OUTRO_TICKS) / 3;
+    const age = s.phaseTick - (i * OUTRO_TICKS) / 3;
     const drop = host.settings.reduceMotion ? 0 : Math.max(0, 8 - age);
     const w = 60;
     const h = 40;

@@ -78,7 +78,7 @@ describe('checkin sim', () => {
   it('idling lapses after the full round', () => {
     const run = runHeadless(checkinSim, { seed: 4 });
     expect(run.result.grade).toBe('lapsed');
-    expect(Math.round(run.seconds)).toBe(75);
+    expect(Math.round(run.seconds)).toBe(60);
     expect(run.result.moments).toContain('checkin:late');
   });
 
@@ -188,7 +188,7 @@ describe('checkin sim', () => {
 
   it('extra time stretches the clock by half', () => {
     const run = runHeadless(checkinSim, { seed: 5, extraTime: true });
-    expect(run.seconds).toBeCloseTo(112.5, 0);
+    expect(run.seconds).toBeCloseTo(90, 0);
   });
 
   it('survives random input on many seeds', () => {
@@ -221,9 +221,9 @@ describe('checkin sim', () => {
     const grades = new Set<string>();
     for (const bot of [bots.win, bots.twenties, bots.fail]) grades.add(runHeadless(checkinSim, { seed: 1, bot }).result.grade);
     // A dawdler: waits, offers the wrong notes, then digs properly.
-    const slow: B = (s, rng, tick) => (tick < 30 * 60 ? (s.mistakes < 2 ? bots.fail(s, rng, tick) : []) : bots.win(s, rng, tick));
+    const slow: B = (s, rng, tick) => (tick < 22 * 60 ? (s.mistakes < 2 ? bots.fail(s, rng, tick) : []) : bots.win(s, rng, tick));
     grades.add(runHeadless(checkinSim, { seed: 1, bot: slow }).result.grade);
-    const slower: B = (s, rng, tick) => (tick < 52 * 60 ? (s.mistakes < 2 ? bots.fail(s, rng, tick) : []) : bots.win(s, rng, tick));
+    const slower: B = (s, rng, tick) => (tick < 40 * 60 ? (s.mistakes < 2 ? bots.fail(s, rng, tick) : []) : bots.win(s, rng, tick));
     grades.add(runHeadless(checkinSim, { seed: 1, bot: slower }).result.grade);
     expect([...grades].sort()).toEqual(['amended', 'carried', 'lapsed', 'unanimous']);
   });

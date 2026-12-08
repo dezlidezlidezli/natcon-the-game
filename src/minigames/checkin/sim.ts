@@ -32,13 +32,13 @@ export type CheckinInput =
 
 // ---------------------------------------------------------------- tuning
 
-export const ROUND_SECONDS = 75;
+export const ROUND_SECONDS = 60;
 export const PENALTY_SECONDS = 2;
 /** No time penalties in the first seconds (the guide: the first 10 seconds are easy). */
 export const GRACE_SECONDS = 10;
 /** Pause after a correct hand-over before the next dig. */
 export const BEAT_TICKS = 50;
-export const OUTRO_TICKS = 110;
+export const OUTRO_TICKS = 150;
 /** Seconds into a dig before the buried target gets a hint outline. */
 export const HINT_SECONDS = 6;
 export const GOAL = 3;
@@ -214,7 +214,8 @@ function loadDig(s: CheckinState, ctx: MinigameContext): void {
       : req === 'id' ? ['id', 'sleeve', 'buspass']
         : ['code', 'code-blank'];
   const pool = rng.shuffle(CLUTTER_KINDS);
-  const tops: ItemKind[] = req === 'id' ? ['flavour', ...pool.slice(0, 3)] : pool.slice(0, req === 'fifty' ? 3 : 4);
+  // Shallow piles (a typical round is 35-45 s): two or three things on top.
+  const tops: ItemKind[] = req === 'id' ? ['flavour', ...pool.slice(0, 1)] : pool.slice(0, 2);
   const order = rng.shuffle([0, 1, 2, 3]);
   s.items = [];
   s.nextZ = 0;
@@ -677,7 +678,7 @@ function winQuip(s: Readonly<CheckinState>): string {
   return name ? `Found the fifty under the ${name}. Classic hiding spot.` : 'Handed over the fifty. It was even a real one.';
 }
 
-export const GRADE_AT = [300, 550, 680] as const;
+export const GRADE_AT = [300, 500, 660] as const;
 
 export function resultCheckin(s: Readonly<CheckinState>): MinigameResult {
   const score = liveScore(s);
