@@ -5,15 +5,14 @@
  * Reads state; never mutates it. Rebuildable at any time from state.
  */
 import * as THREE from 'three';
-import { STAGE_W, STEP_HZ } from '../../sim/minigame';
-import type { FactionId } from '../../sim/ids';
+import { STEP_HZ } from '../../sim/minigame';
 import {
   INK, PAL, drawText, fill, line, panel, sprite, drawSprite, textWidth,
   type Ctx, type MinigameView, type Rect, type ViewHost,
 } from '../../view/kit';
 import {
-  LOOKS, LowResPipeline, OUTLINE, TEX, blobShadow, box, col, decalTex, groundPlane, makeCharacter, propId, rect,
-  step, tex, worldTex, pixelPanel, hex, type Character,
+  LowResPipeline, OUTLINE, TEX, blobShadow, box, col, decalTex, groundPlane, makeCharacter, propId, rect,
+  step, tex, worldTex, hex, type Character,
 } from '../../view/render';
 import { noise, tone } from '../../audio/index';
 import {
@@ -226,7 +225,8 @@ export function createCogView(host: ViewHost): MinigameView<CogState, CogInput> 
 
   /** A motion sheet: paper, a colour tab, two short words. */
   function sheet(ctx: Ctx, r: Rect, sh: Sheet, o: { lift?: boolean; dim?: boolean } = {}): void {
-    const tab = TAB[sh.colour] as { c: string; d: string };
+    // No colour stripe: card colours never matched the signs and misled (blind test). Neutral header.
+    const tab = { c: PAL.path[2], d: PAL.path[1] };
     if (o.lift) fill(ctx, r.x + 3, r.y + 4, r.w, r.h, PAL.ui.shade);
     panel(ctx, r, o.dim ? PAL.path[1] : PAL.paper, { border: INK, lo: PAL.path[1] });
     fill(ctx, r.x + 1, r.y + 1, r.w - 2, 8, tab.c);
@@ -266,17 +266,6 @@ export function createCogView(host: ViewHost): MinigameView<CogState, CogInput> 
     }
   }
 
-  function nameTag(ctx: Ctx, faction: FactionId, x: number, y: number): void {
-    const base = LOOKS[faction].tag;
-    if (!base) return;
-    // Neutral tags (dark chip, light text): the only colour that matters is the placard's.
-    const tg = { ...base, bg: PAL.ui.chip, fg: PAL.paper };
-    y = Math.max(LAYOUT.guide.h + 2, Math.min(200, y));
-    const w = textWidth(tg.text) + 6;
-    const bx = Math.max(1, Math.min(STAGE_W - w - 1, x - (w >> 1)));
-    pixelPanel(ctx, bx, y, w, 11, tg.bg);
-    drawText(ctx, tg.text, bx + 3, y + 2, tg.fg);
-  }
 
   function marquee(ctx: Ctx, r: Rect, t: number, c: string = PAL.marker[2]): void {
     const rate = host.settings.reduceMotion ? 2 : 4;
@@ -313,27 +302,20 @@ export function createCogView(host: ViewHost): MinigameView<CogState, CogInput> 
       const cx = g.x + 27 + (LAYOUT.cog.x - g.x - 27) * k;
       const cy = g.y + 27 + (LAYOUT.cog.y - g.y - 27) * k;
       panel(ctx, { x: Math.round(cx - w / 2), y: Math.round(cy - h / 2), w, h }, PAL.paper, { border: INK });
-      fill(ctx, Math.round(cx - w / 2) + 1, Math.round(cy - h / 2) + 1, w - 2, Math.max(1, Math.round(8 * (1 - k))), (TAB[g.sheet.colour] as { c: string }).c);
-    } else if (g.kind === 'merge') {
-      if (age > 8) return;
-      sheet(ctx, { ...r0, x: Math.round(r0.x), y: Math.round(r0.y - age) }, g.sheet, { dim: true });
-    } else {
-      // recycle / clear: slide down out of the tray
-      const y = Math.round(g.y + age * age * 0.6);
-      if (y > 300) return;
-      sheet(ctx, { ...r0, y }, g.sheet, { dim: g.kind === 'recycle' });
     }
+    // recycle / clear: not drawn. The slot's next card is already there, and two cards in one
+    // slot read as a duplicate (blind test).
+    void r0;
   }
 
   /** The pinned guide: a tiny sheet -> cog picture and one line, the whole round. */
   function guideBar(ctx: Ctx, s: Readonly<CogState>): void {
     const g = LAYOUT.guide;
     panel(ctx, { x: g.x - 10, y: g.y, w: g.w + 20, h: g.h }, PAL.ui.chip, { border: INK, hi: PAL.ui.chipHi });
-    const want = s.seats.find((x) => !x.filled);
-    const tab = TAB[want ? want.colour : 0] as { c: string; d: string };
+    void s;
     // mini sheet
     panel(ctx, { x: 4, y: 3, w: 9, h: 10 }, PAL.paper, { border: INK });
-    fill(ctx, 5, 4, 7, 3, tab.c);
+    fill(ctx, 5, 4, 7, 3, PAL.path[2]);
     drawText(ctx, '▶', 15, 4, PAL.marker[2]);
     // mini cog
     disc(ctx, 27, 8, 5, INK);
@@ -381,7 +363,6 @@ export function createCogView(host: ViewHost): MinigameView<CogState, CogInput> 
       const st = s.seats[i];
       if (!st) return;
       const head = toStage(c.anchor);
-      nameTag(ctx, st.faction, head.x, head.y - 6);
       placard(ctx, s, i, head.x, head.y - 6);
     });
 
@@ -390,7 +371,7 @@ export function createCogView(host: ViewHost): MinigameView<CogState, CogInput> 
     const cogX = LAYOUT.cog.x;
     const cogY = LAYOUT.cog.y;
     const hover = s.grab && inCog(s.grab);
-    const spin = signing ? Math.floor(s.phaseTick / 4) : filled;
+    const spin = filled;
     const g = gear(spin);
     if (hover) disc(ctx, cogX, cogY, R + 10, PAL.marker[2]);
     drawSprite(ctx, g, cogX - (g.width >> 1), cogY - (g.height >> 1));
@@ -422,17 +403,6 @@ export function createCogView(host: ViewHost): MinigameView<CogState, CogInput> 
       });
     }
 
-    // ---- the one counter (left of the cog, below the left delegate)
-    const cr = { x: 3, y: 146, w: 42, h: 44 };
-    panel(ctx, cr, PAL.ui.chip, { border: INK, hi: PAL.ui.chipHi });
-    drawText(ctx, 'COGS', cr.x + 9, cr.y + 4, PAL.marker[2]);
-    const goal = `${s.cogs}/${GOAL}`;
-    const gw = textWidth(goal) * 2;
-    drawText(ctx, goal, cr.x + Math.round((cr.w - gw) / 2), cr.y + 15, s.cogs >= GOAL ? PAL.flyer[4] : PAL.paper, { scale: 2 });
-    // three pips, one per cog
-    for (let k = 0; k < GOAL; k++) {
-      fill(ctx, cr.x + 5 + k * 11, cr.y + 33, 10, 6, k < s.cogs ? PAL.flyer[4] : PAL.metal[0]);
-    }
     // ---- the tray
     for (const gh of s.ghosts) if (gh.kind !== 'cog') drawGhost(ctx, s, gh);
     // Help (static outline + ghost hand): once at the start until the first touch, then only
@@ -444,11 +414,17 @@ export function createCogView(host: ViewHost): MinigameView<CogState, CogInput> 
       if (!sh || s.grab?.slot === i) continue;
       const r = sheetRect(s, i, sh);
       sheet(ctx, r, sh);
-      // life left: a draining bar under the words; blinks near the end
-      const left = 1 - sh.age / sh.life;
-      const bw = Math.round((r.w - 8) * left);
-      fill(ctx, r.x + 4, r.y + r.h - 6, r.w - 8, 3, PAL.path[1]);
-      fill(ctx, r.x + 4, r.y + r.h - 6, bw, 3, left < 0.25 ? PAL.ui.bad : PAL.metal[0]);
+      // a wrong sheet: small red X in the card's corner for half a second (no screen shake)
+      if (s.nudge.bad && s.nudge.slot === i && s.tick - s.nudge.tick < 30) {
+        const cx = r.x + r.w - 9;
+        const cy = r.y + r.h - 10;
+        disc(ctx, cx, cy, 6, INK);
+        disc(ctx, cx, cy, 5, PAL.ui.bad);
+        for (let d = -2; d <= 2; d++) {
+          fill(ctx, cx + d, cy + d, 1, 1, PAL.paper);
+          fill(ctx, cx + d, cy - d, 1, 1, PAL.paper);
+        }
+      }
       if (hint && wanted(s, sh)) marquee(ctx, r, t);
     }
     // sheets flying into the cog
@@ -504,8 +480,9 @@ export function createCogView(host: ViewHost): MinigameView<CogState, CogInput> 
         if (now - lastCopy > 0.5) noise({ dur: 0.18, freq: 900, q: 1.4, gain: 0.04 });
         lastCopy = now;
       } else if (name === 'drop') {
+        // Just a tap cue and the card's wiggle: the pinned line already says what to do, and a
+        // label per tap stacked up when two people touched at once (owner's iPhone).
         host.kit.cue('tap');
-        host.kit.popup(x, y, 'Drag to the cog', 'info');
       }
     },
     dispose() {

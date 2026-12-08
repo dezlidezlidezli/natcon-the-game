@@ -123,7 +123,7 @@ export interface Ghost {
   sheet: Sheet;
   x: number;
   y: number;
-  kind: 'recycle' | 'merge' | 'cog' | 'clear';
+  kind: 'recycle' | 'cog' | 'clear';
   tick: number;
 }
 
@@ -159,8 +159,8 @@ export interface CogState {
   fingerDown: boolean;
   /** One colour per motion for the whole round (index = motion). */
   motionColour: number[];
-  /** Last nudge (tap or stray drop): the view wiggles that card. */
-  nudge: { slot: number; tick: number };
+  /** Last nudge (tap, stray drop or wrong sheet): the view wiggles that card; `bad` adds a red X. */
+  nudge: { slot: number; tick: number; bad: boolean };
   ghosts: Ghost[];
   moments: MomentKey[];
   quipIx: number;
@@ -232,7 +232,7 @@ export function initCog(ctx: MinigameContext): CogState {
     lastGoodTick: 0,
     fingerDown: false,
     motionColour: [],
-    nudge: { slot: -1, tick: -1000 },
+    nudge: { slot: -1, tick: -1000, bad: false },
     ghosts: [],
     moments: [],
     quipIx: rng.int(0, 999),
@@ -311,7 +311,8 @@ function pickDecoy(s: CogState): { motion: number; dup: boolean } {
   const free = COG_MOTIONS.map((_, i) => i).filter((i) => !taken.has(i));
   const open = s.seats.filter((st) => !st.filled);
   const first = (m: number): string => ((COG_MOTIONS[m] as { short: string }).short.split(' ')[0] ?? '').toLowerCase();
-  const near = free.filter((i) => open.some((st) => s.motionColour[i] === st.colour || first(i) === first(st.motion)));
+  // Near misses are by wording only: colour is never a tell either way.
+  const near = free.filter((i) => open.some((st) => first(i) === first(st.motion)));
   const pool = near.length > 0 && rnd(s) < 0.5 ? near : free;
   return { motion: pool[rint(s, 0, pool.length - 1)] as number, dup: false };
 }
@@ -378,12 +379,13 @@ function release(s: CogState, ctx: MinigameContext, p: Pt): void {
   // 2. into the cog, or onto the delegate who wants it (forgiving).
   const onSeat = p.y < LAYOUT.cog.y - LAYOUT.cog.r - 4 ? Math.min(2, Math.max(0, Math.floor(p.x / 60))) : -1;
   const seatHit = onSeat >= 0 && s.seats[onSeat]?.motion === sh.motion && !s.seats[onSeat]?.filled;
-  // A quick flick counts too: a drag of 20+ px from the card that heads at the cog.
+  // A quick flick counts too: a clear drag (32+ px, let go above the tray) that heads at the cog.
+  // (A 20 px nudge used to count, so a card could go in without the player meaning it.)
   const fx0 = p.x - g.x0;
   const fy0 = p.y - g.y0;
   const tx = LAYOUT.cog.x - g.x0;
   const ty = LAYOUT.cog.y - g.y0;
-  const flick = Math.hypot(fx0, fy0) >= 20 && (fx0 * tx + fy0 * ty) / (Math.hypot(fx0, fy0) * Math.hypot(tx, ty)) > 0.85;
+  const flick = Math.hypot(fx0, fy0) >= 32 && p.y < (LAYOUT.tray[0] as Rect).y && (fx0 * tx + fy0 * ty) / (Math.hypot(fx0, fy0) * Math.hypot(tx, ty)) > 0.85;
   if (inCog(p) || inCog(centre) || seatHit || flick) {
     if (s.phase !== 'play') return; // signing: the sheet just goes back
     const seat = seatFor(s, sh.motion);
@@ -406,13 +408,13 @@ function release(s: CogState, ctx: MinigameContext, p: Pt): void {
     }
     s.wrong++;
     addScore(s, PTS.wrong);
-    s.nudge = { slot: g.slot, tick: s.tick };
+    s.nudge = { slot: g.slot, tick: s.tick, bad: true };
     const wr = LAYOUT.tray[g.slot] as Rect;
     ctx.fx('bad', { x: wr.x + wr.w / 2, y: wr.y - 4, why: 'Not wanted', pts: PTS.wrong });
     return;
   }
   // 3. a tap, or a drop anywhere else: it stays in its slot and wiggles.
-  s.nudge = { slot: g.slot, tick: s.tick };
+  s.nudge = { slot: g.slot, tick: s.tick, bad: false };
   const r = LAYOUT.tray[g.slot] as Rect;
   ctx.fx('drop', { slot: g.slot, x: r.x + r.w / 2, y: r.y - 4 });
 }
@@ -577,8 +579,8 @@ export function resultCog(s: Readonly<CogState>): MinigameResult {
 }
 
 export function hudCog(s: Readonly<CogState>): HudState {
-  const status = s.phase === 'signing' || s.phase === 'done' ? 'Signed!' : 'Fill the cog';
-  return { timeLeft: timeLeftTicks(s) / STEP_HZ, score: Math.round(s.score), status };
+  // Calm: the pinned line is the instruction and the cog's 0/3 is the one counter.
+  return { timeLeft: timeLeftTicks(s) / STEP_HZ, score: null };
 }
 
 export const cogSim: MinigameSim<CogState, CogInput> = {
