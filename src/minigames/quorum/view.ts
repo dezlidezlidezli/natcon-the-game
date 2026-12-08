@@ -1,7 +1,7 @@
 /**
  * X2 Quorum Pull view: the Auditorium floor in the 3D retro pipeline (big-head delegates, brick
  * walls, wooden floor, the glowing main doors) with a thin 2D layer on top: the pinned guide
- * line and room counter, a small YOU tag, your line's footstep dots, and (only when stuck) one
+ * line, a short-lived, a small YOU tag, your line's footstep dots, and (only when stuck) one
  * still arrow and the ghost hand. Calm by design (guide section 0a). Reads state only.
  *
  * Stage <-> world: a fixed "map camera" with the stage's aspect (180 x 288) defines where every
@@ -10,13 +10,16 @@
  * every device and the 3D bleeds past it on all sides.
  */
 import * as THREE from 'three';
-import { STAGE_H, STAGE_W } from '../../sim/minigame';
-import { INK, PAL, chip, dottedPath, drawSprite, drawText, fill, panel, sprite, textWidth, type Ctx, type MinigameView, type ViewHost } from '../../view/kit';
+import { STAGE_H, STAGE_W, STEP_HZ } from '../../sim/minigame';
+
+/** The YOU tag never rises above this (stage y), so it stays clear of the MAIN DOORS sign. */
+const YOU_MIN_Y = 86;
+import { INK, PAL, chip, dottedPath, drawSprite, drawText, panel, sprite, textWidth, type Ctx, type MinigameView, type ViewHost } from '../../view/kit';
 import {
   LowResPipeline, OUTLINE, TEX, blobShadow, box, col, decalTex, doorMarker, flat, groundPlane, hex, makeCharacter, propId, proud, px, signBoard,
   step, worldTex, rect, type Character,
 } from '../../view/render';
-import { DOOR_PT, FOLLOW_R, PEOPLE, ROOM, followers, nextTarget, peopleIn, showDemo, type Delegate, type QuorumInput, type QuorumState } from './sim';
+import { DOOR_PT, FOLLOW_R, ROOM, followers, nextTarget, showDemo, type Delegate, type QuorumInput, type QuorumState } from './sim';
 
 // ---------------------------------------------------------------- camera and mapping
 
@@ -311,32 +314,14 @@ export function createQuorumView(host: ViewHost): MinigameView<QuorumState, Quor
   let now = 0;
   let lastPopup = -9;
 
-  /** The pinned guide line and the one counter: ROOM [bar, red line at half] n/10. */
-  function drawGauge(ctx: Ctx, s: Readonly<QuorumState>): void {
-    panel(ctx, { x: 2, y: 2, w: STAGE_W - 4, h: 34 }, PAL.ui.chip, { border: INK });
-    const guide = 'Lead them out the doors';
+  /** The pinned guide line (the one counter, "n more to go", is the HUD status chip). */
+  function drawGauge(ctx: Ctx): void {
+    panel(ctx, { x: 2, y: 2, w: STAGE_W - 4, h: 16 }, PAL.ui.chip, { border: INK });
+    const guide = 'Lead people out the doors';
     const gw = textWidth(guide) + 12;
     const gx = Math.floor((STAGE_W - gw) / 2);
     drawSprite(ctx, arrowUp, gx, 6);
     drawText(ctx, guide, gx + 12, 6, PAL.paper);
-    const n = peopleIn(s);
-    const ok = n * 2 >= PEOPLE;
-    const y = 20;
-    drawText(ctx, 'ROOM', 8, y + 2, PAL.paper);
-    const barX = 38;
-    const barW = 96;
-    panel(ctx, { x: barX, y, w: barW, h: 11 }, PAL.ui.chip, { border: INK });
-    const inner = barW - 4;
-    const w = Math.round((inner * n) / PEOPLE);
-    if (w > 0) fill(ctx, barX + 2, y + 2, w, 7, ok ? PAL.marker[1] : PAL.ui.good);
-    for (let i = 1; i < PEOPLE; i++) {
-      const xx = barX + 2 + Math.round((inner * i) / PEOPLE);
-      if (xx < barX + 2 + w) fill(ctx, xx, y + 2, 1, 7, ok ? PAL.marker[0] : PAL.ui.goodDark);
-    }
-    const lx = barX + 2 + Math.round(inner / 2);
-    fill(ctx, lx - 1, y - 2, 3, 15, INK);
-    fill(ctx, lx, y - 1, 1, 13, PAL.ui.bad);
-    drawText(ctx, `${n}/${PEOPLE}`, barX + barW + 6, y + 2, ok ? PAL.paper : PAL.ui.note);
   }
 
   return {
@@ -402,17 +387,20 @@ export function createQuorumView(host: ViewHost): MinigameView<QuorumState, Quor
       // ---------------------------------------------------------------- 2D layer
       const ctx = host.ctx;
       if (s.phase !== 'play') return;
-      drawGauge(ctx, s);
+      drawGauge(ctx);
 
       // Your line: small footstep dots from you to each follower.
       const line = s.dels.filter((d) => d.st === 'follow').sort((a, b) => a.slot - b.slot);
       if (line.length) dottedPath(ctx, [{ x: s.me.x, y: s.me.y }, ...line.map((d) => ({ x: d.x, y: d.y }))], PAL.you[1], 4);
 
-      // You: a small YOU tag above your head.
-      me.anchor.getWorldPosition(anchorV);
-      const mp = toStage(anchorV);
-      const yw = textWidth('YOU') + 8;
-      chip(ctx, Math.max(2, Math.min(STAGE_W - yw - 2, mp.x - (yw >> 1))), Math.max(40, mp.y - 16), 'YOU', { fill: PAL.you[1], hi: PAL.you[2], fg: INK });
+      // You: a small YOU tag above your head for the first few seconds (or until you move),
+      // kept below the doors' sign.
+      if ((!s.started || s.tick < 3 * STEP_HZ) && now - lastPopup > 0.8) {
+        me.anchor.getWorldPosition(anchorV);
+        const mp = toStage(anchorV);
+        const yw = textWidth('YOU') + 8;
+        chip(ctx, Math.max(2, Math.min(STAGE_W - yw - 2, mp.x - (yw >> 1))), Math.max(YOU_MIN_Y, mp.y - 16), 'YOU', { fill: PAL.you[1], hi: PAL.you[2], fg: INK });
+      }
 
       // The hint (only when stuck): a still arrow over who to fetch, or over the doors.
       const hint = showDemo(s);

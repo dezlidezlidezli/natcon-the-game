@@ -6,7 +6,7 @@ export const meta: MinigameMeta = {
   code: 'X2',
   title: 'Quorum Pull',
   location: 'L11',
-  seconds: 75,
+  seconds: 45,
   tutorial: {
     body: 'Lead delegates out the main doors.',
     controls: ['stick'],

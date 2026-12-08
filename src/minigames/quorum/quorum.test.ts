@@ -21,7 +21,7 @@ describe('quorum sim', () => {
       const run = runHeadless(quorumSim, { seed });
       expect(run.result.grade).toBe('lapsed');
       expect(run.result.score).toBe(0);
-      expect(run.seconds).toBeCloseTo(75, 0);
+      expect(run.seconds).toBeCloseTo(45, 0);
       expect(run.state.exits).toBe(0);
     }
   });
@@ -56,16 +56,16 @@ describe('quorum sim', () => {
       for (let seed = 1; seed <= 10; seed++) {
         const run = runHeadless(quorumSim, { seed, bot });
         expect(quorumSim.hud(run.state).score).toBe(run.result.score);
-        expect(run.state.returns).toBeLessThanOrEqual(2);
+        expect(run.state.returns).toBeLessThanOrEqual(3);
         expect(PEOPLE - peopleIn(run.state)).toBe(run.state.exits - run.state.returns);
       }
     }
   });
 
-  it('nobody wanders back in the first 20 s', () => {
+  it('nobody wanders back in the first 12 s', () => {
     for (let seed = 1; seed <= 10; seed++) {
       const run = runHeadless(quorumSim, { seed, bot: bots.win });
-      expect(run.fx.filter(([tick, n]) => n === 'back' && tick < 20 * 60)).toEqual([]);
+      expect(run.fx.filter(([tick, n]) => n === 'back' && tick < 12 * 60)).toEqual([]);
     }
   });
 
@@ -77,7 +77,7 @@ describe('quorum sim', () => {
 
   it('extra time stretches the clock by half', () => {
     const run = runHeadless(quorumSim, { seed: 5, extraTime: true });
-    expect(run.seconds).toBeCloseTo(112.5, 0);
+    expect(run.seconds).toBeCloseTo(67.5, 0);
   });
 
   it('survives random input on many seeds', () => {

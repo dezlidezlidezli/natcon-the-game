@@ -22,7 +22,7 @@ export type QuorumInput = { t: 'stick'; x: number; y: number; on: boolean };
 
 // ---------------------------------------------------------------- tuning
 
-export const ROUND_SECONDS = 75;
+export const ROUND_SECONDS = 45;
 /** Layout in stage px. Exported so the view draws exactly what the sim uses. */
 export const ROOM = {
   /** Floor line of the back wall (the doors are in it). */
@@ -39,20 +39,21 @@ export const DOOR_ZONE = { x: ROOM.doorX - ROOM.doorHW - 4, y: ROOM.wallY - 20, 
 export const PLAYER_START = { x: 90, y: 200 };
 /** Delegates this close to you join your line (stage px). Shown as your ring. */
 export const FOLLOW_R = 26;
-export const MAX_FOLLOWERS = 3;
+export const MAX_FOLLOWERS = 2;
 export const PEOPLE = 10;
-const PLAYER_SPEED = 56; // px/s at full stick
+const PLAYER_SPEED = 50; // px/s at full stick
 const FOLLOW_SPEED = 70; // px/s, catching up with the line
 const SPACING = 14; // px between people in the line
 const WALK_OUT = 50; // px/s, walking out through the doors
-const RETURN_FIRST = 20 * STEP_HZ;
-const RETURN_EVERY = 12 * STEP_HZ;
-const RETURN_MAX = 2;
+const RETURN_FIRST = 12 * STEP_HZ;
+const RETURN_EVERY = 8 * STEP_HZ;
+export const RETURN_MAX = 3;
 const STUCK = 5 * STEP_HZ;
 export const POINTS_OUT = 100;
 const POINTS_SECOND = 10;
 /** Unanimous needs a win with this score or more; any other win is carried. */
-export const UNANIMOUS = 900;
+/** A win with at least this many seconds left is carried unanimously (three stars). */
+export const FAST_LEFT = 20;
 
 const COPY = MINIGAMES.quorum;
 
@@ -332,8 +333,18 @@ function step(s: QuorumState, inputs: readonly QuorumInput[], ctx: MinigameConte
 
 // ---------------------------------------------------------------- hud and result
 
+/** How many more must leave before the room is under half, in words. */
+export function toGo(s: Readonly<QuorumState>): number {
+  return Math.max(0, peopleIn(s) - Math.ceil(PEOPLE / 2) + 1);
+}
+
+export function toGoText(s: Readonly<QuorumState>): string {
+  const n = toGo(s);
+  return n === 0 ? 'Done!' : `${n} more to go`;
+}
+
 function hud(s: Readonly<QuorumState>): HudState {
-  return { timeLeft: ticksLeft(s) / STEP_HZ, score: s.score, status: 'Get under 5' };
+  return { timeLeft: ticksLeft(s) / STEP_HZ, score: s.score, status: toGoText(s) };
 }
 
 const pick = <T>(a: readonly T[], r: number): T => a[Math.min(a.length - 1, Math.floor(r * a.length))] as T;
@@ -348,8 +359,8 @@ function quipFor(s: Readonly<QuorumState>): string {
 }
 
 function gradeOf(s: Readonly<QuorumState>): Grade {
-  if (s.won) return s.score >= UNANIMOUS ? 'unanimous' : 'carried';
-  if (s.schrodinger) return 'amended';
+  if (s.won) return ticksLeft(s) >= FAST_LEFT * STEP_HZ ? 'unanimous' : 'carried';
+  if (s.schrodinger || PEOPLE - peopleIn(s) >= 3) return 'amended';
   return 'lapsed';
 }
 
@@ -364,7 +375,7 @@ function result(s: Readonly<QuorumState>): MinigameResult {
     stats: [
       { label: 'Led out', value: String(s.exits) },
       { label: 'Wandered back', value: String(s.returns) },
-      s.won ? { label: 'Time left', value: `0:${String(secs).padStart(2, '0')}` } : { label: 'Still in the room', value: String(peopleIn(s)) },
+      s.won ? { label: 'Time left', value: `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')}` } : { label: 'Still in the room', value: String(peopleIn(s)) },
     ],
     moments: [...s.moments],
   };
