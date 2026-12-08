@@ -11,7 +11,7 @@ import { BODY, LINE_H, drawText, textFits, textWidth, wrapText, fitText } from '
 import type { PixelLayer } from '../render/layer';
 import { getFrame, type Frame } from '../frame';
 import type { HudState, MinigameMeta, MinigameResult } from '../../sim/minigame';
-import { GRADE_LABELS } from '../../sim/minigame';
+import { GRADE_LABELS, type Grade } from '../../sim/minigame';
 import type { Settings } from '../../sim/save';
 import { button, card, centredText, chip, fill, meter, panel, type ButtonVariant, type Ctx, type Rect } from './draw';
 import { play } from '../../audio/index';
@@ -39,6 +39,35 @@ interface Toast {
   text: string;
   tone: 'info' | 'good' | 'bad';
   until: number;
+}
+
+/** Grades from worst to best; stars = rank (lapsed 0 .. unanimous 3), so every game gets them. */
+const GRADE_ORDER: readonly Grade[] = ['lapsed', 'amended', 'carried', 'unanimous'];
+const starsFor = (g: Grade): number => Math.max(0, GRADE_ORDER.indexOf(g));
+/** Stamp colour by tier: best green, middling neutral, fail muted red. */
+const stampColour = (g: Grade): string => (g === 'unanimous' ? PAL.ui.good : g === 'lapsed' ? PAL.ui.badDark : PAL.metal[0]);
+
+/** 9x9 pixel star (drawn with fills, not a font glyph). */
+const STAR = ['....#....', '...###...', '...###...', '#########', '.#######.', '..#####..', '..##.##..', '.##...##.', '.#.....#.'];
+const STAR_W = 9;
+const STAR_GAP = 3;
+
+/** A row of three stars, `n` filled (gold, ink outline) and the rest hollow (grey outline). */
+function drawStars(ctx: Ctx, x: number, y: number, n: number): void {
+  for (let k = 0; k < 3; k++) {
+    const ox = x + k * (STAR_W + STAR_GAP);
+    const on = k < n;
+    const edge = on ? INK : PAL.metal[1];
+    const body = on ? PAL.marker[1] : PAL.ui.paperDim;
+    const at = (r: number, c: number): boolean => r >= 0 && r < 9 && c >= 0 && c < 9 && STAR[r][c] === '#';
+    for (let r = 0; r < 9; r++) {
+      for (let c = 0; c < 9; c++) {
+        if (!at(r, c)) continue;
+        const rim = !at(r - 1, c) || !at(r + 1, c) || !at(r, c - 1) || !at(r, c + 1);
+        fill(ctx, ox + c, y + r, 1, 1, rim ? edge : body);
+      }
+    }
+  }
 }
 
 const CONTROL_WORDS: Record<string, string> = {
@@ -172,12 +201,20 @@ export class Ui {
         this.pressed.delete(h.id);
         h.onPress();
       };
-      b.setAttribute('aria-label', h.toggle ? `${h.label}: ${h.on ? 'on' : 'off'}` : h.label);
-      const st = b.style;
-      st.left = `${h.rect.x * k}px`;
-      st.top = `${h.rect.y * k}px`;
-      st.width = `${h.rect.w * k}px`;
-      st.height = `${h.rect.h * k}px`;
+      // Runs every frame: touch the DOM only on change (attribute and style writes invalidate
+      // style, which on iOS can cost a style recalc every frame even for the same value).
+      const aria = h.toggle ? `${h.label}: ${h.on ? 'on' : 'off'}` : h.label;
+      const geo = `${h.rect.x * k},${h.rect.y * k},${h.rect.w * k},${h.rect.h * k}`;
+      const was = this.domState.get(b);
+      if (!was || was.aria !== aria) b.setAttribute('aria-label', aria);
+      if (!was || was.geo !== geo) {
+        const st = b.style;
+        st.left = `${h.rect.x * k}px`;
+        st.top = `${h.rect.y * k}px`;
+        st.width = `${h.rect.w * k}px`;
+        st.height = `${h.rect.h * k}px`;
+      }
+      this.domState.set(b, { aria, geo });
     }
     for (const [id, b] of this.buttons) {
       if (!seen.has(id)) {
@@ -186,8 +223,11 @@ export class Ui {
         this.pressed.delete(id);
       }
     }
-    this.blocker.style.display = this.modalOpen ? 'block' : 'none';
+    const disp = this.modalOpen ? 'block' : 'none';
+    if (this.blocker.style.display !== disp) this.blocker.style.display = disp;
   }
+  /** Last aria label / geometry written to each hit button (sync writes only changes). */
+  private domState = new WeakMap<HTMLButtonElement, { aria: string; geo: string }>();
 
   dispose(): void {
     for (const b of this.buttons.values()) b.remove();
@@ -323,34 +363,47 @@ export class Ui {
       const r0 = o.result;
       const gradeText = r0.gradeLabel ?? GRADE_LABELS[r0.grade];
       const stats = (r0.stats ?? []).slice(0, 3);
+      const stars = starsFor(r0.grade);
+      const mark = r0.grade === 'lapsed' ? '✗ ' : '✓ ';
       const layout = (f: Frame): { r: Rect; quip: string[]; grade: string[] } => {
         const quip = wrapText(r0.quip, Math.min(172, f.uiSafe.w) - 16);
         if (r0.headline) quip.push(...wrapText(r0.headline, Math.min(172, f.uiSafe.w) - 16).slice(0, 2));
-        const grade = wrapText(gradeText.toUpperCase(), Math.min(172, f.uiSafe.w) - 24);
-        const h = 30 + 30 + grade.length * LINE_H + 10 + quip.length * LINE_H + 6 + stats.length * LINE_H + 14 + 22 + 36;
+        const grade = wrapText(gradeText.toUpperCase(), Math.min(172, f.uiSafe.w) - 20 - textWidth(mark));
+        const h = 30 + 30 + 13 + grade.length * LINE_H + 10 + quip.length * LINE_H + 6 + stats.length * LINE_H + 14 + 22 + 36;
         const r = this.cardRect(f, h);
         r.y += this.slide(t0);
         return { r, quip, grade };
       };
       const ov: Overlay = {
         modal: true,
-        draw: (ctx, t, f) => {
+        draw: (ctx, _t, f) => {
           const { r, quip, grade } = layout(f);
           card(ctx, r);
           fill(ctx, r.x + 1, r.y + 1, r.w - 2, 24, PAL.ui.chip);
-          drawText(ctx, o.title.toUpperCase(), r.x + 8, r.y + 9, PAL.marker[2]);
+          drawText(ctx, fitText(o.title.toUpperCase(), r.w - 16), r.x + 8, r.y + 9, PAL.marker[2]);
           let y = r.y + 30;
           const sc = String(r0.score);
           drawText(ctx, sc, r.x + 8, y, INK, { scale: 3 });
-          if (o.newBest && Math.floor((t - t0) * 3) % 2 === 0) chip(ctx, r.x + r.w - 62, y + 4, 'NEW BEST', { fill: PAL.ui.good, hi: PAL.flyer[4] });
-          else drawText(ctx, `Best ${o.best}`, r.x + r.w - 8 - textWidth(`Best ${o.best}`), y + 7, PAL.metal[0]);
+          // Best: a steady chip on a new best, otherwise the stored best (no flashing).
+          const room = r.w - 16 - textWidth(sc) * 3 - 6;
+          if (o.newBest && r0.score > 0) {
+            const label = fitText('New best!', room - 8);
+            const cw = textWidth(label) + 8;
+            chip(ctx, r.x + r.w - 8 - cw, y + 4, label, { fill: PAL.ui.good, hi: PAL.flyer[4] });
+          } else {
+            const b = fitText(`Best: ${o.best}`, room);
+            drawText(ctx, b, r.x + r.w - 8 - textWidth(b), y + 7, PAL.metal[0]);
+          }
           y += 28;
-          // grade stamp: colour plus a symbol, never colour alone
-          const stampC = r0.grade === 'lapsed' ? PAL.ui.bad : r0.grade === 'amended' ? PAL.ui.accentDark : PAL.ui.good;
-          const sh = grade.length * LINE_H + 6;
+          // grade stamp: stars, colour and a symbol, never colour alone
+          const stampC = stampColour(r0.grade);
+          const sh = 4 + 9 + 4 + grade.length * LINE_H + 2;
           panel(ctx, { x: r.x + 6, y, w: r.w - 12, h: sh }, PAL.ui.paper, { border: stampC });
           fill(ctx, r.x + 7, y + 1, r.w - 14, 1, stampC);
-          grade.forEach((l, i) => drawText(ctx, (i === 0 ? (r0.grade === 'lapsed' ? '✗ ' : '✓ ') : '  ') + l, r.x + 10, y + 4 + i * LINE_H, stampC));
+          drawStars(ctx, r.x + 10, y + 4, stars);
+          const tier = ['Not this time', 'Scraped in', 'Solid', 'Top marks'][stars];
+          if (textFits(tier, r.w - 24 - 3 * STAR_W - 2 * STAR_GAP - 6)) drawText(ctx, tier, r.x + r.w - 10 - textWidth(tier), y + 5, PAL.metal[0]);
+          grade.forEach((l, i) => drawText(ctx, (i === 0 ? mark : '  ') + l, r.x + 10, y + 17 + i * LINE_H, stampC));
           y += sh + 6;
           quip.forEach((l, i) => drawText(ctx, l, r.x + 8, y + i * LINE_H, INK));
           y += quip.length * LINE_H + 4;

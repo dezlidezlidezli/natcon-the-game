@@ -18,6 +18,7 @@ export const precacheExclude = (rel: string): boolean =>
   rel === 'sw.js' ||
   rel === 'version.json' ||
   rel === '.nojekyll' ||
+  rel === 'og.png' || // link-preview image: only fetched by crawlers
   rel.endsWith('.map') ||
   rel.startsWith('guide/') || // install walkthrough videos: only used before installing
   rel.startsWith('screenshots/'); // manifest screenshots: only used by the browser's install UI
