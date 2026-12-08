@@ -62,3 +62,7 @@ North to south:
   stolen-lunch story in particular does not make sense and is not used.
 - Motions are definitely eaten, torn up and so on: confirmed by the owner, core to the Business
   Committee minigame.
+- Not a campaign. A series of standalone minigames reached by walking the campus: no overall goal,
+  no progression, no increasing difficulty. Most players won't engage deeply, so everything is open
+  at once and playable in a couple of minutes.
+- Approved by the owner: the NatCon bingo card and collectibles.
