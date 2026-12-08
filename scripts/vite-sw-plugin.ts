@@ -9,6 +9,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { execSync } from 'node:child_process';
 import type { Plugin, ResolvedConfig } from 'vite';
 
 const here = fileURLToPath(new URL('.', import.meta.url));
@@ -33,11 +34,29 @@ function walk(dir: string): string[] {
   return out;
 }
 
+/** Build stamp shown in the Menu and ?probe=1: short commit hash + build time (UTC). */
+function buildStamp(): { id: string; time: string } {
+  let id = process.env.NC_BUILD_ID || '';
+  if (!id) {
+    try {
+      id = execSync('git rev-parse --short=7 HEAD', { stdio: ['ignore', 'pipe', 'ignore'] }).toString().trim();
+    } catch {
+      id = 'nogit';
+    }
+  }
+  return { id, time: new Date().toISOString().slice(0, 16).replace('T', ' ') + 'Z' };
+}
+
 export function natconServiceWorker(): Plugin {
   let config: ResolvedConfig;
+  const stamp = buildStamp();
   return {
     name: 'natcon-sw',
     apply: 'build',
+    config() {
+      // Read in src/pwa/build.ts (guarded with typeof: undefined in dev).
+      return { define: { __NC_BUILD__: JSON.stringify(stamp) } };
+    },
     configResolved(c) {
       config = c;
     },
@@ -59,7 +78,7 @@ export function natconServiceWorker(): Plugin {
         .replace("'__NC_VERSION__'", JSON.stringify(version))
         .replace('__NC_FILES__', JSON.stringify(files));
       writeFileSync(join(outDir, 'sw.js'), sw);
-      writeFileSync(join(outDir, 'version.json'), JSON.stringify({ version, files: files.length }) + '\n');
+      writeFileSync(join(outDir, 'version.json'), JSON.stringify({ version, build: stamp, files: files.length }) + '\n');
       // GitHub Pages: serve files starting with _ and skip Jekyll processing.
       writeFileSync(join(outDir, '.nojekyll'), '');
       config.logger.info(`natcon-sw: sw.js version ${version}, ${files.length} files precached`);

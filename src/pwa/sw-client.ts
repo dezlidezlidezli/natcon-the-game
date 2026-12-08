@@ -1,42 +1,41 @@
 // Service worker registration and the update policy (docs/IOS_LESSONS.md §2.9).
 //
-// A new worker installs in the background and waits. It is applied (SKIP_WAITING, then reload on
-// controllerchange) only at a safe moment:
-//   1. at launch, before the game has drawn anything, if a worker was already waiting;
-//   2. if the game has not reported ready yet (way out of a broken deploy: an installed app has
-//      no reload button);
-//   3. on returning after a break of 10+ minutes, if not in a minigame;
-//   4. when the player taps "Reload" on the update card, which only appears on the hub or a menu.
-// A sessionStorage flag stops reload loops. Updates are checked at launch, on becoming visible
-// (at most once a minute), every 30 minutes while visible, and when coming back online.
-
-import { button, card, el, text } from './ui';
+// A new version applies itself, with no button:
+//   - The worker takes over as soon as it has installed (skipWaiting in scripts/sw-template.js);
+//     a worker left waiting by an older build is told to SKIP_WAITING.
+//   - When the controller changes, the page reloads at once, unless the player is inside a
+//     minigame round: then it reloads the moment they are back on the campus or title
+//     (setInteractive(false) -> maybeShowUpdate()).
+//   - Navigations are network-first in the worker, so even an old worker serves the current shell.
+// Updates are checked at launch, whenever the page becomes visible (also bfcache restores), every
+// 30 minutes while visible, and when coming back online. A sessionStorage flag stops reload loops.
 
 const RELOAD_FLAG = 'natcon.pwa.reloadAt';
-const LONG_BREAK_MS = 10 * 60_000;
-const VISIBLE_CHECK_MS = 60_000;
+const LOOP_GUARD_MS = 10_000;
+const VISIBLE_CHECK_MS = 5_000;
 const POLL_MS = 30 * 60_000;
 
 let registration: ServiceWorkerRegistration | null = null;
 let updateReady = false;
-let reloadRequested = false;
-let gameReady = false;
+let reloadPending = false;
+let reloading = false;
 let version: string | null = null;
 let inMinigame = (): boolean => false;
 let beforeReload: () => void | Promise<void> = () => undefined;
+let guardTimer = 0;
 
 export function swStatus(): { registered: boolean; controlled: boolean; updateReady: boolean; version: string | null } {
   return {
     registered: !!registration,
     controlled: !!navigator.serviceWorker?.controller,
-    updateReady,
+    updateReady: updateReady || reloadPending,
     version,
   };
 }
 
-/** A new version is installed and waiting to take over. */
+/** A new version is installed and about to take over. */
 export function updateWaiting(): boolean {
-  return updateReady && !!registration?.waiting && !reloadRequested;
+  return (updateReady || reloadPending) && !reloading;
 }
 
 export function configureUpdates(opts: { inMinigame: () => boolean; beforeReload?: () => void | Promise<void> }): void {
@@ -44,23 +43,22 @@ export function configureUpdates(opts: { inMinigame: () => boolean; beforeReload
   if (opts.beforeReload) beforeReload = opts.beforeReload;
 }
 
-/** The game drew its first frame / reported state. After this, updates wait for a safe moment. */
+/** Kept for the public API; updates no longer wait for the first frame. */
 export function markGameReady(): void {
-  gameReady = true;
+  /* nothing */
 }
 
-function recentlyReloaded(): boolean {
+function lastReloadAge(): number {
   try {
-    return Date.now() - Number(sessionStorage.getItem(RELOAD_FLAG) || 0) < 30_000;
+    return Date.now() - Number(sessionStorage.getItem(RELOAD_FLAG) || 0);
   } catch {
-    return false;
+    return Infinity;
   }
 }
 
-export async function applyUpdate(): Promise<void> {
-  const waiting = registration?.waiting;
-  if (!waiting || reloadRequested) return;
-  reloadRequested = true;
+async function reloadNow(): Promise<void> {
+  if (reloading) return;
+  reloading = true;
   try {
     sessionStorage.setItem(RELOAD_FLAG, String(Date.now()));
   } catch {
@@ -72,51 +70,48 @@ export async function applyUpdate(): Promise<void> {
   } catch {
     /* saving is best effort; the game also saves on pagehide */
   }
-  waiting.postMessage({ type: 'SKIP_WAITING' });
+  location.reload();
 }
 
-function markUpdateReady(): void {
-  if (updateReady) return;
-  updateReady = true;
-  window.dispatchEvent(new Event('natcon-update-ready'));
-  if (!gameReady && !recentlyReloaded()) {
-    void applyUpdate();
+/**
+ * Apply whatever is pending, if it is safe now: tell a waiting worker to take over, or reload for a
+ * worker that already has. Never inside a minigame round; never twice within the loop guard.
+ */
+export function applyUpdate(): void {
+  if (reloading || inMinigame()) return;
+  const waiting = registration?.waiting;
+  if (waiting && navigator.serviceWorker.controller) waiting.postMessage({ type: 'SKIP_WAITING' });
+  if (!reloadPending) return;
+  const age = lastReloadAge();
+  if (age < LOOP_GUARD_MS) {
+    clearTimeout(guardTimer);
+    guardTimer = window.setTimeout(applyUpdate, LOOP_GUARD_MS - age + 50);
     return;
   }
-  maybeShowUpdate();
+  void reloadNow();
 }
 
-/** Called on boot and whenever the game says it left a minigame. */
+/** Called on boot and whenever the game says it left a minigame: apply a pending update now. */
 export function maybeShowUpdate(): void {
-  if (!updateReady || reloadRequested || inMinigame()) return;
-  if (document.querySelector('[data-ncp="update"]')) return;
-  const c = card('update', 'top', [
-    el(
-      'div',
-      'ncp-row',
-      el('div', 'ncp-grow', text('New version. Same conference.', { scale: 2 })),
-      button('Later', 'link', () => c.close(), 'update-later'),
-      button('Reload', 'go', () => void applyUpdate(), 'update-reload'),
-    ),
-  ]);
+  applyUpdate();
 }
 
-/** Test hook: pretend a new version is waiting. */
+/** Test hook (kept for the debug API): there is no update card any more. */
 export function debugShowUpdate(): void {
-  updateReady = true;
-  maybeShowUpdate();
+  applyUpdate();
 }
 
 export function hideUpdate(): void {
-  document.querySelector('[data-ncp="update"]')?.remove();
+  /* no update card */
 }
 
 function watchInstalling(w: ServiceWorker | null): void {
   if (!w) return;
   w.addEventListener('statechange', () => {
-    if (w.state !== 'installed') return;
-    // Only an update waits; the very first install activates straight away.
-    if (navigator.serviceWorker.controller) markUpdateReady();
+    if (w.state === 'installed' && navigator.serviceWorker.controller) {
+      updateReady = true;
+      applyUpdate();
+    }
   });
 }
 
@@ -126,6 +121,7 @@ export async function checkForUpdate(): Promise<void> {
   } catch {
     /* offline: try later */
   }
+  applyUpdate();
 }
 
 async function unregisterDevWorkers(): Promise<void> {
@@ -145,9 +141,16 @@ export async function registerServiceWorker(): Promise<void> {
     void unregisterDevWorkers();
     return;
   }
+  // First install (no controller yet): claiming the page is not an update, so no reload.
+  let hadController = !!navigator.serviceWorker.controller;
   navigator.serviceWorker.addEventListener('controllerchange', () => {
-    // Reload only when we asked for the swap; never yank a running session otherwise.
-    if (reloadRequested) location.reload();
+    navigator.serviceWorker.controller?.postMessage({ type: 'GET_VERSION' });
+    if (!hadController) {
+      hadController = true;
+      return;
+    }
+    reloadPending = true;
+    applyUpdate();
   });
   navigator.serviceWorker.addEventListener('message', (e: MessageEvent) => {
     if (e.data?.type === 'VERSION') version = String(e.data.version);
@@ -161,35 +164,31 @@ export async function registerServiceWorker(): Promise<void> {
   navigator.serviceWorker.controller?.postMessage({ type: 'GET_VERSION' });
 
   if (registration.waiting && navigator.serviceWorker.controller) {
-    // Downloaded during an earlier session and this is a fresh launch: swap now, before play.
-    if (!recentlyReloaded()) {
-      void applyUpdate();
-      return;
-    }
-    markUpdateReady();
+    updateReady = true; // left waiting by an older build: take it now
+    applyUpdate();
   }
   watchInstalling(registration.installing);
   registration.addEventListener('updatefound', () => watchInstalling(registration?.installing ?? null));
 
   void checkForUpdate();
-  let hiddenAt = 0;
   let lastCheck = Date.now();
-  // iOS Home Screen apps are resumed, not relaunched, so check when we come back to the foreground.
-  document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'hidden') {
-      hiddenAt = Date.now();
-      return;
-    }
-    const away = hiddenAt ? Date.now() - hiddenAt : 0;
-    if (updateReady && away >= LONG_BREAK_MS && !inMinigame()) {
-      void applyUpdate(); // a long break is effectively a relaunch
-      return;
-    }
+  const onVisible = (): void => {
+    if (document.visibilityState !== 'visible') return;
+    applyUpdate();
     if (Date.now() - lastCheck > VISIBLE_CHECK_MS) {
       lastCheck = Date.now();
       void checkForUpdate();
     }
+  };
+  // iOS restores Safari tabs and Home Screen apps instead of relaunching them: check on return.
+  document.addEventListener('visibilitychange', onVisible);
+  window.addEventListener('pageshow', (e) => {
+    if (e.persisted) {
+      lastCheck = 0;
+      onVisible();
+    }
   });
+  window.addEventListener('focus', onVisible);
   setInterval(() => {
     if (document.visibilityState === 'visible') void checkForUpdate();
   }, POLL_MS);

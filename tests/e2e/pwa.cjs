@@ -253,9 +253,6 @@ async function uiShots(base) {
     async () => {},
   );
   await shoot('rotate-overlay', { ua: UA.iosSafari26, viewport: { width: 844, height: 390 } }, async () => {});
-  await shoot('update-card', { ua: UA.iosSafari26 }, (p) =>
-    p.evaluate(() => window.__natconPwa.showUpdate()),
-  );
 
   // Behaviour: card never shows mid-minigame, appears after leaving it.
   {
@@ -525,6 +522,111 @@ function silentVideos() {
   else ok('guide videos have no audio stream');
 }
 
+// ---------------------------------------------------------------- self-applying updates
+
+// Two builds (A, B) served in turn from one origin by a tiny static server that, like GitHub
+// Pages, sends max-age=600. The page must move to the new build with no click, on a visibility
+// change; and must not reload inside a minigame round, only once it is back on the campus.
+async function updateChecks() {
+  const http = require('node:http');
+  const tmp = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'natcon-upd-'));
+  const dirs = {};
+  for (const id of ['A', 'B']) {
+    dirs[id] = path.join(tmp, id);
+    const b = spawnSync('npx', ['vite', 'build', '--outDir', dirs[id], '--emptyOutDir', '--logLevel', 'warn'], {
+      cwd: ROOT,
+      stdio: 'inherit',
+      env: { ...process.env, NC_BUILD_ID: 'upd-' + id },
+    });
+    if (b.status !== 0) throw new Error('vite build ' + id + ' failed');
+  }
+  const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.webmanifest': 'application/manifest+json', '.png': 'image/png', '.mp4': 'video/mp4', '.webm': 'video/webm', '.svg': 'image/svg+xml' };
+  let root = dirs.A;
+  const server = http.createServer((req, res) => {
+    let p = decodeURIComponent(new URL(req.url, 'http://x').pathname);
+    if (p.endsWith('/')) p += 'index.html';
+    const f = path.join(root, path.normalize(p));
+    if (!f.startsWith(root) || !fs.existsSync(f) || fs.statSync(f).isDirectory()) {
+      res.writeHead(404);
+      return res.end('not found');
+    }
+    res.writeHead(200, { 'Content-Type': TYPES[path.extname(f)] || 'application/octet-stream', 'Cache-Control': 'max-age=600' });
+    fs.createReadStream(f).pipe(res);
+  });
+  await new Promise((r) => server.listen(5226, r));
+  const url = 'http://localhost:5226/';
+  const browser = await chromium.launch({ args: ARGS });
+  try {
+    const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, userAgent: UA.iosSafari26 });
+    const page = await ctx.newPage();
+    const build = async () => {
+      try {
+        return await page.evaluate(() => ({ id: window.__natconPwa ? window.__natconPwa.build().id : null, marker: window.__marker || 0 }));
+      } catch {
+        return { id: null, marker: 0 }; // mid-navigation
+      }
+    };
+    const until = async (pred, ms) => {
+      const end = Date.now() + ms;
+      while (Date.now() < end) {
+        const b = await build();
+        if (pred(b)) return b;
+        await sleep(300);
+      }
+      return build();
+    };
+    const visible = () => page.evaluate(() => document.dispatchEvent(new Event('visibilitychange'))).catch(() => undefined);
+
+    await page.goto(url);
+    await page.waitForFunction(() => !!navigator.serviceWorker.controller && !!window.__natconPwa, null, { timeout: 30000 });
+    let b = await build();
+    if (b.id === 'upd-A') ok('build A loaded and controlled by its worker');
+    else fail('build A: ' + JSON.stringify(b));
+
+    // A -> B on a visibility change, no click.
+    root = dirs.B;
+    await page.evaluate(() => (window.__marker = 1));
+    await sleep(5500); // past the visibility-check throttle
+    await visible();
+    b = await until((x) => x.id === 'upd-B', 30000);
+    if (b.id === 'upd-B' && !b.marker) ok('new build applied itself (reloaded to B, no click)');
+    else fail('update A->B: ' + JSON.stringify(b));
+    await page.waitForFunction(() => !!navigator.serviceWorker.controller, null, { timeout: 15000 }).catch(() => undefined);
+    const label = await page.evaluate(() => window.__natconPwa.build().label);
+    if (/^Build upd-B · \d{4}-\d\d-\d\d \d\d:\d\dZ$/.test(label)) ok('build label: ' + label);
+    else fail('build label: ' + label);
+
+    // B -> A while inside a minigame round: no reload until the player is back on the campus.
+    await page.evaluate(() => {
+      window.__natconPwa.setInteractive(true);
+      window.__marker = 2;
+    });
+    root = dirs.A;
+    await sleep(11000); // past the loop guard and the throttle
+    await visible();
+    await sleep(8000);
+    b = await build();
+    if (b.id === 'upd-B' && b.marker === 2) ok('no reload inside a minigame round');
+    else fail('reloaded mid-minigame: ' + JSON.stringify(b));
+    await page.evaluate(() => window.__natconPwa.setInteractive(false));
+    b = await until((x) => x.id === 'upd-A', 20000);
+    if (b.id === 'upd-A' && !b.marker) ok('update applied on returning to the campus');
+    else fail('after the minigame: ' + JSON.stringify(b));
+
+    // A fresh navigation always gets the current shell, even with the old worker in control.
+    root = dirs.B;
+    await page.goto(url);
+    b = await until((x) => x.id === 'upd-B', 15000);
+    if (b.id === 'upd-B') ok('navigation is network-first: fresh load shows the current build');
+    else fail('stale shell on navigation: ' + JSON.stringify(b));
+    await ctx.close();
+  } finally {
+    await browser.close();
+    server.close();
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+}
+
 // ---------------------------------------------------------------- build checks
 
 async function buildChecks(url) {
@@ -630,6 +732,7 @@ async function buildChecks(url) {
         }
       }
       if (url) await buildChecks(url);
+      if (!process.env.NATCON_URL && url) await updateChecks();
     }
   } catch (e) {
     fail(e.stack || String(e));

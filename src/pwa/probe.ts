@@ -3,6 +3,7 @@
 
 import { lastPipAttempt, onPipAttempt } from './guide/pip';
 import { swStatus } from './sw-client';
+import { getBuildLabel } from './build';
 
 /** The running JS bundle's own file name (content-hashed in a build: a stale tab shows the old one). */
 export function jsBuildId(): string {
@@ -26,9 +27,10 @@ export function installPwaProbe(): void {
     const sw = swStatus();
     const a = lastPipAttempt();
     const lines = [
+      getBuildLabel(),
       `js ${jsBuildId()}`,
       `sw ${sw.version ?? '-'}${sw.controlled ? '' : ' (not controlling)'}${sw.updateReady ? ' UPDATE WAITING' : ''}`,
-      `server ${server}${sw.version && server !== '…' && server !== sw.version ? ' (STALE: reload)' : ''}`,
+      `server ${server}${sw.version && server !== '…' && !server.startsWith(sw.version) ? ' (STALE: reload)' : ''}`,
     ];
     if (a) {
       lines.push(
@@ -43,8 +45,8 @@ export function installPwaProbe(): void {
   };
   void fetch('./version.json', { cache: 'no-store' })
     .then((r) => (r.ok ? r.json() : null))
-    .then((j: { version?: string } | null) => {
-      server = j?.version ?? 'n/a (dev)';
+    .then((j: { version?: string; build?: { id: string } } | null) => {
+      server = j?.version ? j.version + (j.build ? ' (' + j.build.id + ')' : '') : 'n/a (dev)';
       draw();
     })
     .catch(() => {
