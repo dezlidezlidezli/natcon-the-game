@@ -210,15 +210,20 @@ export function roomShell(): RoomSet {
   box(segW, H, 0.3, wallM, gap / 2 + segW / 2, H / 2, 0, back);
   box(gap, 0.5, 0.3, wallM, 0, H - 0.25, 0, back);
   box(segW * 2 + gap, 0.16, 0.36, skirt, 0, 0.08, 0.02, back);
-  // door frame and the open door leaf
+  // door frame and a closed, panelled door with a handle (the hand-in target)
   const frameM = col(PAL.wood[2]);
   box(0.16, H - 0.5, 0.4, frameM, -gap / 2, (H - 0.5) / 2, 0, back);
   box(0.16, H - 0.5, 0.4, frameM, gap / 2, (H - 0.5) / 2, 0, back);
   box(gap + 0.32, 0.16, 0.4, frameM, 0, H - 0.5, 0, back);
-  box(0.1, H - 0.6, 1.5, col(PAL.wood[2]), -gap / 2 - 0.05, (H - 0.6) / 2, -0.8, back);
-  // FedLiving counter beyond the door
-  box(3.4, 1.0, 0.7, col(PAL.wood[3]), 0, 0.5, -2.0, back);
-  box(3.5, 0.08, 0.8, col(PAL.wood[3]), 0, 1.04, -2.0, back);
+  const doorH = H - 0.58;
+  box(1.2, doorH, 0.1, col(PAL.wood[1]), 0, doorH / 2, 0.02, back);
+  box(0.8, 0.7, 0.04, col(PAL.wood[3]), 0, doorH - 0.55, 0.09, back);
+  box(0.8, 0.7, 0.04, col(PAL.wood[3]), 0, 0.5, 0.09, back);
+  box(0.14, 0.12, 0.16, col(PAL.marker[1]), 0.42, doorH * 0.48, 0.12, back);
+  box(0.06, 0.06, 0.04, col(INK), 0.42, doorH * 0.48 - 0.16, 0.1, back);
+  // wall either side of the narrower door
+  box(0.5, doorH, 0.3, wallM, -0.85, doorH / 2, 0, back);
+  box(0.5, doorH, 0.3, wallM, 0.85, doorH / 2, 0, back);
   mergeStatic(back);
   LowResPipeline.mark(back, propId(), OUTLINE.prop);
   root.add(back);

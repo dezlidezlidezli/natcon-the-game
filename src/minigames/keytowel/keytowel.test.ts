@@ -52,10 +52,11 @@ describe('keytowel sim', () => {
     expect(good).toBeGreaterThanOrEqual(36);
   });
 
-  it('the fail bot ends with the joke grade and Deposit docks', () => {
+  it('the fail bot lapses on the horn with one plain line and Deposit docks', () => {
     const run = runHeadless(keytowelSim, { seed: 3, bot: bots.fail });
     expect(run.result.grade).toBe('lapsed');
-    expect(run.result.gradeLabel).toBe('No towel, no $50');
+    expect(run.result.gradeLabel).toBeUndefined();
+    expect(run.result.quip).toBe('The bus left. 0 of 4 rooms done.');
     expect(run.result.moments).toContain('keytowel:no-towel');
     expect(run.result.moments).toContain('keytowel:bus-horn');
     expect(run.result.depositDocks?.some((d) => d.amount === 25)).toBe(true);
@@ -64,20 +65,26 @@ describe('keytowel sim', () => {
     expect(Math.round(run.seconds)).toBe(61);
   });
 
-  it('grades span all four outcomes', () => {
+  it('not finishing every room always lapses, without a time row', () => {
+    const run = runHeadless(keytowelSim, { seed: 4, bot: (s, rng, tick) => (s.roomsDone >= 2 ? [] : bots.win(s, rng, tick)) });
+    expect(run.result.grade).toBe('lapsed');
+    expect(run.result.quip).toBe('The bus left. 2 of 4 rooms done.');
+    expect(run.result.stats?.map((r) => r.label)).toEqual(['Rooms done', 'Wrong spots']);
+  });
+
+  it('finishing grades by time to spare and spans all four outcomes', () => {
     const grades = new Set<string>();
     for (let seed = 1; seed <= 20; seed++) {
       grades.add(runHeadless(keytowelSim, { seed, bot: bots.win }).result.grade);
       grades.add(runHeadless(keytowelSim, { seed, bot: bots.fair }).result.grade);
       grades.add(runHeadless(keytowelSim, { seed, bot: bots.idle }).result.grade);
+      // A very slow but thorough player: finishes with little time to spare.
+      for (let pace = 120; pace <= 220; pace += 10) {
+        const slow = runHeadless(keytowelSim, { seed, bot: (s, rng, tick) => (tick % pace === 0 ? bots.fair(s, rng, 0) : []) });
+        grades.add(slow.result.grade);
+        if (slow.state.allDone) expect(slow.result.grade).not.toBe('lapsed');
+      }
     }
-    // One room then idle: amended.
-    const oneRoom = runHeadless(keytowelSim, {
-      seed: 4,
-      bot: (s, rng, tick) => (s.roomsDone >= 1 ? [] : bots.win(s, rng, tick)),
-    });
-    grades.add(oneRoom.result.grade);
-    expect(oneRoom.result.grade).toBe('amended');
     expect([...grades].sort()).toEqual(['amended', 'carried', 'lapsed', 'unanimous']);
   });
 

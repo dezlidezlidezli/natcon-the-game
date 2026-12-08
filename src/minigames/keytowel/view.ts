@@ -327,7 +327,8 @@ export function createKeytowelView(host: ViewHost): MinigameView<KeytowelState, 
 
       host.gl().render(scene, camera);
 
-      // --- 2D layer
+      // --- 2D layer: nothing behind the intro card or the result card
+      if (s.tick === 0 || s.phase === 'outro' || s.phase === 'done') return;
       const ctx = host.ctx;
       const cue = cueTarget(s);
       const placed: TagRect[] = [];
@@ -352,10 +353,8 @@ export function createKeytowelView(host: ViewHost): MinigameView<KeytowelState, 
       }
       // the door
       const d = LAYOUT.door;
-      if (ready) {
-        brackets(ctx, { x: d.x, y: d.y + 4, w: d.w, h: d.h - 4 }, PAL.marker[2], 0);
-        tag(ctx, 'HAND IN', 90, d.y + d.h - 14, PAL.marker[2], INK, placed);
-      }
+      if (ready) brackets(ctx, { x: d.x, y: d.y + 4, w: d.w, h: d.h - 4 }, PAL.marker[2], 0);
+      if (s.phase !== 'swap') tag(ctx, 'DOOR', 90, d.y + d.h - 14, ready ? PAL.marker[2] : PAL.ui.chip, ready ? INK : PAL.paper, placed);
 
       guide(ctx, s);
       counter(ctx, s);
@@ -367,12 +366,7 @@ export function createKeytowelView(host: ViewHost): MinigameView<KeytowelState, 
       fill(ctx, youTag.x + Math.floor(youTag.w / 2) - 1, youTag.y + 11, 3, 2, PAL.you[1]);
 
       // banners
-      if (s.phase === 'swap') {
-        banner(ctx, `Room ${Math.min(ROOMS, s.room + 1)}`, PAL.paper, 2);
-      } else if (s.phase === 'outro' || s.phase === 'done') {
-        if (s.horn) banner(ctx, 'HONK.', PAL.paper, 2);
-        else banner(ctx, 'All handed in', PAL.paper, 2);
-      }
+      if (s.phase === 'swap') banner(ctx, `Room ${Math.min(ROOMS, s.room + 1)}`, PAL.paper, 2);
       captionBox(ctx, s);
     },
 

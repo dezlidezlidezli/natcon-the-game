@@ -31,17 +31,17 @@ export type KeytowelInput = { t: 'tap'; x: number; y: number };
 export const ROUND_SECONDS = 60;
 export const ROOMS = 4;
 /** Calm start: the first two rooms have three spots, the last two five. */
-export const SPOTS_BY_ROOM: readonly number[] = [3, 3, 5, 5];
-const SLOTS_SMALL = [2, 3, 4];
-export const WALK_SPEED = 170; // stage px per second
+export const SPOTS_BY_ROOM: readonly number[] = [3, 3, 4, 4];
+const SLOTS_BY_COUNT: Record<number, number[]> = { 3: [2, 3, 4], 4: [0, 1, 2, 3], 5: [0, 1, 2, 3, 4] };
+export const WALK_SPEED = 340; // stage px per second
 export const RUMMAGE_SECONDS = 0.45;
 export const SWAP_SECONDS = 1.1;
 export const OUTRO_SECONDS = 1.2;
 export const FIND_POINTS = 75;
 export const HANDIN_POINTS = 150;
 export const TIME_POINTS_PER_SECOND = 8;
-/** [amended, carried, unanimous]. All three rooms handed in is always at least amended. */
-export const GRADE_BANDS: readonly [number, number, number] = [1, 1000, 1500];
+/** Seconds to spare for [amended, carried, unanimous] once every room is handed in. */
+export const GRADE_BANDS: readonly [number, number, number] = [0, 10, 25];
 
 export type SpotId = (typeof KEYTOWEL_SPOTS)[number]['id'];
 /** 'door' is the hand-in door here and 'window' needs a wall, so neither is a hiding spot. */
@@ -146,7 +146,7 @@ const KEYTOWEL_LINES_KEY_ONLY = COPY.lose[2] as string;
 
 function buildRoom(s: KeytowelState, ctx: MinigameContext): void {
   const n = SPOTS_BY_ROOM[s.room] ?? 5;
-  const slots = n === 3 ? SLOTS_SMALL : [0, 1, 2, 3, 4];
+  const slots = SLOTS_BY_COUNT[n] ?? [0, 1, 2, 3, 4];
   const ids = ctx.rng.shuffle(HIDING_SPOTS).slice(0, n);
   const order = ctx.rng.shuffle(slots);
   const keyAt = order[0] as number;
@@ -421,26 +421,22 @@ const WIN_QUIPS = [0, 1, 2, 4, 5, 7].map((i) => COPY.win[i] as string);
 
 export function resultKeytowel(s: Readonly<KeytowelState>): MinigameResult {
   const score = liveScore(s);
-  const stats = [
-    { label: 'Rooms handed in', value: `${s.roomsDone} / ${ROOMS}` },
-    { label: 'Time to spare', value: s.allDone ? fmt(timeLeftTicks({ ...s, tick: s.finishTick }) / STEP_HZ) : '0:00' },
-    { label: 'Spots searched', value: String(s.searches) },
-  ];
+  const spare = s.allDone ? timeLeftTicks({ ...s, tick: s.finishTick }) / STEP_HZ : 0;
+  const stats = [{ label: 'Rooms done', value: `${s.roomsDone} of ${ROOMS}` }];
+  if (spare >= 1) stats.push({ label: 'Time to spare', value: fmt(spare) });
+  stats.push({ label: 'Wrong spots', value: String(s.wasted) });
   const base = { score, stats, moments: [...s.moments], depositDocks: [...s.docks] };
   if (s.allDone) {
-    const grade = gradeFor(score, GRADE_BANDS);
-    return { ...base, grade, quip: WIN_QUIPS[s.quipIndex % WIN_QUIPS.length] as string, headline: 'Delegate returns towel. Staff stunned.' };
+    // Finishing is always a pass; the stars come from the time to spare.
+    const grade = gradeFor(Math.floor(spare), GRADE_BANDS);
+    return { ...base, grade, quip: WIN_QUIPS[s.quipIndex % WIN_QUIPS.length] as string };
   }
-  const grade = s.roomsDone > 0 ? 'amended' : 'lapsed';
-  if (s.keyOnlyAtHorn) {
-    return { ...base, grade, gradeLabel: COPY.jokeGrade, quip: s.quipIndex % 2 ? (COPY.lose[0] as string) : (COPY.lose[2] as string) };
-  }
-  const lose = [COPY.lose[1], COPY.lose[7]] as string[];
-  return { ...base, grade, quip: lose[s.quipIndex % lose.length] as string };
+  // Not every room handed in: the bus left. One plain line, no joke label.
+  return { ...base, grade: 'lapsed', quip: `The bus left. ${s.roomsDone} of ${ROOMS} rooms done.` };
 }
 
 export function hudKeytowel(s: Readonly<KeytowelState>): HudState {
-  return { timeLeft: (s.allDone ? timeLeftTicks({ ...s, tick: s.finishTick }) : timeLeftTicks(s)) / STEP_HZ, score: liveScore(s), status: KEYTOWEL_LINES.clock };
+  return { timeLeft: (s.allDone ? timeLeftTicks({ ...s, tick: s.finishTick }) : timeLeftTicks(s)) / STEP_HZ, score: liveScore(s) };
 }
 
 export const keytowelSim: MinigameSim<KeytowelState, KeytowelInput> = {
