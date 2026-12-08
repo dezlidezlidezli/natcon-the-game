@@ -13,7 +13,7 @@ import {
 import type { MinigameId } from '../sim/ids';
 import { INK, PAL, hex } from '../view/render/palette';
 import { LowResPipeline, OUTLINE } from '../view/render/pipeline';
-import { TEX, GROUND, animateWater, bench, blobShadow, doorMarker, noticeboard, propId, type DoorMarker } from '../view/render/props';
+import { TEX, GROUND, animateWater, bench, blobShadow as baseShadow, doorMarker, noticeboard, propId, type DoorMarker } from '../view/render/props';
 import { col, flat, step } from '../view/render/materials';
 import { boxWorldUV, decalTex, px, rect, worldTex } from '../view/render/textures';
 
@@ -390,6 +390,13 @@ function buildBuilding(b: BuildingDef): BuiltBuilding {
 
 // ------------------------------------------------------------------ props
 
+/** Blob shadows sit above every ground layer (the tallest is the 0.07 m apron). */
+function blobShadow(rx: number, rz?: number): THREE.Mesh {
+  const m = baseShadow(rx, rz);
+  m.position.y = 0.08;
+  return m;
+}
+
 const CAR_COLS = [PAL.flyer[0], PAL.flyer[2], PAL.paper, PAL.asphalt[0], PAL.flyer[1], PAL.leaf[1], PAL.metal[2], PAL.regional[1]];
 
 function buildProp(p: PropDef, signs: SignLabel[]): THREE.Object3D | null {
@@ -564,7 +571,7 @@ function kitMesh(id: string): THREE.Group {
   }
   const ring = new THREE.Mesh(new THREE.PlaneGeometry(1.4, 1.4), new THREE.MeshBasicMaterial({ map: TX.ring(), alphaTest: 0.5, fog: false }));
   ring.rotation.x = -Math.PI / 2;
-  ring.position.y = 0.05;
+  ring.position.y = 0.09;
   ring.userData.noMask = true;
   g.add(ring);
   g.add(blobShadow(0.4));
@@ -600,7 +607,8 @@ export function buildWorld(): World {
     paddock: step({ map: TX.paddock() }),
     apron: step({ map: TEX.concrete() }),
   };
-  const Y = { lawn: 0.006, paddock: 0.006, road: 0.012, carpark: 0.012, path: 0.018, apron: 0.024 } as const;
+  /** Stacked ground layers, each at least 0.01 m above whatever it can overlap (no depth fighting). */
+  const Y = { lawn: 0.01, paddock: 0.01, road: 0.03, carpark: 0.03, path: 0.06, apron: 0.07 } as const;
   const TAG = {
     road: { id: GROUND.road, prio: OUTLINE.apron },
     carpark: { id: GROUND.road, prio: OUTLINE.apron },
@@ -619,7 +627,7 @@ export function buildWorld(): World {
       for (const [x, z, ww, dd] of [[r.x0 + w / 2, r.z0, w, 0.3], [r.x0 + w / 2, r.z1, w, 0.3], [r.x0, r.z0 + d / 2, 0.3, d], [r.x1, r.z0 + d / 2, 0.3, d]] as const) {
         const geo = new THREE.PlaneGeometry(ww, dd);
         geo.rotateX(-Math.PI / 2);
-        geo.translate(x, 0.016, z);
+        geo.translate(x, 0.04, z);
         kerbs.push(geo);
       }
     }
@@ -627,7 +635,7 @@ export function buildWorld(): World {
       for (let x = r.x0 + 1; x < r.x1 - 1; x += 3) {
         const geo = new THREE.PlaneGeometry(1.5, 0.18);
         geo.rotateX(-Math.PI / 2);
-        geo.translate(x, 0.03, (r.z0 + r.z1) / 2);
+        geo.translate(x, 0.05, (r.z0 + r.z1) / 2);
         lines.push(geo);
       }
     }
@@ -637,7 +645,7 @@ export function buildWorld(): World {
         for (const z of [r.z0 + 2.6, r.z1 - 2.6]) {
           const geo = new THREE.PlaneGeometry(0.14, 4.6);
           geo.rotateX(-Math.PI / 2);
-          geo.translate(x, 0.03, z);
+          geo.translate(x, 0.05, z);
           lines.push(geo);
         }
       }
@@ -669,14 +677,14 @@ export function buildWorld(): World {
   const waterM = step({ map: TEX.water() });
   const bankM = step({ map: TEX.mud() });
   for (const l of LAKES) {
-    const bank = ellipseMesh(l.x, l.z, l.rx + 0.7, l.rz + 0.6, bankM, 0.01);
+    const bank = ellipseMesh(l.x, l.z, l.rx + 0.7, l.rz + 0.6, bankM, 0.02);
     LowResPipeline.mark(bank, GROUND.bank, OUTLINE.bank);
     scene.add(bank);
-    const w = ellipseMesh(l.x, l.z, l.rx, l.rz, waterM, 0.028);
+    const w = ellipseMesh(l.x, l.z, l.rx, l.rz, waterM, 0.04);
     LowResPipeline.mark(w, GROUND.water, OUTLINE.water);
     scene.add(w);
   }
-  for (const c of [...CHANNEL, { x0: BRIDGE.x0, z0: CHANNEL[0]!.z0, x1: BRIDGE.x1, z1: CHANNEL[0]!.z1 }]) scene.add(ground(waterM, c.x0, c.z0, c.x1, c.z1, 0.028, { id: GROUND.water, prio: OUTLINE.water }));
+  for (const c of [...CHANNEL, { x0: BRIDGE.x0, z0: CHANNEL[0]!.z0, x1: BRIDGE.x1, z1: CHANNEL[0]!.z1 }]) scene.add(ground(waterM, c.x0, c.z0, c.x1, c.z1, 0.04, { id: GROUND.water, prio: OUTLINE.water }));
   {
     const br = new THREE.Group();
     const wood = step({ map: TEX.wood() });

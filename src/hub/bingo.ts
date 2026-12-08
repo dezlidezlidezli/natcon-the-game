@@ -13,12 +13,7 @@ export interface Square {
   free?: boolean;
 }
 
-/** Squares the hub never deals (owner ruling: no orange juice). */
-export const EXCLUDED_SQUARES: readonly string[] = ['sq-warm-oj'];
-
-export const DEALABLE: readonly Square[] = (BINGO_SQUARES as readonly Square[]).filter(
-  (s) => !EXCLUDED_SQUARES.includes(s.id) && !/orange juice/i.test(s.label),
-);
+export const DEALABLE: readonly Square[] = BINGO_SQUARES as readonly Square[];
 
 export const FREE: Square = { id: FREE_SQUARE.id, label: FREE_SQUARE.label, moments: [], free: true };
 

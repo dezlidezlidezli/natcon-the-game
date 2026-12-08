@@ -598,8 +598,6 @@ export const LOC_SPOTS: Readonly<Record<LocationId, { x: number; z: number }>> =
 export function kitSpot(id: string, loc: LocationId): { x: number; z: number } {
   return KIT_SPOTS[id] ?? LOC_SPOTS[loc];
 }
-/** Content items the hub deliberately leaves off the map (owner ruling: no orange juice). */
-export const KIT_EXCLUDED: readonly string[] = ['warm-oj'];
 
 export type NpcKind =
   | 'left' | 'unity' | 'salt' | 'grassroots' | 'regional' | 'observer' | 'media' | 'liberal'

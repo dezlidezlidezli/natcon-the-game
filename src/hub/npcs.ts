@@ -42,8 +42,8 @@ export interface Speaker {
 
 const FACTION_KINDS = new Set(['left', 'unity', 'salt', 'grassroots', 'regional', 'observer', 'media', 'liberal']);
 
-/** Lines the hub never says (owner rulings): no orange juice; "Do. You. Fight?" is Chant-off only. */
-const banned = (text: string): boolean => /orange juice/i.test(text) || /do\.? you\.? fight/i.test(text);
+/** "Do. You. Fight?" is a Chant-off line only (owner ruling); the hub never says it. */
+const banned = (text: string): boolean => /do\.? you\.? fight/i.test(text);
 
 const AUDIENCE = new Map(CONTENT.barks.map((b) => [b.id, b.toFactions]));
 

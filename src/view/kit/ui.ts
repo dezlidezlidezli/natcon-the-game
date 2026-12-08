@@ -124,9 +124,12 @@ export class Ui {
     } else button(ctx, h.rect, h.label, h.variant ?? 'primary', this.pressed.has(h.id));
   }
 
+  /** Where toasts start below the safe-area top (a scene with taller HUD chips can push them down). */
+  toastTop = 26;
+
   private drawToasts(ctx: Ctx, f: Frame): void {
     this.toasts = this.toasts.filter((x) => x.until > this.now);
-    let y = f.uiSafe.y + 26;
+    let y = f.uiSafe.y + this.toastTop;
     for (const tt of this.toasts) {
       const lines = wrapText(tt.text, Math.min(f.uiSafe.w - 12, 170));
       const w = Math.max(...lines.map((l) => textWidth(l))) + 10;

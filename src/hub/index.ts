@@ -14,7 +14,7 @@ import * as THREE from 'three';
 import type { App, AppScene } from '../view/app';
 import { GestureSource, STICK_RADIUS, STICK_DEAD, type GestureEvent } from '../view/kit/input';
 import { drawStick, playMinigame } from '../view/minigame-host';
-import { isBuilt, loadMinigame } from '../minigames/registry';
+import { isBuilt, loadBots, loadMinigame } from '../minigames/registry';
 import { events } from '../sim/events';
 import { MINIGAME_IDS, type FactionId, type MinigameId, type MomentKey } from '../sim/ids';
 import { createRng } from '../sim/rng';
@@ -37,7 +37,7 @@ import { buildWorld, type DoorHandle } from './world';
 import { drawCrumbs, drawLabels, projectTo, type Label } from './labels';
 import { makeNpcs, makeVoices, pickBark, speakersFor, stepNpcs, type Npc, type Speaker } from './npcs';
 import { installMeta, collectKit, kitComplete, onNotice, bestGrade, KIT_ON_MAP } from './meta';
-import { bingoScreen, kitScreen, mapScreen, menuScreen, setupScreen, titleFor, titleScreen, type Screen, type SetupState } from './screens';
+import { screenExtraHits, bingoScreen, kitScreen, mapScreen, menuScreen, setupScreen, titleFor, titleScreen, type Screen, type SetupState } from './screens';
 
 const SPEED = 5.5; // m/s at full stick
 const CAM_OFF = new THREE.Vector3(0, 17.5, 21.8);
@@ -106,7 +106,7 @@ export function startHub(app: App): void {
     }),
   );
   ring.rotation.x = -Math.PI / 2;
-  ring.position.y = 0.045;
+  ring.position.y = 0.09;
   ring.userData.noMask = true;
   scene.add(ring);
   const P = { x: visit.pos?.x ?? SPAWN.x, z: visit.pos?.z ?? SPAWN.z, h: visit.pos?.h ?? 0, vx: 0, vz: 0, speed: 0 };
@@ -304,7 +304,10 @@ export function startHub(app: App): void {
       flushSave();
       // playMinigame replaces (and disposes) this scene; the hub is rebuilt on return and
       // plays the walk-out (also after "Not now" on the tutorial card).
-      await playMinigame(app, def);
+      // dev/e2e only: `?hubautoplay=<bot>` drives rounds opened from the hub with that bot
+      const botName = new URLSearchParams(location.search).get('hubautoplay');
+      const bots = botName ? await loadBots(id) : null;
+      await playMinigame(app, def, { autoplay: (botName && bots?.[botName]) || null });
       startHub(app);
     } catch (err) {
       console.error('[hub] could not open minigame', err);
@@ -424,14 +427,14 @@ export function startHub(app: App): void {
     for (const f of world.faders) {
       const cx = (f.x0 + f.x1) / 2;
       const cz = (f.z0 + f.z1) / 2;
-      if (cz < P.z - 3 || Math.abs(cx - P.x) > 16 || cz > P.z + 22 || mode === 'title' || mode === 'enter' || mode === 'exit' || mode === 'busy') {
+      if (cz < P.z - 3 || Math.abs(cx - P.x) > 16 || cz > P.z + 22 || mode === 'title' || mode === 'setup' || mode === 'enter' || mode === 'exit' || mode === 'busy') {
         f.set(false);
         continue;
       }
-      // tall things well south of the player loom over the bottom of the screen: keep them see-through
-      let hide = cz > P.z + 8.5 && f.y1 > 4.5;
-      for (const hy of [0.6, 2.6]) {
-        headV.set(P.x, hy, P.z);
+      // only things actually between the camera and the player (feet to head, a soft 0.5 m around)
+      let hide = false;
+      for (const [ox, hy] of [[0, 0.6], [0, 2.6], [-0.5, 1.6], [0.5, 1.6]] as const) {
+        headV.set(P.x + ox, hy, P.z);
         for (let i = 1; i <= 12 && !hide; i++) {
           tmpV.copy(headV).lerp(camV, i * 0.045);
           if (tmpV.x > f.x0 && tmpV.x < f.x1 && tmpV.z > f.z0 && tmpV.z < f.z1 && tmpV.y < f.y1) hide = true;
@@ -510,6 +513,20 @@ export function startHub(app: App): void {
       { id: 'hub-map', rect: mapR, label: 'Map', variant: 'secondary', onPress: () => openMap() },
       { id: 'hub-menu', rect: menuR, label: 'Menu', variant: 'ghost', onPress: () => openMenu() },
     ];
+  }
+
+  /** HUD areas (chips, buttons, door card, hint, stick) in tag-layer pixels: labels keep out of them. */
+  function hudObstacles(): { x: number; y: number; w: number; h: number }[] {
+    if (mode !== 'walk') return [];
+    const f = app.frame;
+    const s = f.uiSafe;
+    const k = app.tags.W / f.ui.W;
+    const R = (x: number, y: number, w: number, h: number): { x: number; y: number; w: number; h: number } => ({ x: Math.floor(x * k), y: Math.floor(y * k), w: Math.ceil(w * k), h: Math.ceil(h * k) });
+    const out = [R(s.x, s.y, 112, 44), R(s.x + s.w - 76, s.y, 76, 26)];
+    out.push(R(s.x + (s.w - 176) / 2, s.y + s.h - (visit.walked ? 40 : 128), 176, visit.walked ? 40 : 128));
+    const sr = STICK_RADIUS + 4;
+    if (stick.active) out.push(R(stick.cx - sr, stick.cy - sr, sr * 2, sr * 2));
+    return out;
   }
 
   function drawArrow(c: CanvasRenderingContext2D, x: number, y: number, ang: number, bob: number): void {
@@ -804,7 +821,7 @@ export function startHub(app: App): void {
       me.update(t, P.speed);
       for (const n of npcs) n.ch.update(t, n.speed);
       ring.visible = me.root.visible && mode !== 'title' && mode !== 'setup';
-      ring.position.set(P.x, 0.045, P.z);
+      ring.position.set(P.x, 0.09, P.z);
       ring.scale.setScalar(1 + (Math.floor(t * 3) % 2) * 0.06);
       if (mode === 'walk') visit.pos = { x: P.x, z: P.z, h: P.h };
 
@@ -865,7 +882,7 @@ export function startHub(app: App): void {
         for (let i = 3; i < guidePath.length && i < 60; i += 3) crumbs.push(guidePath[i]!);
         drawCrumbs(app.tags, camera, crumbs, t);
       }
-      drawLabels(app.tags, camera, labels, t, mode === 'walk' || mode === 'exit' || mode === 'enter' ? { feet: me.root, head: me.anchor, hidden } : null);
+      drawLabels(app.tags, camera, labels, t, mode === 'walk' || mode === 'exit' || mode === 'enter' ? { feet: me.root, head: me.anchor, hidden } : null, hudObstacles());
 
       // ---- UI layer: HUD, hint, stick, wipe
       const c = app.uiLayer.ctx;
@@ -873,7 +890,7 @@ export function startHub(app: App): void {
         hudButtons();
         app.ui.setExtraHits(modal ? [] : hudHits);
         drawHud(c, t);
-      } else app.ui.setExtraHits([]);
+      } else app.ui.setExtraHits(app.ui.modalOpen ? [] : screenExtraHits(app.frame));
       drawWipe(c, wipe);
     },
     pause() {
@@ -885,6 +902,7 @@ export function startHub(app: App): void {
     dispose() {
       disposed = true;
       visit.clock = clock;
+      app.ui.toastTop = 26;
       screen?.close();
       unNotice();
       source.dispose();
@@ -895,6 +913,8 @@ export function startHub(app: App): void {
     },
   };
   app.setScene(hub);
+  // toasts sit below the Numbers / Deposit / guide chips
+  app.ui.toastTop = 46;
   (window as unknown as { __natconHub?: unknown }).__natconHub = {
     state: () => ({ x: P.x, z: P.z, mode, screen: !!screen, modal: app.ui.modalOpen, walked: visit.walked, guide: visit.guide ?? autoGuide, clock }),
     tp: (x: number, z: number) => {

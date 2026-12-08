@@ -7,7 +7,6 @@ import { events } from '../sim/events';
 import type { MinigameId, MomentKey } from '../sim/ids';
 import type { Grade } from '../sim/minigame';
 import { KIT_ITEMS } from '../data/content/collectibles';
-import { KIT_EXCLUDED } from '../data/hub';
 import { loadSave, updateSave, flushSave } from '../view/store';
 import { applyMoment, dealCard, type Square } from './bingo';
 
@@ -17,7 +16,7 @@ export interface HubNotice {
 }
 
 /** Kit items that are on the map (content order). */
-export const KIT_ON_MAP = KIT_ITEMS.filter((k) => !KIT_EXCLUDED.includes(k.id) && !/orange juice/i.test(k.name + k.caption));
+export const KIT_ON_MAP = KIT_ITEMS;
 
 let installed = false;
 let card: Square[] = [];

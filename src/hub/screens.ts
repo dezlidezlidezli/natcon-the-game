@@ -50,6 +50,12 @@ function bigFace(ctx: Ctx, r: Rect, label: string, variant: 'primary' | 'seconda
 
 export const titleName = 'NatCon';
 
+/** Hits whose faces a screen paints itself (registered as the app's extra hits, which are not painted). */
+let unpainted: ((f: Frame) => HitSpec[]) | null = null;
+export function screenExtraHits(f: Frame): HitSpec[] {
+  return unpainted ? unpainted(f) : [];
+}
+
 const titleLayout = (f: Frame): { play: Rect; logoY: number } => {
   const s = f.uiSafe;
   const bw = Math.min(140, s.w - 20);
@@ -61,7 +67,8 @@ export function titleScreen(app: App, onPlay: () => void): Screen {
   let sc: Screen | null = null;
   sc = pushScreen(app, {
     modal: false,
-    hits: (f) => [{ id: 'title-play', rect: titleLayout(f).play, label: 'Play', variant: 'primary', onPress: () => { sc?.close(); onPlay(); } }],
+    // The big Play face is painted by `top`; its hit is registered unpainted so "Play" is drawn once.
+    hits: () => [],
     top: (ctx, t, f) => {
       const s = f.uiSafe;
       const { play, logoY } = titleLayout(f);
@@ -87,7 +94,20 @@ export function titleScreen(app: App, onPlay: () => void): Screen {
       if (pressed) fill(ctx, play.x + 3, play.y + play.h + 3, play.w - 6, 1, PAL.marker[2]);
     },
   });
-  return sc;
+  const hitsFor = (f: Frame): HitSpec[] => [{ id: 'title-play', rect: titleLayout(f).play, label: 'Play', variant: 'primary', onPress: () => close() }];
+  unpainted = hitsFor;
+  const inner = sc;
+  const close = (): void => {
+    if (unpainted === hitsFor) unpainted = null;
+    inner.close();
+    onPlay();
+  };
+  return {
+    close() {
+      if (unpainted === hitsFor) unpainted = null;
+      inner.close();
+    },
+  };
 }
 
 // ------------------------------------------------------------------ set-up
@@ -241,7 +261,7 @@ export function setupScreen(app: App, init: SetupState, onChange: (s: SetupState
       });
       // tagline of the chosen faction
       const fac = st.faction ? FACTION_BY_ID.get(st.faction) : null;
-      const line = fac ? `${fac.name}: ${fac.tagline}` : SETUP.subtitle;
+      const line = fac ? `${fac.name}: ${fac.tagline}` : SETUP.subtitle.replace(/^Who are you here with\?\s*/, '');
       wrapText(line, L.panel.w - 12).slice(0, 2).forEach((l, i) => drawText(ctx, l, L.panel.x + 6, L.tagY + i * 10, fac ? INK : PAL.metal[0]));
       // the name field
       panel(ctx, L.name, PAL.ui.paperDim, { border: INK });

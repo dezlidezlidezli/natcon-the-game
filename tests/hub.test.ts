@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  BUILDINGS, DOORS, DOOR_ORDER, KIT_EXCLUDED, KIT_SPOTS, LOC_SPOTS, kitSpot, NPCS, PROPS, SPAWN, VISITS, BODY_R,
+  BUILDINGS, DOORS, DOOR_ORDER, KIT_SPOTS, LOC_SPOTS, kitSpot, NPCS, PROPS, SPAWN, VISITS, BODY_R,
   cellOf, distances, findPath, isBlocked, moveBody, nearestOpen, resolve, solids, walkGrid,
 } from '../src/data/hub';
 import { MINIGAME_IDS } from '../src/sim/ids';
@@ -55,8 +55,7 @@ describe('hub layout', () => {
   });
 
   it('places every kit item except the excluded ones', () => {
-    for (const k of KIT_ITEMS) expect(k.id in KIT_SPOTS || KIT_EXCLUDED.includes(k.id), k.id).toBe(true);
-    for (const k of KIT_ITEMS) expect(/orange juice/i.test(k.name + k.caption) && !KIT_EXCLUDED.includes(k.id), k.id).toBe(false);
+    for (const k of KIT_ITEMS) expect(k.id in KIT_SPOTS, k.id).toBe(true);
   });
 
   it('NPC homes and visit spots are open and reachable', () => {
@@ -113,12 +112,11 @@ function nearestOpenXZ(x: number, z: number): { x: number; z: number } {
 }
 
 describe('hub bingo', () => {
-  it('deals 25 unique squares with a free centre and no excluded squares', () => {
+  it('deals 25 unique squares with a free centre', () => {
     const card = dealCard(1234, 0);
     expect(card).toHaveLength(25);
     expect(card[12]?.free).toBe(true);
     expect(new Set(card.map((s) => s.id)).size).toBe(25);
-    expect(card.some((s) => /orange juice/i.test(s.label))).toBe(false);
     expect(dealCard(1234, 0).map((s) => s.id)).toEqual(card.map((s) => s.id));
     expect(dealCard(1234, 1).map((s) => s.id)).not.toEqual(card.map((s) => s.id));
     expect(DEALABLE.length).toBeGreaterThan(24);

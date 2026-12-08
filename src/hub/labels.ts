@@ -1,13 +1,13 @@
 /**
  * Hub labels on the world-grid tag layer: crisp 2D building signs, door tags, NPC name tags, one
  * speech bubble, guide breadcrumbs and the player's arrow. Labels never overlap and never cover
- * the player: the player's body is placed first as an obstacle, then labels in priority order;
- * a label that cannot find a free spot nearby is hidden (doors and the bubble always find one).
+ * the player: the player's body and the HUD are placed first as obstacles, then labels in priority
+ * order through the shared `placeLabel` (clamped, de-overlapped, hidden when there is no room).
  */
 import * as THREE from 'three';
 import { INK, PAL } from '../view/render/palette';
 import { BODY, drawText, textWidth, wrapText } from '../view/render/font';
-import { pixelPanel } from '../view/render/tags';
+import { pixelPanel, placeLabel } from '../view/render/tags';
 import type { PixelLayer } from '../view/render/layer';
 import type { TagSpec } from '../view/render/looks';
 
@@ -41,7 +41,6 @@ export function projectTo(p: THREE.Object3D | THREE.Vector3, camera: THREE.Camer
   return [Math.round((v.x * 0.5 + 0.5) * W), Math.round((-v.y * 0.5 + 0.5) * H)];
 }
 
-const hit = (a: Rect, b: Rect, pad = 1): boolean => a.x < b.x + b.w + pad && a.x + a.w + pad > b.x && a.y < b.y + b.h + pad && a.y + a.h + pad > b.y;
 
 /**
  * Draw labels. `player` is the player's feet and head anchors (an obstacle, and the arrow).
@@ -58,6 +57,7 @@ export function drawLabels(
   const W = layer.W;
   const H = layer.H;
   const placed: Rect[] = [...extraObstacles];
+  const bounds: Rect = { x: 2, y: 2, w: W - 4, h: H - 4 };
   let arrow: [number, number] | null = null;
   if (player && !player.hidden) {
     const f = projectTo(player.feet, camera, W, H);
@@ -76,9 +76,8 @@ export function drawLabels(
       const lines = wrapText(l.text, 116);
       const w = Math.max(...lines.map((s) => textWidth(s))) + 8;
       const h = lines.length * 10 + 5;
-      let r: Rect = { x: Math.max(2, Math.min(W - w - 2, p[0] - (w >> 1))), y: p[1] - h - 5, w, h };
-      for (let k = 0; k < 8 && placed.some((q) => hit(r, q)); k++) r = { ...r, y: r.y - 6 };
-      r.y = Math.max(2, r.y);
+      const r = placeLabel(p[0] - (w >> 1), p[1] - h - 5, w, h, placed, bounds);
+      if (!r) continue;
       placed.push(r);
       pixelPanel(ctx, r.x, r.y, r.w, r.h, PAL.paper);
       // tail towards the speaker
@@ -93,22 +92,10 @@ export function drawLabels(
       lines.forEach((s, i) => drawText(ctx, s, r.x + 4, r.y + 3 + i * 10, INK));
       continue;
     }
-    const door = l.kind === 'door';
     const w = Math.max(textWidth(l.text, BODY), l.sub ? textWidth(l.sub, BODY) : 0) + 6;
     const h = l.sub ? 21 : 11;
-    let r: Rect = { x: Math.max(2, Math.min(W - w - 2, p[0] - (w >> 1))), y: l.kind === 'name' ? p[1] - h - 2 : p[1] - (h >> 1), w, h };
-    let ok = !placed.some((q) => hit(r, q));
-    if (!ok) {
-      const tries = door ? 10 : l.kind === 'name' ? 3 : 2;
-      for (let k = 1; k <= tries && !ok; k++) {
-        const up = { ...r, y: r.y - k * 6 };
-        if (!placed.some((q) => hit(up, q))) {
-          r = up;
-          ok = true;
-        }
-      }
-    }
-    if (!ok && !door) continue;
+    const r = placeLabel(p[0] - (w >> 1), l.kind === 'name' ? p[1] - h - 2 : p[1] - (h >> 1), w, h, placed, bounds);
+    if (!r) continue;
     placed.push(r);
     const x = r.x;
     const y = r.y;
