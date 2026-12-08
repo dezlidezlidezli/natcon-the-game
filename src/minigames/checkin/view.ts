@@ -12,7 +12,7 @@ import {
 } from '../../view/render';
 import { mergeStatic } from '../../view/render/props';
 import {
-  INSTRUCTION, LAYOUT, OUTRO_TICKS, centre, currentRequest, isClutter, target, isCorrect, nextTouch, showDemo, showHint,
+  INSTRUCTION, LAYOUT, OUTRO_TICKS, centre, currentRequest, isClutter, target, isCorrect, nextTouch, showDemo, showHint, timeLeftTicks,
   type CheckinInput, type CheckinState, type Item, type ItemKind,
 } from './sim';
 
@@ -55,13 +55,6 @@ export function drawItem(ctx: Ctx, kind: ItemKind | 'lanyard' | 'key' | 'towel',
   switch (kind) {
     case 'n50':
       return note(ctx, x, y, w, h, PAL.marker[1], PAL.marker[0], '$50', INK, big);
-    case 'play50':
-      note(ctx, x, y, w, h, PAL.flyer[4], PAL.grassroots[0], '$50', INK, big);
-      if (big) {
-        panel(ctx, { x: x + 4, y: y - 3, w: 30, h: 11 }, PAL.paper, { border: INK });
-        drawText(ctx, 'PLAY', x + 7, y - 1, PAL.ui.badDark);
-      }
-      return;
     case 'n5':
       return note(ctx, x, y, w, h, PAL.flyer[3], PAL.media[0], '$5', INK, big);
     case 'n20x3': {
@@ -538,7 +531,8 @@ export function createCheckinView(host: ViewHost): MinigameView<CheckinState, Ch
   /** The ghost hand. On the very first item, before any touch, it shows both moves in turn:
    * slide the top thing off the pile, then drag the $50 to the desk. Otherwise, the next move. */
   function drawGhost(ctx: Ctx, s: Readonly<CheckinState>, t: number): void {
-    if (!showDemo(s)) return;
+    // Only while playing: never under the tutorial or result card.
+    if (!showDemo(s) || s.tick === 0 || timeLeftTicks(s) <= 0) return;
     const next = nextTouch(s);
     if (!next) return;
     const tg = target(s);

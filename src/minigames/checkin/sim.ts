@@ -73,7 +73,7 @@ export type Request = 'fifty' | 'id' | 'code';
 
 export type ItemKind =
   // notes and cards (the bottom layer)
-  | 'n50' | 'n20x3' | 'play50' | 'n5'
+  | 'n50' | 'n20x3' | 'n5'
   | 'id' | 'sleeve' | 'buspass'
   | 'code' | 'code-blank'
   // clutter (the top layer, drawn as pictures)
@@ -165,7 +165,6 @@ export const INSTRUCTION: Record<Request, { lead: string; big: string }> = {
 
 /** Why the volunteer slid it back (three words at most). */
 export const REJECT: Partial<Record<ItemKind, string>> = {
-  play50: 'Play money. No.',
   n5: "That's a $5.",
   sleeve: "Sleeve's empty.",
   buspass: "That's a bus pass.",
@@ -205,50 +204,93 @@ function makeItem(s: CheckinState, kind: ItemKind, x: number, y: number): Item {
   };
 }
 
-/** Fill the bag for the current dig: notes in the bottom slots, clutter piled on top. */
+/** Bag rules (play-test on a small phone): at most 5 things, piles two deep, each one at least
+ * 40% visible. Checked on a 3 px grid. */
+export const MAX_IN_BAG = 5;
+export const MIN_VISIBLE = 0.4;
+
+/** Visible share of each item and the deepest pile (items stacked at one point). */
+export function pileStats(items: readonly Item[]): { visible: Map<number, number>; depth: number } {
+  const live = items.filter((i) => i.state === 'ready');
+  const visible = new Map<number, number>();
+  let depth = 0;
+  for (const it of live) {
+    let seen = 0;
+    let all = 0;
+    for (let y = it.y + 1; y < it.y + it.h; y += 3) {
+      for (let x = it.x + 1; x < it.x + it.w; x += 3) {
+        all++;
+        let over = 0;
+        let here = 0;
+        for (const o of live) {
+          if (x < o.x || x >= o.x + o.w || y < o.y || y >= o.y + o.h) continue;
+          here++;
+          if (o.z > it.z) over++;
+        }
+        depth = Math.max(depth, here);
+        if (over === 0) seen++;
+      }
+    }
+    visible.set(it.id, seen / all);
+  }
+  return { visible, depth };
+}
+
+function pileOk(items: readonly Item[]): boolean {
+  const { visible, depth } = pileStats(items);
+  return depth <= 2 && [...visible.values()].every((v) => v >= MIN_VISIBLE);
+}
+
+/** Fill the bag for the current dig: notes in the bottom slots, a little clutter on top. The
+ * wanted thing always has something lying over its middle, but shows at least 40% of itself. */
 function loadDig(s: CheckinState, ctx: MinigameContext): void {
   const rng = ctx.rng;
   const req = s.requests[s.reqIdx] as Request;
   const bottom: ItemKind[] =
-    req === 'fifty' ? ['n50', 'n20x3', 'play50', 'n5']
+    req === 'fifty' ? ['n50', 'n20x3', 'n5']
       : req === 'id' ? ['id', 'sleeve', 'buspass']
         : ['code', 'code-blank'];
   const pool = rng.shuffle(CLUTTER_KINDS);
-  // Shallow piles (a typical round is 35-45 s): two or three things on top.
-  const tops: ItemKind[] = req === 'id' ? ['flavour', ...pool.slice(0, 1)] : pool.slice(0, 2);
-  const order = rng.shuffle([0, 1, 2, 3]);
-  s.items = [];
-  s.nextZ = 0;
-  const notes = bottom.map((k, i) => {
-    const slot = LAYOUT.slots[order[i] as number] as Pt;
-    return makeItem(s, k, slot.x + rng.int(-2, 2), slot.y + rng.int(-2, 2));
-  });
-  s.items.push(...notes);
-  s.nextZ = 10;
-  // Cover the target first, then other notes; a corner of each note always peeks out.
-  // Regional flavour: exact cash, nearly on top (only the target is covered).
-  const covered = [notes[0] as Item, ...rng.shuffle(notes.slice(1))];
-  const covers = s.faction === 'regional' && req === 'fifty' ? 1 : Math.min(tops.length, covered.length);
-  const free = [0, 1, 2, 3].slice(bottom.length).map((j) => LAYOUT.slots[order[j] as number] as Pt);
+  const tops: ItemKind[] = req === 'id' ? ['flavour', pool[0] as ItemKind] : pool.slice(0, 2);
   const b = LAYOUT.bag;
-  tops.forEach((k, i) => {
-    const under = i < covers ? covered[i] : undefined;
-    let x: number;
-    let y: number;
-    if (under) {
-      // The target is hidden completely; other notes show a corner.
-      x = under.x + (i === 0 ? rng.int(-8, 0) : rng.int(12, 16) * (under.x > 60 ? -1 : 1));
-      y = under.y + (i === 0 ? rng.int(-14, 0) : rng.int(-16, -10));
-    } else {
-      const at = free[i - covers] ?? { x: 40 + rng.int(0, 60), y: 170 + rng.int(0, 40) };
-      x = at.x + rng.int(0, 8);
-      y = at.y + rng.int(-8, 0);
-    }
-    x = Math.max(b.x + 2, Math.min(b.x + b.w - CLUTTER_W - 2, x));
-    y = Math.max(b.y + 4, Math.min(b.y + b.h - CLUTTER_H - 2, y));
-    s.items.push(makeItem(s, k, x, y));
-  });
-  if (req === 'fifty') s.fiftyUnder = itemAt(s, centre(notes[0] as Item), 0)?.kind ?? null;
+  const firstId = s.nextId;
+  for (let attempt = 0; ; attempt++) {
+    s.nextId = firstId;
+    s.items = [];
+    s.nextZ = 0;
+    const order = rng.shuffle([0, 1, 2, 3]);
+    const notes = bottom.map((k, i) => {
+      const slot = LAYOUT.slots[order[i] as number] as Pt;
+      return makeItem(s, k, slot.x + rng.int(-2, 2), slot.y + rng.int(-2, 2));
+    });
+    s.items.push(...notes);
+    s.nextZ = 10;
+    const free = order.slice(bottom.length).map((j) => LAYOUT.slots[j] as Pt);
+    tops.forEach((k, i) => {
+      // The first lies over the wanted note's middle, from one side; the second over another
+      // note the same way, or in a free slot.
+      const under = i === 0 ? notes[0] : rng.chance(0.5) ? notes[1 + rng.int(0, notes.length - 2)] : undefined;
+      let x: number;
+      let y: number;
+      if (under) {
+        const fromRight = under.x < 60;
+        // 30-34 px of the 72 px note stays in view; the cover still reaches past its middle.
+        x = fromRight ? under.x + rng.int(30, 34) : under.x + NOTE_W - CLUTTER_W - rng.int(30, 34);
+        y = under.y - rng.int(4, 10);
+      } else {
+        const at = free[0] ?? { x: 50, y: 180 };
+        x = at.x + rng.int(-4, 4);
+        y = at.y + rng.int(-8, 0);
+      }
+      x = Math.max(b.x + 2, Math.min(b.x + b.w - CLUTTER_W - 2, x));
+      y = Math.max(b.y + 4, Math.min(b.y + b.h - CLUTTER_H - 2, y));
+      s.items.push(makeItem(s, k, x, y));
+    });
+    const t = notes[0] as Item;
+    const coverOk = itemAt(s, centre(t), 0) !== t;
+    if ((coverOk && pileOk(s.items)) || attempt >= 40) break;
+  }
+  if (req === 'fifty') s.fiftyUnder = itemAt(s, centre(s.items[0] as Item), 0)?.kind ?? null;
   s.reqTick = 0;
   s.held = -1;
 }
@@ -439,9 +481,9 @@ function offer(s: CheckinState, it: Item, ctx: MinigameContext): void {
   if (it.kind === 'n20x3') {
     // Still accepted, as a joke: no score, a $10 dock and the joke grade (PROPOSAL M5).
     s.paid = '3x20';
-    s.docks.push({ amount: 10, reason: 'Three twenties, held sixty' });
+    s.docks.push({ amount: 10, reason: 'Paid in twenties, no change' });
     moment(s, ctx, 'three-twenties');
-    say(s, "We'll hold the full $60.", 'bad', 2.2);
+    say(s, 'Twenties. No change.', 'bad', 2.2);
     s.react = { kind: 'joke', tick: s.tick };
     ctx.fx('gavel', { joke: true });
     accept();
@@ -656,8 +698,13 @@ export function timeBonus(s: Readonly<CheckinState>): number {
   return s.finished ? Math.round((timeLeftTicks(s) / STEP_HZ) * 5) : 0;
 }
 
+/** Correct hand-overs (three twenties are accepted as a joke, not as a correct one). */
+export const correctHandovers = (s: Readonly<CheckinState>): number => s.progress - (s.paid === '3x20' ? 1 : 0);
+
+/** Each correct hand-over is worth at least 100 whatever else happened: wrong offers only eat
+ * into the bonus, so the score never contradicts the "Handed over" line. */
 export function liveScore(s: Readonly<CheckinState>): number {
-  return Math.max(0, s.points + timeBonus(s));
+  return Math.max(100 * correctHandovers(s), s.points + timeBonus(s));
 }
 
 const fmt = (sec: number): string => `${Math.floor(sec / 60)}:${String(Math.floor(sec % 60)).padStart(2, '0')}`;
@@ -693,8 +740,8 @@ export function resultCheckin(s: Readonly<CheckinState>): MinigameResult {
     return {
       ...base,
       grade: 'amended',
-      gradeLabel: "We'll hold the full $60",
-      quip: 'Three twenties. They will hold the sixty, thanks.',
+      gradeLabel: 'No change given',
+      quip: 'Paid in twenties. The cash tin keeps the change.',
       headline: 'Delegate discovers there is no ATM',
     };
   }
