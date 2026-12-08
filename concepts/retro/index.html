@@ -1,0 +1,624 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
+<title>Natcon - retro low-res 3D sample</title>
+<style>
+  html,body{margin:0;height:100%;background:#1b1a17;overflow:hidden;touch-action:none}
+  canvas{position:fixed;left:0;top:0;width:100vw;height:100vh;image-rendering:pixelated;image-rendering:crisp-edges;display:block}
+  #hud{pointer-events:none}
+</style>
+</head>
+<body>
+<canvas id="gl"></canvas>
+<canvas id="hud"></canvas>
+<script type="module">
+import * as THREE from '../node_modules/three/build/three.module.js';
+
+THREE.ColorManagement.enabled = false; // old-school: colours are used as typed, no linear workflow
+
+// ---------- low-res setup ----------
+const PX = 2; // CSS pixels per game pixel (390 -> 195)
+let W = Math.round(innerWidth / PX), H = Math.round(innerHeight / PX);
+const glCanvas = document.getElementById('gl');
+const hudCanvas = document.getElementById('hud');
+const renderer = new THREE.WebGLRenderer({ canvas: glCanvas, antialias: false });
+renderer.outputColorSpace = THREE.LinearSRGBColorSpace;
+renderer.setPixelRatio(1);
+renderer.setSize(W, H, false);
+
+const rt = new THREE.WebGLRenderTarget(W, H, { minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter, depthBuffer: true });
+
+// ---------- seeded rng ----------
+let seed = 1977;
+const rnd = () => { seed |= 0; seed = seed + 0x6D2B79F5 | 0; let t = Math.imul(seed ^ seed >>> 15, 1 | seed); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; };
+const pick = a => a[Math.floor(rnd() * a.length)];
+
+// ---------- bitmap font (5x7, drawn pixel by pixel) ----------
+const G = {
+A:['.###.','#...#','#...#','#####','#...#','#...#','#...#'],B:['####.','#...#','#...#','####.','#...#','#...#','####.'],
+C:['.###.','#...#','#....','#....','#....','#...#','.###.'],D:['####.','#...#','#...#','#...#','#...#','#...#','####.'],
+E:['#####','#....','#....','####.','#....','#....','#####'],F:['#####','#....','#....','####.','#....','#....','#....'],
+G:['.###.','#...#','#....','#.###','#...#','#...#','.####'],H:['#...#','#...#','#...#','#####','#...#','#...#','#...#'],
+I:['.###.','..#..','..#..','..#..','..#..','..#..','.###.'],J:['..###','...#.','...#.','...#.','...#.','#..#.','.##..'],
+K:['#...#','#..#.','#.#..','##...','#.#..','#..#.','#...#'],L:['#....','#....','#....','#....','#....','#....','#####'],
+M:['#...#','##.##','#.#.#','#.#.#','#...#','#...#','#...#'],N:['#...#','##..#','##..#','#.#.#','#..##','#..##','#...#'],
+O:['.###.','#...#','#...#','#...#','#...#','#...#','.###.'],P:['####.','#...#','#...#','####.','#....','#....','#....'],
+Q:['.###.','#...#','#...#','#...#','#.#.#','#..#.','.##.#'],R:['####.','#...#','#...#','####.','#.#..','#..#.','#...#'],
+S:['.####','#....','#....','.###.','....#','....#','####.'],T:['#####','..#..','..#..','..#..','..#..','..#..','..#..'],
+U:['#...#','#...#','#...#','#...#','#...#','#...#','.###.'],V:['#...#','#...#','#...#','#...#','#...#','.#.#.','..#..'],
+W:['#...#','#...#','#...#','#.#.#','#.#.#','#.#.#','.#.#.'],X:['#...#','#...#','.#.#.','..#..','.#.#.','#...#','#...#'],
+Y:['#...#','#...#','.#.#.','..#..','..#..','..#..','..#..'],Z:['#####','....#','...#.','..#..','.#...','#....','#####'],
+'0':['.###.','#...#','#..##','#.#.#','##..#','#...#','.###.'],'1':['..#..','.##..','..#..','..#..','..#..','..#..','.###.'],
+'2':['.###.','#...#','....#','...#.','..#..','.#...','#####'],'3':['####.','....#','....#','.###.','....#','....#','####.'],
+'4':['...#.','..##.','.#.#.','#..#.','#####','...#.','...#.'],'5':['#####','#....','####.','....#','....#','#...#','.###.'],
+'6':['.###.','#....','#....','####.','#...#','#...#','.###.'],'7':['#####','....#','...#.','..#..','.#...','.#...','.#...'],
+'8':['.###.','#...#','#...#','.###.','#...#','#...#','.###.'],'9':['.###.','#...#','#...#','.####','....#','....#','.###.'],
+m:['.....','.....','##.#.','#.#.#','#.#.#','#.#.#','#.#.#'],p:['.....','.....','####.','#...#','####.','#....','#....'],
+u:['.....','.....','#...#','#...#','#...#','#..##','.##.#'],b:['#....','#....','####.','#...#','#...#','#...#','####.'],
+e:['.....','.....','.###.','#...#','#####','#....','.###.'],r:['.....','.....','#.##.','##..#','#....','#....','#....'],
+s:['.....','.....','.####','#....','.###.','....#','####.'],
+':':['.','#','#','.','#','#','.'],'·':['..','..','..','##','##','..','..'],'!':['#','#','#','#','#','.','#'],
+'?':['.###.','#...#','....#','...#.','..#..','.....','..#..'],'-':['....','....','....','####','....','....','....'],' ':['..','..','..','..','..','..','..'],
+};
+// tiny 3x5 font for shirt print and placards
+const T = {
+S:['###','#..','###','..#','###'],T:['###','.#.','.#.','.#.','.#.'],U:['#.#','#.#','#.#','#.#','###'],D:['##.','#.#','#.#','#.#','##.'],
+E:['###','#..','##.','#..','###'],N:['#..#','##.#','#.##','#..#','#..#'],I:['###','.#.','.#.','.#.','###'],Y:['#.#','#.#','.#.','.#.','.#.'],
+"'":['#','#','.','.','.'],'2':['###','..#','###','#..','###'],'6':['###','#..','###','#.#','###'],L:['#..','#..','#..','#..','###'],
+F:['###','#..','##.','#..','#..'],R:['##.','#.#','##.','#.#','#.#'],C:['###','#..','#..','#..','###'],A:['.#.','#.#','###','#.#','#.#'],
+O:['###','#.#','#.#','#.#','###'],' ':['.','.','.','.','.'],
+};
+function textWidth(s,F=G){ let w=0; for(const ch of s){ w += (F[ch]||F[' '])[0].length + 1; } return w-1; }
+function drawText(ctx, s, x, y, col, shadow, F=G){
+  for (const pass of shadow ? [1,0] : [0]) {
+    let cx = x;
+    ctx.fillStyle = pass ? shadow : col;
+    for (const ch of s) {
+      const g = F[ch] || F[' '];
+      for (let r=0;r<g.length;r++) for (let c=0;c<g[r].length;c++) if (g[r][c]==='#') ctx.fillRect(cx+c+pass, y+r+pass, 1, 1);
+      cx += g[0].length + 1;
+    }
+  }
+}
+
+// ---------- procedural pixel textures ----------
+function tex(w, h, draw, rx=1, ry=1){
+  const c = document.createElement('canvas'); c.width=w; c.height=h;
+  const g = c.getContext('2d'); g.imageSmoothingEnabled=false; draw(g, w, h);
+  const t = new THREE.CanvasTexture(c);
+  t.magFilter = THREE.NearestFilter; t.minFilter = THREE.NearestMipmapNearestFilter;
+  t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(rx, ry); t.generateMipmaps = true;
+  return t;
+}
+const px = (g,x,y,col)=>{ g.fillStyle=col; g.fillRect(x,y,1,1); };
+const noiseFill = (g,w,h,cols)=>{ for(let y=0;y<h;y++) for(let x=0;x<w;x++) px(g,x,y,pick(cols)); };
+
+const brickTex = (rx,ry) => tex(16,16,(g)=>{
+  g.fillStyle='#6f6152'; g.fillRect(0,0,16,16);
+  for(let row=0;row<4;row++){ const off = row%2 ? 4 : 0;
+    for(let b=-1;b<2;b++){ const x0 = b*8+off; const col = pick(['#7b4a30','#86553a','#714329','#8e5f3f','#7f4d2f','#94663f']);
+      for(let y=0;y<3;y++) for(let x=0;x<7;x++){ const xx=x0+x; if(xx<0||xx>15) continue; px(g,xx,row*4+y, rnd()<.18? pick(['#6a3e27','#9a6a48']) : col); } } }
+}, rx, ry);
+const grassTex = tex(32,32,(g)=>{
+  noiseFill(g,32,32,['#b39f66','#a8945a','#bfae78','#a39058','#b8a46c','#9c8e5a']);
+  for(let i=0;i<70;i++){ const x=rnd()*32|0,y=rnd()*32|0; px(g,x,y,pick(['#cdbd88','#8a8150','#7d7c4c','#d6c690'])); px(g,x,(y+1)%32,pick(['#c4b37e','#93884f'])); }
+  for(let i=0;i<5;i++){ const x=rnd()*32|0,y=rnd()*32|0; px(g,x,y,'#6f7448'); px(g,(x+1)%32,y,'#7a7d4e'); }
+}, 22, 22);
+const paverTex = tex(16,16,(g)=>{
+  noiseFill(g,16,16,['#b9b3a2','#b2ac9b','#c1bba9','#aea896']);
+  g.fillStyle='#8f897a'; g.fillRect(0,7,16,1); g.fillRect(0,15,16,1); g.fillRect(7,0,1,7); g.fillRect(15,8,1,7); g.fillRect(3,8,1,7);
+});
+const roofTex = (rx,ry)=>tex(16,16,(g)=>{
+  noiseFill(g,16,16,['#c9b98f','#c4b489','#cdbf96']);
+  for(let x=0;x<16;x+=4){ g.fillStyle='#a8996f'; g.fillRect(x,0,1,16); g.fillStyle='#ddd0a8'; g.fillRect(x+1,0,1,16); }
+}, rx, ry);
+const barkTex = tex(8,16,(g)=>{
+  noiseFill(g,8,16,['#cfcabb','#c2bcac','#d8d3c4','#b8b2a2']);
+  for(let i=0;i<7;i++){ const x=rnd()*8|0,y=rnd()*16|0; g.fillStyle=pick(['#8f8676','#a39886','#7d7466']); g.fillRect(x,y,1,2+(rnd()*3|0)); }
+  for(let i=0;i<3;i++){ px(g,rnd()*8|0,rnd()*16|0,'#c49a6c'); }
+});
+const leafTex = tex(16,16,(g)=>{
+  noiseFill(g,16,16,['#5f6f52','#57674b','#6a7a5b','#4d5c44','#738260']);
+  for(let i=0;i<18;i++) px(g,rnd()*16|0,rnd()*16|0,pick(['#8a9873','#3f4c39','#93a07c']));
+});
+const darkLeafTex = tex(16,16,(g)=>{
+  noiseFill(g,16,16,['#4a5741','#43503b','#525f48','#3c4835']);
+  for(let i=0;i<14;i++) px(g,rnd()*16|0,rnd()*16|0,pick(['#6a7759','#323c2d']));
+});
+const waterTex = tex(16,16,(g)=>{
+  noiseFill(g,16,16,['#26363a','#243237','#28393c']);
+  for(let i=0;i<6;i++){ const x=rnd()*14|0,y=rnd()*16|0; g.fillStyle=pick(['#4a6266','#3c5357']); g.fillRect(x,y,2+(rnd()*2|0),1); }
+}, 4, 4);
+const woodTex = tex(16,8,(g)=>{
+  noiseFill(g,16,8,['#8a6a46','#7f6140','#94744e']);
+  for(let i=0;i<6;i++){ g.fillStyle=pick(['#6a4f33','#a3835a']); g.fillRect(rnd()*12|0, rnd()*8|0, 4, 1); }
+});
+const mudTex = tex(16,16,(g)=>noiseFill(g,16,16,['#6b5f44','#625740','#74684b','#5a5a3c']), 6, 6);
+const concreteTex = (rx,ry)=>tex(16,16,(g)=>{ noiseFill(g,16,16,['#c8bfa8','#c2b9a2','#cec5ae','#bdb49c']); g.fillStyle='#aaa18a'; g.fillRect(0,15,16,1); }, rx, ry);
+const corkTex = tex(32,24,(g)=>{
+  noiseFill(g,32,24,['#a77a4b','#9d7043','#b08352']);
+  const fly = [['#d9483b',1,1,9,11],['#f1e7c8',11,2,8,10],['#e8c33c',20,1,10,8],['#4b8fc6',2,13,8,10],['#e889a8',11,13,9,9],['#7cc06a',21,10,9,12],['#f1e7c8',24,4,5,5]];
+  for (const [c,x,y,w,h] of fly){ g.fillStyle='#00000040'; g.fillRect(x+1,y+1,w,h); g.fillStyle=c; g.fillRect(x,y,w,h);
+    g.fillStyle='#2b2620'; for(let ly=y+2; ly<y+h-1; ly+=2) g.fillRect(x+1, ly, Math.max(1,(w-2)-(rnd()*3|0)), 1);
+    px(g,x+(w>>1),y,'#d0d0d0'); }
+});
+const flyerTitle = tex(32,8,(g)=>{ g.fillStyle='#3d3125'; g.fillRect(0,0,32,8); drawText(g,'NOTICES',2,0,'#f1e7c8'); });
+
+// sign: bitmap lettering, one texel per game pixel at the main camera
+const signCanvasTex = tex(64,11,(g,w,h)=>{
+  g.fillStyle='#2a2119'; g.fillRect(0,0,w,h);
+  g.fillStyle='#4a3a2a'; g.fillRect(0,0,w,1); g.fillRect(0,h-1,w,1); g.fillRect(0,0,1,h); g.fillRect(w-1,0,1,h);
+  drawText(g,'AUDITORIUM', (w-textWidth('AUDITORIUM'))>>1, 2, '#f3dc8e', '#000000');
+});
+signCanvasTex.wrapS = signCanvasTex.wrapT = THREE.ClampToEdgeWrapping; signCanvasTex.minFilter = THREE.NearestFilter; signCanvasTex.generateMipmaps=false;
+
+// pixel faces (8x8)
+function faceTex(o){
+  return tex(8,8,(g)=>{
+    g.fillStyle=o.skin; g.fillRect(0,0,8,8);
+    g.fillStyle=o.hair; g.fillRect(0,0,8,o.fringe??2); if(o.sideburn){ g.fillRect(0,0,1,4); g.fillRect(7,0,1,4); }
+    const e=o.eye||'#1d1a1a';
+    if (o.glasses){ g.fillStyle='#202020'; g.fillRect(1,3,3,2); g.fillRect(4,3,3,2); g.fillStyle='#9fc4d0'; px(g,2,3,'#9fc4d0'); px(g,5,3,'#9fc4d0'); px(g,2,4,e); px(g,5,4,e); }
+    else { px(g,2,4,e); px(g,5,4,e); px(g,2,3,'#f4efe6'); px(g,5,3,'#f4efe6'); }
+    if (o.angry){ g.fillStyle=o.hair; px(g,1,2,o.hair); px(g,2,3,o.hair); px(g,6,2,o.hair); px(g,5,3,o.hair); }
+    g.fillStyle = o.cheek||'#d99a86'; px(g,1,5,g.fillStyle); px(g,6,5,g.fillStyle);
+    if (o.mouth==='shout'){ g.fillStyle='#5a1e1e'; g.fillRect(3,5,2,2); px(g,3,5,'#f4efe6'); }
+    else if (o.mouth==='smile'){ g.fillStyle='#5a2a24'; px(g,2,5,'#5a2a24'); g.fillRect(3,6,2,1); px(g,5,5,'#5a2a24'); }
+    else if (o.mouth==='o'){ g.fillStyle='#5a1e1e'; g.fillRect(3,6,2,1); }
+    else { g.fillStyle='#5a2a24'; g.fillRect(3,6,2,1); }
+    if (o.beard){ g.fillStyle=o.hair; g.fillRect(1,6,6,2); g.fillRect(0,5,1,2); g.fillRect(7,5,1,2); px(g,3,6,'#5a2a24'); px(g,4,6,'#5a2a24'); }
+  });
+}
+function sideTex(o){ return tex(8,8,(g)=>{ g.fillStyle=o.skin; g.fillRect(0,0,8,8); g.fillStyle=o.hair; g.fillRect(0,0,8,3); g.fillRect(0,0,4,5); px(g,5,4,o.cheek||'#c98e7a'); if(o.long){g.fillRect(0,0,3,8);} }); }
+function backTex(o){ return tex(8,8,(g)=>{ g.fillStyle=o.hair; g.fillRect(0,0,8,o.long?8:6); g.fillStyle=o.skin; if(!o.long) g.fillRect(0,6,8,2); }); }
+function shirtTex(base, dark, motif){
+  const w=32, h=34;
+  return tex(w,h,(g)=>{ g.fillStyle=base; g.fillRect(0,0,w,h); g.fillStyle=dark; g.fillRect(0,h-3,w,3); g.fillRect(11,0,10,3); g.fillRect(12,3,8,1);
+    for(let i=0;i<30;i++) px(g,rnd()*w|0,rnd()*h|0,dark+'55');
+    if (motif==='unity'){ // big front print
+      const L=['STUDENT','UNITY',"'26"]; L.forEach((t,i)=>{ const tw=textWidth(t,T); drawText(g,t,(w-tw)>>1,6+i*7,'#f3ecd6','#0d1526',T); });
+    }
+    if (motif==='left'){ // breast pocket with small red lettering
+      g.fillStyle=dark; g.fillRect(18,7,13,11); g.fillStyle=base; g.fillRect(19,8,11,9); g.fillStyle=dark; g.fillRect(19,10,11,1);
+      drawText(g,'LEFT',19,11,'#b3262a',null,T);
+      g.fillStyle=dark; for(let y=6;y<h-3;y+=5) g.fillRect(15,y,2,2); // buttons
+      g.fillRect(16,3,1,h-6);
+    }
+    if (motif==='press'){ g.fillStyle='#e8e2cf'; g.fillRect(4,10,12,8); g.fillStyle='#b3262a'; g.fillRect(4,10,12,2); }
+  });
+}
+
+// ---------- materials with PS1-style vertex snapping ----------
+const snapUniform = { value: new THREE.Vector2(W/2, H/2) };
+function snap(m){
+  m.onBeforeCompile = (s)=>{
+    s.uniforms.uSnap = snapUniform;
+    s.vertexShader = 'uniform vec2 uSnap;\n' + s.vertexShader.replace('#include <project_vertex>',
+      '#include <project_vertex>\n gl_Position.xy = floor(gl_Position.xy / gl_Position.w * uSnap + 0.5) / uSnap * gl_Position.w;');
+  };
+  return m;
+}
+const lam = (o)=> snap(new THREE.MeshLambertMaterial({ flatShading:true, ...o }));
+const col = (c)=> lam({ color:c });
+
+// ---------- scene ----------
+const scene = new THREE.Scene();
+const FOG = 0xaeb6ad;
+scene.background = new THREE.Color(FOG);
+scene.fog = new THREE.Fog(FOG, 30, 72);
+scene.add(new THREE.HemisphereLight(0xf2f4ee, 0xa89670, 1.35));
+const sun = new THREE.DirectionalLight(0xffe8c4, 1.6); sun.position.set(-6, 12, 8); scene.add(sun);
+
+const box = (w,h,d,m,x=0,y=0,z=0,parent=scene)=>{ const b=new THREE.Mesh(new THREE.BoxGeometry(w,h,d),m); b.position.set(x,y,z); parent.add(b); return b; };
+
+// ground
+const ground = new THREE.Mesh(new THREE.PlaneGeometry(90,90), lam({ map:grassTex }));
+ground.rotation.x = -Math.PI/2; ground.position.z = -10; scene.add(ground);
+
+// darker worn patches under trees (flat decals)
+const patchMat = lam({ color:0x948556, transparent:true, opacity:.55, depthWrite:false });
+function patch(x,z,r){ const p=new THREE.Mesh(new THREE.CircleGeometry(r,7),patchMat); p.rotation.x=-Math.PI/2; p.position.set(x,.012,z); scene.add(p); }
+
+// blob shadows
+const shadowTex = tex(16,16,(g)=>{ for(let y=0;y<16;y++)for(let x=0;x<16;x++){ const d=Math.hypot(x-7.5,y-7.5); if(d<7) px(g,x,y, d<5?'rgba(30,24,16,.55)':'rgba(30,24,16,.3)'); } });
+shadowTex.minFilter=THREE.NearestFilter; shadowTex.generateMipmaps=false;
+const shadowMat = new THREE.MeshBasicMaterial({ map:shadowTex, transparent:true, depthWrite:false, fog:true });
+function blob(x,z,r,parent=scene){ const p=new THREE.Mesh(new THREE.PlaneGeometry(r*2,r*2),shadowMat); p.rotation.x=-Math.PI/2; p.position.set(x,.03,z); parent.add(p); return p; }
+
+// ---------- AUDITORIUM building ----------
+const bld = new THREE.Group(); bld.position.set(0,0,-9); scene.add(bld);
+const brick = lam({ map: brickTex(9,3) });
+const brickSide = lam({ map: brickTex(5,3) });
+const BW=18, BH=5.6, BD=9;
+// main walls box with separate side materials
+const wallMats = [brickSide, brickSide, lam({map:roofTex(9,5)}), col(0x555), brick, brick];
+const main = new THREE.Mesh(new THREE.BoxGeometry(BW,BH,BD), wallMats); main.position.y=BH/2; bld.add(main);
+// fascia band and roof lip
+const fascia = lam({ map: concreteTex(12,1) });
+box(BW+.4, .7, BD+.4, fascia, 0, BH+.1, 0, bld);
+box(BW+.2, .12, BD+.2, lam({map:roofTex(10,5)}), 0, BH+.5, 0, bld);
+// raised fly tower block on roof (auditorium volume)
+box(9, 2.2, 6, lam({ map: brickTex(5,1) }), -2, BH+1.5, -1, bld);
+box(9.3, .35, 6.3, fascia, -2, BH+2.7, -1, bld);
+box(2, .9, 1.4, col(0x9c9a92), 5.5, BH+.9, -2, bld); // AC unit
+box(1.6, .2, 1.1, col(0x6e6c66), 5.5, BH+1.45, -2, bld);
+// windows: dark slit band with mullions
+const glass = lam({ color:0x2f3a40, emissive:0x0d1416 });
+const frameM = col(0xb8ad94);
+for (const sx of [-1,1]){
+  const cx = sx*5.6;
+  box(5.4, 1.5, .2, frameM, cx, 3.5, BD/2+.02, bld);
+  box(5.1, 1.2, .25, glass, cx, 3.5, BD/2+.03, bld);
+  for(let i=-2;i<=2;i++) box(.12,1.2,.3,frameM, cx+i*1.05, 3.5, BD/2+.04, bld);
+  box(5.6, .18, .45, fascia, cx, 2.68, BD/2+.12, bld); // sill
+}
+// low brick piers flanking entrance
+box(.8, 4.2, .8, brick, -2.4, 2.1, BD/2+.3, bld); box(.8, 4.2, .8, brick, 2.4, 2.1, BD/2+.3, bld);
+// concrete canopy over the doors
+box(6.4, .35, 2.2, fascia, 0, 4.3, BD/2+.9, bld);
+// doors: glazed double doors with frame
+box(3.6, 3.0, .15, frameM, 0, 1.5, BD/2+.03, bld);
+const doorGlass = lam({ color:0x31424a, emissive:0x1a2a30 });
+box(1.6, 2.75, .2, doorGlass, -.85, 1.4, BD/2+.06, bld); box(1.6, 2.75, .2, doorGlass, .85, 1.4, BD/2+.06, bld);
+box(.08,.5,.3,col(0xd8d0bc),-.2,1.4,BD/2+.12,bld); box(.08,.5,.3,col(0xd8d0bc),.2,1.4,BD/2+.12,bld);
+// warm interior glow bars
+box(1.3,.18,.22,lam({color:0xffd884,emissive:0x8a6a20}),-.85,2.4,BD/2+.07,bld); box(1.3,.18,.22,lam({color:0xffd884,emissive:0x8a6a20}),.85,2.4,BD/2+.07,bld);
+// sign on canopy front: unlit basic material so lettering stays crisp
+const sign = new THREE.Mesh(new THREE.PlaneGeometry(6.3, 6.3*11/64), new THREE.MeshBasicMaterial({ map: signCanvasTex }));
+sign.position.set(0, 4.32, BD/2+2.02); bld.add(sign);
+// concrete apron at door
+const apron = new THREE.Mesh(new THREE.PlaneGeometry(7, 3), lam({ map: concreteTex(3,1.5) })); apron.rotation.x=-Math.PI/2; apron.position.set(0,.02,BD/2+1.5); bld.add(apron);
+// steps
+box(4.4,.14,.6, fascia, 0,.07,BD/2+.4, bld);
+// bus-stop style bollards
+for (const x of [-3.2,3.2]) box(.25,.7,.25,col(0xd6ccb4), x,.35,BD/2+2.8, bld);
+
+// second wing (library-ish) to the right, offset back
+const wing = new THREE.Group(); wing.position.set(13,0,-15); scene.add(wing);
+box(10,8,8, [brickSide,brickSide,lam({map:roofTex(5,4)}),brickSide,lam({map:brickTex(5,4)}),brickSide], 0,4,0, wing);
+box(10.4,.6,8.4,fascia,0,8.1,0,wing);
+for (let r=0;r<3;r++) box(8.6,.9,.2,glass,0,2+r*2.3,4.02,wing);
+// left low block
+const wing2 = new THREE.Group(); wing2.position.set(-14,0,-14); scene.add(wing2);
+box(9,4,7,[brickSide,brickSide,lam({map:roofTex(5,4)}),brickSide,lam({map:brickTex(5,2)}),brickSide],0,2,0,wing2);
+box(9.4,.5,7.4,fascia,0,4.1,0,wing2);
+box(7,.9,.2,glass,0,2.6,3.52,wing2);
+
+// ---------- footpath (strip along a curve) ----------
+function strip(points, width, mat, y=.02){
+  const pos=[], uv=[], idx=[]; let v=0;
+  for(let i=0;i<points.length;i++){
+    const p=points[i], q=points[Math.min(i+1,points.length-1)], o=points[Math.max(i-1,0)];
+    const dx=q.x-o.x, dz=q.z-o.z, L=Math.hypot(dx,dz)||1, nx=-dz/L, nz=dx/L;
+    if(i>0) v += Math.hypot(p.x-points[i-1].x, p.z-points[i-1].z)/width;
+    pos.push(p.x+nx*width/2,y,p.z+nz*width/2, p.x-nx*width/2,y,p.z-nz*width/2); uv.push(0,v,1,v);
+    if(i<points.length-1){ const a=i*2; idx.push(a,a+2,a+1, a+1,a+2,a+3); }
+  }
+  const g=new THREE.BufferGeometry(); g.setAttribute('position',new THREE.Float32BufferAttribute(pos,3)); g.setAttribute('uv',new THREE.Float32BufferAttribute(uv,2)); g.setIndex(idx); g.computeVertexNormals();
+  const m=new THREE.Mesh(g,mat); scene.add(m); return m;
+}
+const paver = lam({ map: paverTex });
+const curve = new THREE.CatmullRomCurve3([new THREE.Vector3(0,0,-1.6), new THREE.Vector3(.2,0,2), new THREE.Vector3(-.6,0,6), new THREE.Vector3(-1.8,0,10), new THREE.Vector3(-2.4,0,16)]);
+strip(curve.getPoints(24), 2.4, paver);
+// edging kerbs
+const kerbMat = col(0x8f897a);
+strip(curve.getPoints(24).map(p=>p.clone().add(new THREE.Vector3(1.25,0,0))), .14, kerbMat, .03);
+strip(curve.getPoints(24).map(p=>p.clone().add(new THREE.Vector3(-1.25,0,0))), .14, kerbMat, .03);
+// branch path toward the footbridge
+const curve2 = new THREE.CatmullRomCurve3([new THREE.Vector3(.1,0,4.2), new THREE.Vector3(1.6,0,6.2), new THREE.Vector3(2.0,0,7.6)]);
+strip(curve2.getPoints(12), 1.8, paver, .021);
+// side path along building
+strip([new THREE.Vector3(-14,0,-2.9),new THREE.Vector3(14,0,-2.9)], 1.6, paver, .019);
+
+// ---------- lake + footbridge ----------
+const lakeShape = new THREE.Shape();
+const lakePts = [[3.2,9],[5,7.6],[7.5,7.2],[10,8],[12,10],[12,18],[3,18],[2.2,13],[2.4,10.5]].map(([x,z])=>[x-2.2,z+.6]);
+lakePts.forEach(([x,z],i)=> i? lakeShape.lineTo(x,-z) : lakeShape.moveTo(x,-z));
+const bankShape = new THREE.Shape();
+lakePts.forEach(([x,z],i)=>{ const cx=4.8,cz=12.6; const X=cx+(x-cx)*1.12, Z=cz+(z-cz)*1.12; i? bankShape.lineTo(X,-Z) : bankShape.moveTo(X,-Z); });
+const bank = new THREE.Mesh(new THREE.ShapeGeometry(bankShape), lam({ map:mudTex })); bank.rotation.x=-Math.PI/2; bank.position.y=.025; scene.add(bank);
+const water = new THREE.Mesh(new THREE.ShapeGeometry(lakeShape), lam({ map:waterTex, color:0xffffff, emissive:0x0a1214 })); water.rotation.x=-Math.PI/2; water.position.y=.05; scene.add(water);
+waterTex.repeat.set(.35,.35);
+// reeds
+const reedMat = col(0x6b7446);
+for (let i=0;i<26;i++){ const t=rnd()*lakePts.length|0; const [x,z]=lakePts[t]; const r=box(.08,.5+rnd()*.5,.08,reedMat,x+(rnd()-.5)*1.2,.3,z+(rnd()-.5)*1.2); r.rotation.z=(rnd()-.5)*.4; }
+// footbridge: deck + rails heading off the bottom-right
+const deck = new THREE.Group(); deck.position.set(2.0,0,7.4); deck.rotation.y = -0.35; scene.add(deck);
+const plank = lam({ map: woodTex });
+box(1.7,.22,12, plank, 0,.35,6, deck);
+for (let i=0;i<12;i++) box(1.75,.06,.12, col(0x5e4630), 0,.47,i+.5, deck);
+const railMat = col(0x6a5038);
+for (const sx of [-1,1]){ box(.12,.12,12, railMat, sx*.8, 1.25, 6, deck); box(.08,.08,12, railMat, sx*.8, .85, 6, deck);
+  for (let i=0;i<=12;i+=2) box(.16,1.1,.16, railMat, sx*.8, .8, i, deck); }
+
+// ---------- gum trees ----------
+const bark = lam({ map: barkTex });
+const leaf = lam({ map: leafTex });
+const leafDark = lam({ map: darkLeafTex });
+const trees = [];
+function gum(x,z,s=1,dark=false){
+  const t=new THREE.Group(); t.position.set(x,0,z); t.scale.setScalar(s); scene.add(t);
+  const trunk=new THREE.Mesh(new THREE.CylinderGeometry(.18,.32,4.2,5),bark); trunk.position.y=2.1; trunk.rotation.z=(rnd()-.5)*.15; t.add(trunk);
+  const crown=new THREE.Group(); crown.position.y=3.8; t.add(crown);
+  for (let i=0;i<2;i++){ const br=new THREE.Mesh(new THREE.CylinderGeometry(.07,.13,2,4),bark); const a=(i?1:-1)*(.55+rnd()*.3); br.position.set(Math.sin(a)*.6,.6,0); br.rotation.z=-a; crown.add(br); }
+  const n = 5 + (rnd()*3|0);
+  for (let i=0;i<n;i++){
+    const r=.8+rnd()*.7; const c=new THREE.Mesh(new THREE.IcosahedronGeometry(r,0), dark?leafDark:(rnd()<.35?leafDark:leaf));
+    const a=rnd()*Math.PI*2, d=rnd()*1.5;
+    c.position.set(Math.cos(a)*d, 1+rnd()*1.6, Math.sin(a)*d*.8); c.scale.y=.62; c.rotation.set(rnd()*3,rnd()*3,rnd()*3); crown.add(c);
+  }
+  blob(x, z, 2.2*s);
+  trees.push({crown, ph:rnd()*6});
+  return t;
+}
+gum(-5.0,-2.6,1.15); gum(4.6,-1.4,1.05); gum(-4.1,9.4,1.15);
+patch(-5.0,-2.6,2.6); patch(4.6,-1.4,2.4); patch(-4.1,9.4,2.6);
+// backdrop bush (dense, darker, fogged)
+for (let i=0;i<34;i++){ const x=-26+i*1.6+(rnd()-.5)*1.2; gum(x,-20-rnd()*5, .9+rnd()*.6, true); }
+for (let i=0;i<10;i++){ gum(-10.5-rnd()*5, -6+i*2.6, .9+rnd()*.5, true); gum(10.5+rnd()*5, -8+i*2.4, .9+rnd()*.5, true); }
+// low shrubs along the building
+const shrubMat = lam({ map: leafTex });
+for (let i=0;i<10;i++){ const x=(i<5? -8.2+i*1.1 : 3.8+(i-5)*1.1); const b=new THREE.Mesh(new THREE.IcosahedronGeometry(.55,0),shrubMat); b.scale.y=.7; b.position.set(x,.35,-4.1+(rnd()-.5)*.3); scene.add(b); }
+
+// ---------- bench ----------
+const bench = new THREE.Group(); bench.position.set(-3.5,0,4.3); bench.rotation.y=Math.PI/2-.3; scene.add(bench);
+for (let i=0;i<3;i++) box(2.2,.08,.18, plank, 0,.62,-.2+i*.2, bench);
+for (let i=0;i<2;i++) box(2.2,.18,.06, plank, 0,.95+i*.24,-.36, bench);
+for (const sx of [-.9,.9]){ box(.1,.62,.5,col(0x3a3a36),sx,.31,0,bench); box(.1,.7,.08,col(0x3a3a36),sx,.95,-.38,bench); }
+blob(-3.5,4.3,1.2);
+
+// ---------- noticeboard ----------
+const nb = new THREE.Group(); nb.position.set(3.5,0,4.4); nb.rotation.y=-.38; scene.add(nb);
+const postM = col(0x5b4430);
+box(.16,2.6,.16,postM,-1.05,1.3,0,nb); box(.16,2.6,.16,postM,1.05,1.3,0,nb);
+box(2.3,1.5,.12,col(0x4a3826),0,1.65,0,nb);
+const cork = new THREE.Mesh(new THREE.PlaneGeometry(2.1,1.3), lam({ map: corkTex })); cork.position.set(0,1.62,.065); nb.add(cork);
+const roofCap = box(2.6,.12,.5,col(0x6d5a3e),0,2.62,.05,nb); roofCap.rotation.x=-.25;
+const hdr = new THREE.Mesh(new THREE.PlaneGeometry(1.2,.3), new THREE.MeshBasicMaterial({ map: flyerTitle })); hdr.position.set(0,2.42,.08); nb.add(hdr);
+blob(3.5,4.4,1.3);
+// a stray flyer on the ground
+const stray = new THREE.Mesh(new THREE.PlaneGeometry(.35,.45), col(0xe8c33c)); stray.rotation.set(-Math.PI/2,0,.6); stray.position.set(-2.6,.035,6.0); scene.add(stray);
+
+// ---------- characters ----------
+const chars = [];
+function person(o){
+  const g = new THREE.Group(); g.position.set(o.x,0,o.z); g.rotation.y = o.ry||0; scene.add(g);
+  const body = new THREE.Group(); g.add(body);
+  const skin = col(o.skin), pants = col(o.pants), shoe = col(0x2a2622);
+  const legL = box(.24,.72,.26,pants,-.15,.36+.08,0,body), legR = box(.24,.72,.26,pants,.15,.44,0,body);
+  box(.28,.12,.36,shoe,-.15,.06,.04,body); box(.28,.12,.36,shoe,.15,.06,.04,body);
+  const shirt = col(o.shirt);
+  const shirtFront = lam({ map: shirtTex('#'+new THREE.Color(o.shirt).getHexString(), '#'+new THREE.Color(o.shirt).multiplyScalar(.7).getHexString(), o.motif) });
+  const torso = new THREE.Mesh(new THREE.BoxGeometry(.7,.7,.36), [shirt,shirt,shirt,shirt,shirtFront,shirt]); torso.position.y=1.15; body.add(torso);
+  // arms on pivots at the shoulder
+  const arm = (sx)=>{ const p=new THREE.Group(); p.position.set(sx*.43,1.44,0); body.add(p);
+    box(.2,.34,.22,shirt,0,-.15,0,p); box(.17,.36,.19,skin,0,-.48,0,p); return p; };
+  const aL = arm(-1), aR = arm(1);
+  const head = new THREE.Group(); head.position.y = 1.82; body.add(head);
+  const F = faceTex(o.face), S = sideTex(o.face), B = backTex(o.face);
+  const hairM = col(o.face.hair);
+  const hb = new THREE.Mesh(new THREE.BoxGeometry(.56,.56,.52), [lam({map:S}),lam({map:S}),hairM,skin,lam({map:F}),lam({map:B})]); head.add(hb);
+  box(.6,.14,.56,hairM,0,.3,-.02,head); // hair cap
+  if (o.face.long) box(.6,.5,.12,hairM,0,-.08,-.25,head);
+  box(.22,.1,.22,skin,0,1.5,0,body); // neck
+  blob(0,0,.55,g);
+  const c = { g, body, aL, aR, head, ph:o.ph||0, kind:o.kind };
+  chars.push(c); return c;
+}
+
+// player: delegate with lanyard and a stack of papers
+const player = person({ x:1.25, z:2.5, ry:-.35, kind:'player', shirt:0x4f8a62, pants:0x3a3632, skin:0xe0b090, motif:null,
+  face:{ skin:'#e0b090', hair:'#4a2e1e', mouth:'smile', fringe:2 } });
+{ const b=player.body; const ly = col(0xe07a2a);
+  const s1=box(.06,.42,.04,ly,-.13,1.32,.19,b); s1.rotation.z=-.35; const s2=box(.06,.42,.04,ly,.13,1.32,.19,b); s2.rotation.z=.35;
+  box(.2,.26,.04,col(0xf2eee2),0,1.06,.2,b); box(.2,.07,.05,col(0xe07a2a),0,1.16,.205,b);
+  // papers held in front of the belly
+  player.aL.rotation.x = -1.0; player.aR.rotation.x = -1.0;
+  const papers = new THREE.Group(); papers.position.set(0,.98,.42); b.add(papers);
+  const paperTex = tex(8,8,(g)=>{ g.fillStyle='#f4f1e8'; g.fillRect(0,0,8,8); g.fillStyle='#8a8a8a'; for(let y=1;y<7;y+=2) g.fillRect(1,y,5-(y%3),1); });
+  for (let i=0;i<5;i++){ const p=box(.5,.05,.38, i%2? lam({map:paperTex}) : col(0xe9e4d6), (rnd()-.5)*.05, i*.055, (rnd()-.5)*.04, papers); p.rotation.y=(rnd()-.5)*.25; }
+  box(.5,.05,.38,col(0xe8c33c),.03,.28,0,papers).rotation.y=.2; // a yellow motion on top
+}
+// Student Unity: navy tee with big front print
+const red = person({ x:-1.85, z:-.1, ry:.15, kind:'argue', ph:0, shirt:0x1f2c4f, pants:0x3a3a3c, skin:0xd8a07a, motif:'unity',
+  face:{ skin:'#d8a07a', hair:'#2a1c14', angry:true, mouth:'shout', beard:true, sideburn:true } });
+// Student Left: cream button shirt, small red pocket lettering
+const blue = person({ x:-.75, z:-.85, ry:-.95, kind:'argue', ph:1.7, shirt:0xe6dcc0, pants:0x5a4e3e, skin:0xf0c8a4, motif:'left',
+  face:{ skin:'#f0c8a4', hair:'#b8742e', angry:true, mouth:'shout', long:true, fringe:3 } });
+blue.swap = true;
+// Socialist Alternative member: keffiyeh, placard and a bundle of papers
+const soc = person({ x:-2.75, z:1.05, ry:.4, kind:'soc', ph:2.6, shirt:0x4a4440, pants:0x2c2a2a, skin:0xc68c64, motif:null,
+  face:{ skin:'#c68c64', hair:'#1e1612', mouth:'smile', fringe:2 } });
+{ const kTex = tex(8,8,(g)=>{ g.fillStyle='#f0ece2'; g.fillRect(0,0,8,8); g.fillStyle='#1c1a1a';
+    for(let y=0;y<8;y++) for(let x=0;x<8;x++){ if(((x+y)%4===0)||((x-y+8)%4===0)) px(g,x,y,'#1c1a1a'); }
+    g.fillRect(0,0,8,1); g.fillRect(0,7,8,1); });
+  kTex.repeat.set(2,1);
+  const kM = lam({ map:kTex });
+  box(.78,.22,.48,kM,0,1.52,0,soc.body);           // wrapped around the neck
+  const drape = box(.36,.42,.06,kM,-.12,1.26,.2,soc.body); drape.rotation.z=.18; // front fall
+  box(.3,.36,.06,kM,.16,1.3,-.2,soc.body);
+  for (let i=0;i<4;i++) box(.03,.08,.03,col(0x1c1a1a),-.24+i*.08,1.02,.22,soc.body); // tassels
+  // placard on a stick in the right hand
+  const plTex = tex(40,24,(g)=>{ g.fillStyle='#f3ecd6'; g.fillRect(0,0,40,24); g.fillStyle='#b3262a'; g.fillRect(0,0,40,3); g.fillRect(0,21,40,3);
+    ['FREE','EDUCATION'].forEach((t,i)=>drawText(g,t,(40-textWidth(t,T))>>1,6+i*7,'#1c1a1a',null,T)); });
+  plTex.wrapS=plTex.wrapT=THREE.ClampToEdgeWrapping;
+  soc.aR.rotation.x = -.35; soc.aR.rotation.z=.12;
+  const pl = new THREE.Group(); pl.position.set(0,-.62,.05); soc.aR.add(pl);
+  box(.06,1.7,.06,col(0x8a6a46),0,.7,0,pl);
+  const board = new THREE.Mesh(new THREE.BoxGeometry(1.05,.63,.04),[col(0xd8d0bc),col(0xd8d0bc),col(0xd8d0bc),col(0xd8d0bc),lam({map:plTex}),col(0xd8d0bc)]);
+  board.position.set(0,1.55,.05); pl.add(board);
+  soc.placard = pl;
+  // newspaper bundle under the left arm
+  soc.aL.rotation.x = -.6;
+  const np = tex(8,8,(g)=>{ g.fillStyle='#e4ddc8'; g.fillRect(0,0,8,8); g.fillStyle='#b3262a'; g.fillRect(0,0,8,2); g.fillStyle='#555'; g.fillRect(1,3,6,1); g.fillRect(1,5,4,1); g.fillRect(5,5,2,2); });
+  const bundle = new THREE.Group(); bundle.position.set(0,-.58,.14); soc.aL.add(bundle);
+  for (let i=0;i<4;i++) box(.3,.06,.4, i===3? lam({map:np}) : col(0xd8d0bc), 0, i*.06, 0, bundle);
+}
+// student media reporter: mustard jacket, cap, microphone and notepad
+const rep = person({ x:.4, z:-.3, ry:-1.05, kind:'rep', ph:.8, shirt:0xc09a3a, pants:0x2e2e34, skin:0x9a6a48, motif:'press',
+  face:{ skin:'#9a6a48', hair:'#1a1412', glasses:true, mouth:'o', cheek:'#8a5a3c' } });
+{ const capM = col(0x3a3f6a); box(.62,.14,.6,capM,0,.33,0,rep.head); box(.5,.05,.3,capM,0,.28,.38,rep.head);
+  rep.aR.rotation.x = -1.35; rep.aR.rotation.z = .15;
+  const mic = new THREE.Group(); mic.position.set(0,-.66,.04); rep.aR.add(mic);
+  box(.08,.08,.36,col(0x2a2a2a),0,0,.12,mic); const ball=new THREE.Mesh(new THREE.IcosahedronGeometry(.11,0),col(0x5a5a5a)); ball.position.z=.34; mic.add(ball);
+  box(.16,.1,.04,col(0xd94a3b),0,0,.2,mic);
+  rep.aL.rotation.x = -.8;
+  const pad = box(.26,.34,.04,col(0xf2eee2),0,-.62,.14,rep.aL); pad.rotation.x=.6; box(.26,.06,.05,col(0x3a3f6a),0,-.48,.2,rep.aL).rotation.x=.6;
+}
+
+// speech bubbles (pixel sprites)
+function bubble(text, fg, x,y,z){
+  const w = textWidth(text)+6;
+  const t = tex(w,13,(g)=>{ g.fillStyle='#1d1a17'; g.fillRect(1,0,w-2,10); g.fillRect(0,1,w,8); g.fillStyle='#f6f0dc'; g.fillRect(1,1,w-2,8);
+    g.fillStyle='#1d1a17'; g.fillRect(3,10,3,1); g.fillRect(3,11,2,1); g.fillRect(3,12,1,1); g.fillStyle='#f6f0dc'; g.fillRect(4,9,1,2); g.fillRect(3,9,1,1);
+    drawText(g,text,3,1,fg); });
+  t.minFilter=THREE.NearestFilter; t.generateMipmaps=false; t.wrapS=t.wrapT=THREE.ClampToEdgeWrapping;
+  const s = new THREE.Sprite(new THREE.SpriteMaterial({ map:t, fog:false, depthTest:false })); s.renderOrder=10;
+  s.scale.set(w*.075, 13*.075, 1); s.position.set(x,y,z); s.center.set(.1,0); scene.add(s); return s;
+}
+const b1 = bubble('!!', '#1f2c4f', -2.05, 2.45, -.1);
+const b2 = bubble('?!', '#b3262a', -.5, 2.5, -.85);
+
+// ---------- entry marker at the door ----------
+const marker = new THREE.Group(); marker.position.set(0,0,-3.3); scene.add(marker);
+const ringTex = tex(32,32,(g)=>{ for(let y=0;y<32;y++)for(let x=0;x<32;x++){ const d=Math.hypot(x-15.5,y-15.5); if(d>11&&d<15) px(g,x,y, d<13?'#fff3a0':'#f0b030'); else if(d<11) px(g,x,y,((x+y)&1)?'rgba(255,220,90,.35)':'rgba(0,0,0,0)'); } });
+ringTex.minFilter=THREE.NearestFilter; ringTex.generateMipmaps=false;
+const ring = new THREE.Mesh(new THREE.PlaneGeometry(2.6,2.6), new THREE.MeshBasicMaterial({ map:ringTex, transparent:true, depthWrite:false, blending:THREE.AdditiveBlending, fog:false }));
+ring.rotation.x=-Math.PI/2; ring.position.y=.06; marker.add(ring);
+const beam = new THREE.Mesh(new THREE.CylinderGeometry(1.0,1.15,2.6,8,1,true), new THREE.MeshBasicMaterial({ color:0xffd25a, transparent:true, opacity:.22, side:THREE.DoubleSide, depthWrite:false, blending:THREE.AdditiveBlending, fog:false }));
+beam.position.y=1.3; marker.add(beam);
+const gem = new THREE.Mesh(new THREE.OctahedronGeometry(.42,0), snap(new THREE.MeshLambertMaterial({ color:0xffd25a, emissive:0xb07810, flatShading:true })));
+gem.position.y=2.5; marker.add(gem);
+// door prompt arrow chevrons on ground
+const chevMat = new THREE.MeshBasicMaterial({ color:0xffe27a, fog:false });
+const chev = [];
+for (let i=0;i<3;i++){ const s=new THREE.Shape(); s.moveTo(-.35,0); s.lineTo(0,-.3); s.lineTo(.35,0); s.lineTo(.35,.14); s.lineTo(0,-.16); s.lineTo(-.35,.14); s.lineTo(-.35,0);
+  const m=new THREE.Mesh(new THREE.ShapeGeometry(s),chevMat.clone()); m.material.transparent=true; m.rotation.x=-Math.PI/2; m.position.set(0,.05,-1.4+i*.55); m.scale.setScalar(1); scene.add(m); chev.push(m); }
+
+// ---------- camera ----------
+const close = new URLSearchParams(location.search).get('cam') === 'close';
+const camera = new THREE.PerspectiveCamera(close ? 37 : 44, W/H, .5, 140);
+const camTarget = close ? new THREE.Vector3(-1.3, 1.55, .1) : new THREE.Vector3(.3, 0, 1.2);
+if (close) camera.position.set(-1.3, 4.5, 13.2); else camera.position.set(.3, 17.5, 23);
+camera.lookAt(camTarget);
+
+// ---------- post-process: ordered dither + palette quantize ----------
+const post = new THREE.ShaderMaterial({
+  uniforms:{ tDiffuse:{ value: rt.texture } },
+  vertexShader:`varying vec2 vUv; void main(){ vUv=uv; gl_Position=vec4(position.xy,0.,1.); }`,
+  fragmentShader:`
+    uniform sampler2D tDiffuse; varying vec2 vUv;
+    float bayer(vec2 p){ int x=int(mod(p.x,4.)), y=int(mod(p.y,4.)); int i=x+y*4;
+      int m[16]=int[16](0,8,2,10,12,4,14,6,3,11,1,9,15,7,13,5); return (float(m[i])+.5)/16.; }
+    void main(){
+      vec3 c = texture2D(tDiffuse, vUv).rgb * 1.07;
+      float l = dot(c, vec3(.299,.587,.114));
+      c = mix(vec3(l), c, .94);                 // muted
+      c = c*vec3(1.0,.98,.93) + vec3(.012,.01,.02); // warm late-90s tint, lifted blacks
+      c = pow(c, vec3(1.05));
+      vec3 lv = vec3(12.,12.,9.);                  // limited colour depth per channel
+      float b = bayer(gl_FragCoord.xy);
+      c = floor(c*(lv-1.) + b) / (lv-1.);
+      gl_FragColor = vec4(clamp(c,0.,1.),1.);
+    }`,
+  depthTest:false, depthWrite:false
+});
+const postScene = new THREE.Scene(); const postCam = new THREE.OrthographicCamera(-1,1,1,-1,0,1);
+postScene.add(new THREE.Mesh(new THREE.PlaneGeometry(2,2), post));
+
+// ---------- HUD (canvas, same chunky pixel scale) ----------
+const hud = hudCanvas.getContext('2d');
+function panel(x,y,w,h,fill,edge,hi){
+  hud.fillStyle='#14110e'; hud.fillRect(x+1,y,w-2,h); hud.fillRect(x,y+1,w,h-2);           // outline w/ clipped corners
+  hud.fillStyle=fill; hud.fillRect(x+1,y+1,w-2,h-2);
+  hud.fillStyle=hi; hud.fillRect(x+2,y+1,w-4,1); hud.fillRect(x+1,y+2,1,h-4);              // bevel
+  hud.fillStyle=edge; hud.fillRect(x+2,y+h-2,w-4,1); hud.fillRect(x+w-2,y+2,1,h-4);
+  hud.fillStyle='rgba(20,17,14,.45)'; hud.fillRect(x+2,y+h,w-2,1); hud.fillRect(x+w,y+2,1,h-2); // drop shadow
+}
+function circle(cx,cy,r,colr,thick=1){ hud.fillStyle=colr;
+  for(let y=-r-1;y<=r+1;y++) for(let x=-r-1;x<=r+1;x++){ const d=Math.sqrt(x*x+y*y); if(d<=r+.5 && d>r+.5-thick) hud.fillRect(cx+x,cy+y,1,1); } }
+function disc(cx,cy,r,colr){ hud.fillStyle=colr; for(let y=-r;y<=r;y++) for(let x=-r;x<=r;x++) if(x*x+y*y<=r*r+r*.8) hud.fillRect(cx+x,cy+y,1,1); }
+function drawHud(t){
+  hud.clearRect(0,0,W,H);
+  // time chip
+  const chip = 'NATCON · MON 1:00pm';
+  const cw = textWidth(chip)+12;
+  panel(5,8,cw,13,'#3b3229','#241e18','#6a5a48');
+  disc(11,14,2,'#e05a3a'); if (Math.floor(t*2)%2===0){ hud.fillStyle='#ffb08a'; hud.fillRect(10,13,1,1); }
+  drawText(hud, chip, 16, 11, '#f3e6c4', '#14110e');
+  // numbers readout
+  const n = 'Numbers 12';
+  const nw = textWidth(n)+18;
+  panel(W-nw-5,8,nw,13,'#2f4a3a','#1e3026','#5d8a6c');
+  // tiny raised-hand icon
+  const ix=W-nw+1, iy=11; hud.fillStyle='#f3e6c4';
+  [[1,0],[3,0],[1,1],[3,1],[5,1],[1,2],[2,2],[3,2],[4,2],[5,2],[0,3],[1,3],[2,3],[3,3],[4,3],[5,3],[1,4],[2,4],[3,4],[4,4],[5,4],[2,5],[3,5],[4,5],[2,6],[3,6],[4,6]].forEach(([a,b])=>hud.fillRect(ix+a,iy+b,1,1));
+  drawText(hud, n, W-nw+10, 11, '#f3e6c4', '#14110e');
+  // virtual joystick ring bottom-left
+  const jx=34, jy=H-38, R=22;
+  disc(jx,jy,R,'rgba(20,17,14,.28)');
+  circle(jx+1,jy+1,R,'rgba(20,17,14,.6)',2);
+  circle(jx,jy,R,'#f3e6c4',2);
+  circle(jx,jy,R-3,'rgba(243,230,196,.35)',1);
+  for (const [dx,dy] of [[0,-1],[0,1],[-1,0],[1,0]]){ // pixel arrow ticks
+    const ax=jx+dx*(R-7), ay=jy+dy*(R-7); hud.fillStyle='rgba(243,230,196,.75)';
+    for(let k=0;k<3;k++){ const w=3-k; for(let j=-w+1;j<w;j++) hud.fillRect(ax+(dy?j:dx*k),ay+(dx?j:dy*k),1,1); } }
+  const kx = jx + Math.round(Math.sin(t*.9)*3), ky = jy + Math.round(Math.cos(t*.7)*2);
+  disc(kx+1,ky+1,8,'rgba(20,17,14,.5)'); disc(kx,ky,8,'#d9c9a0'); disc(kx-1,ky-1,6,'#efe2bd'); circle(kx,ky,8,'#14110e',1);
+  hud.fillStyle='#fff8e0'; hud.fillRect(kx-4,ky-4,2,1); hud.fillRect(kx-4,ky-3,1,1);
+}
+
+// ---------- resize ----------
+function resize(){
+  W = Math.round(innerWidth/PX); H = Math.round(innerHeight/PX);
+  renderer.setSize(W,H,false); rt.setSize(W,H);
+  hudCanvas.width=W; hudCanvas.height=H; hud.imageSmoothingEnabled=false;
+  snapUniform.value.set(W/2,H/2);
+  camera.aspect=W/H; camera.updateProjectionMatrix();
+}
+addEventListener('resize', resize); resize();
+
+// ---------- animate ----------
+const clock = new THREE.Clock(); let frames=0;
+function frame(){
+  const t = clock.getElapsedTime();
+  for (const c of chars){
+    const s = t*2.4 + c.ph;
+    c.body.position.y = Math.abs(Math.sin(s))*.06;
+    c.head.rotation.z = Math.sin(s*.5)*.05;
+    if (c.kind==='argue'){
+      const A = c.swap ? c.aL : c.aR, B = c.swap ? c.aR : c.aL;
+      A.rotation.x = -1.9 + Math.sin(t*5+c.ph)*.55; A.rotation.z = c.swap?-.2:.2;
+      B.rotation.x = -.5 + Math.sin(t*3.3+c.ph)*.35; B.rotation.z = c.swap?.25:-.25;
+      c.body.rotation.x = .08 + Math.sin(t*5+c.ph)*.04;
+      c.head.rotation.y = Math.sin(t*3+c.ph)*.12;
+    } else if (c.kind==='soc'){
+      c.aR.rotation.x = -.35 + Math.sin(t*1.8+c.ph)*.12;
+      c.head.rotation.y = Math.sin(t*.9)*.2;
+    } else if (c.kind==='rep'){
+      c.aR.rotation.x = -1.35 + Math.sin(t*1.6)*.12;
+      c.head.rotation.y = Math.sin(t*.8)*.25;
+    } else {
+      c.head.rotation.y = Math.sin(t*.7)*.15;
+    }
+  }
+  for (const tr of trees){ tr.crown.rotation.z = Math.sin(t*.9+tr.ph)*.035; tr.crown.rotation.x = Math.sin(t*.7+tr.ph*1.3)*.025; }
+  const pulse = .5+.5*Math.sin(t*3.2);
+  ring.scale.setScalar(.92+pulse*.14); beam.material.opacity=.12+pulse*.16;
+  gem.position.y = 2.45+Math.sin(t*2)*.15; gem.rotation.y = t*1.6;
+  chev.forEach((m,i)=>{ m.material.opacity = .35 + .65*Math.max(0, Math.sin(t*4 - i*1.1)); });
+  b1.position.y = 2.35 + (Math.floor(t*4)%2)*.06; b2.position.y = 2.45 + (Math.floor(t*4+1)%2)*.06;
+  waterTex.offset.x = Math.floor(t*2)/16*.25; waterTex.offset.y = Math.floor(t*1.3)/16*.25;
+
+  renderer.setRenderTarget(rt); renderer.render(scene,camera);
+  renderer.setRenderTarget(null); renderer.render(postScene,postCam);
+  drawHud(t);
+  if (++frames===20) window.__ready = true;
+  requestAnimationFrame(frame);
+}
+frame();
+</script>
+</body>
+</html>
