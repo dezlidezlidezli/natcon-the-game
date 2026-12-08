@@ -45,12 +45,12 @@ function overlaps(recs) {
   return out;
 }
 
-/** Stage mapping from two known labels: the pinned line (stage 36,4) and the cog's x/3 (stage y 145). */
+/** Stage mapping from two known labels: the pinned line (stage 36,4) and the cog's x/3 (stage y 141). */
 function stageMap(f) {
   const g = f.recs.find((r) => r.text.startsWith('Drag matches'));
   const c = f.recs.find((r) => /^\d\/3$/.test(r.text));
   if (!g || !c) return null;
-  const k = (c.y - g.y) / (145 - 4);
+  const k = (c.y - g.y) / (141 - 4);
   return { k, x0: g.x - 36 * k, y0: g.y - 4 * k };
 }
 
@@ -115,7 +115,7 @@ const toPage = (f, x, y) => ({ x: f.left + x * f.sx, y: f.top + y * f.sy });
       for (let k = 1; k <= 6; k++) await page.mouse.move(a.x + ((cog.x - a.x) * k) / 6, a.y + ((cog.y - a.y) * k) / 6);
       await page.mouse.up();
       const f = await check('drop');
-      if (f.recs.some((r) => r.text === '1/3')) break;
+      if (f.recs.some((r) => r.text.startsWith('+'))) break;
     }
     const f1 = await check('1-match');
     // a wrong sheet: its "Not wanted" popup and red X must not collide with any other label

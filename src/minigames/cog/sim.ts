@@ -48,7 +48,7 @@ export const COLOURS = 7;
 // ---------------------------------------------------------------- tuning
 
 /** Backstop only: a round normally ends when the third cog is signed (guide 0a rule 9). */
-export const ROUND_SECONDS = 60;
+export const ROUND_SECONDS = 45;
 /** Cogs to sign; the round ends the moment the last one is signed. The counter shows this. */
 export const GOAL = 3;
 /** The next three delegates are seated this soon after a signing. */
@@ -188,11 +188,18 @@ function shuffle<T>(s: CogState, a: readonly T[]): T[] {
 // ---------------------------------------------------------------- set-up
 
 function seatCog(s: CogState): void {
-  const factions = shuffle(s, FACTION_IDS).slice(0, 3);
-  // Faction flavour (Left): one of the signatures is always your own splinter's.
-  if (s.faction === 'left' && !factions.includes('left')) factions[rint(s, 0, 2)] = 'left';
+  // The same three delegates stay in their seats all round; only their (completed) signs change.
+  let factions = s.seats.map((st) => st.faction);
+  if (factions.length !== 3) {
+    factions = shuffle(s, FACTION_IDS).slice(0, 3);
+    // Faction flavour (Left): one of the signatures is always your own splinter's.
+    if (s.faction === 'left' && !factions.includes('left')) factions[rint(s, 0, 2)] = 'left';
+  }
+  // New motions: not the ones just signed, and not a sheet still waiting in the tray.
+  const used = new Set([...s.seats.map((st) => st.motion), ...s.tray.filter((x): x is Sheet => x !== null).map((t) => t.motion)]);
   const motions: number[] = [];
   for (const m of shuffle(s, COG_MOTIONS.map((_, i) => i))) {
+    if (used.has(m)) continue;
     if (motions.length < 3 && !motions.some((x) => s.motionColour[x] === s.motionColour[m])) motions.push(m);
   }
   const colours = motions.map((m) => s.motionColour[m] as number);
@@ -455,13 +462,9 @@ function signCog(s: CogState, ctx: MinigameContext): void {
     moment(s, ctx, 'forged-signature');
     ctx.fx('forged');
   }
-  // Fresh copies for the next cog: the tray clears.
+  // The sheets still in the tray stay where they are (they read as random if reshuffled); the
+  // emptied slot refills once the next cog's signs are up.
   if (s.grab) s.grab = null;
-  for (let i = 0; i < 3; i++) {
-    const sh = s.tray[i];
-    if (sh) ghost(s, sh, i, 'clear');
-    s.tray[i] = null;
-  }
 }
 
 function handle(s: CogState, i: CogInput, ctx: MinigameContext): void {
@@ -504,7 +507,7 @@ export function stepCog(s: CogState, inputs: readonly CogInput[], ctx: MinigameC
       s.phaseTick = 0;
       seatCog(s);
       s.refillAt = [-1, -1, -1];
-      dealAll(s, ctx);
+      for (let k = 0; k < 3; k++) if (!s.tray[k]) refill(s, ctx, k);
       ctx.fx('seat');
     }
   } else if (!s.fingerDown) {

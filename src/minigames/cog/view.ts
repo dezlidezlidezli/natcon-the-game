@@ -150,11 +150,11 @@ export function createCogView(host: ViewHost): MinigameView<CogState, CogInput> 
   // ------------------------------------------------------------ delegates (rebuilt per cog)
   let cast: { key: string; chars: Character[]; born: number } | null = null;
   function ensureCast(s: Readonly<CogState>, t: number): Character[] {
-    const key = `${s.cogs}:${s.seats.map((x) => x.faction).join(',')}`;
+    const key = s.seats.map((x) => x.faction).join(',');
     if (cast && cast.key === key) return cast.chars;
     cast?.chars.forEach((c) => c.dispose());
     const chars = s.seats.map((st, i) => {
-      const c = makeCharacter({ kind: st.faction, seed: host.seed * 7 + s.cogs * 3 + i, tag: null, pose: 'papers', scale: 1.25 });
+      const c = makeCharacter({ kind: st.faction, seed: host.seed * 7 + i, tag: null, pose: 'papers', scale: 1.25 });
       c.root.position.set(SEAT_X[i] as number, 0, SEAT_Z);
       scene.add(c.root);
       return c;
@@ -384,8 +384,13 @@ export function createCogView(host: ViewHost): MinigameView<CogState, CogInput> 
       panel(ctx, { x: sx - 6, y: sy - 6, w: 12, h: 12 }, st.filled ? tab.c : PAL.path[2], { border: st.filled ? INK : tab.d });
       if (st.filled) drawText(ctx, '✓', sx - 3, sy - 3, INK);
     });
-    const label = `${filled}/3`;
-    drawText(ctx, label, cogX - (textWidth(label) * 2) / 2, cogY + 5, INK, { scale: 2 });
+    // The one counter: cogs signed, and three pips that fill one per signed cog.
+    const label = `${s.cogs}/${GOAL}`;
+    drawText(ctx, label, cogX - (textWidth(label) * 2) / 2, cogY + 1, INK, { scale: 2 });
+    for (let k = 0; k < GOAL; k++) {
+      const px0 = cogX - 16 + k * 11;
+      panel(ctx, { x: px0, y: cogY + 17, w: 10, h: 7 }, k < s.cogs ? PAL.ui.good : PAL.path[2], { border: INK });
+    }
     if (signing) {
       const k = s.phaseTick;
       const show = k > 4;
@@ -414,7 +419,14 @@ export function createCogView(host: ViewHost): MinigameView<CogState, CogInput> 
       if (!sh || s.grab?.slot === i) continue;
       const r = sheetRect(s, i, sh);
       sheet(ctx, r, sh);
-      // a wrong sheet: small red X in the card's corner for half a second (no screen shake)
+      // a wrong sheet: a readable dark chip just above the card and a small red X (no shake)
+      if (s.nudge.bad && s.nudge.slot === i && s.tick - s.nudge.tick < 45) {
+        const txt = 'Not wanted';
+        const w = textWidth(txt) + 8;
+        const bx = Math.max(1, Math.min(179 - w, Math.round(r.x + r.w / 2 - w / 2)));
+        panel(ctx, { x: bx, y: r.y - 15, w, h: 13 }, PAL.ui.chip, { border: INK });
+        drawText(ctx, txt, bx + 4, r.y - 12, PAL.paper);
+      }
       if (s.nudge.bad && s.nudge.slot === i && s.tick - s.nudge.tick < 30) {
         const cx = r.x + r.w - 9;
         const cy = r.y + r.h - 10;
@@ -464,7 +476,7 @@ export function createCogView(host: ViewHost): MinigameView<CogState, CogInput> 
         if (!data?.last) host.kit.popup(x, y, `+${data?.pts ?? 10}`, 'good');
         host.kit.haptic('light');
       } else if (name === 'bad') {
-        host.kit.popup(x, y, String(data?.why ?? 'Not wanted'), 'bad');
+        // drawn in render as a dark chip over the card (one at a time: the last nudge only)
       } else if (name === 'score') {
         host.kit.popup(LAYOUT.cog.x, LAYOUT.pop.y, data?.last ? 'All signed!' : 'Signed +40', 'good');
         tone({ freq: 520, to: 780, dur: 0.12, type: 'square', gain: 0.12 });
