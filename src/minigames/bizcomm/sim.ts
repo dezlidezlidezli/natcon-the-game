@@ -1,21 +1,22 @@
 /**
- * M2 Business committee: the pure sim (calm redesign).
+ * M2 Business committee: the pure sim (clarity pass).
  *
- * One action, one place: drag the other side's sheets (✗) into the BIN while the Chair reads.
- * Dropping a sheet sideways off the table also bins it (forgiving). Your own sheets (★) can't be
- * picked up. Sheets come up one lane toward the Chair and never overlap: one at a time for the
- * first 15 s, at most two after that.
- * When the Chair looks up, everything waits: grabbing then is refused ("Wait..."). For the first
- * 15 s that is free; after that it costs one of three strikes (points only; the round always runs
- * to time). A sheet dropped while the Chair looks up just goes back to its place.
- * After every fifth binned sheet the player eats one as a reaction (no input).
+ * One verb: drag the red sheets into the BIN. Stop when the Chair looks up.
+ * The round opens with one red sheet sitting still and a ghost hand (binned, or 8 s); then a guided
+ * look-up: the Chair looks up once while a sheet waits ("Hands off", no penalty); then the clock starts. Sheets then come up one lane toward the Chair, never overlapping.
+ * The Chair reads (head down, safe), lifts its head for 1 s (the tell, still safe), then looks
+ * at the room for ~2.5 s. Dragging while it looks always answers: in the 8 s warm-up the sheet
+ * just goes back ("Wait!"); the first time after that is a free "Careful!"; then it is one slip ("Seen!") and the sheet goes back.
+ * A red sheet reaching the Chair is also one slip ("Missed"). Three slips end the round
+ * (never before 20 s of clock, and only once the player has touched anything).
+ * The round ends when every sheet is dealt with (about 30-45 s); 60 s is only a backstop.
  *
  * Only Procedural motions (BIZCOMM_TITLE_POOL) are ever shown by title.
  */
 import { BIZCOMM_TITLE_POOL, MINIGAMES } from '../../data/content/minigames';
 import type { FactionId, MomentKey } from '../../sim/ids';
 import { FACTION_IDS } from '../../sim/ids';
-import { STEP_HZ, gradeFor, roundTicks, type MinigameContext, type MinigameSim } from '../../sim/minigame';
+import { STEP_HZ, gradeFor, roundTicks, type Grade, type MinigameContext, type MinigameSim } from '../../sim/minigame';
 
 export interface Rect {
   x: number;
@@ -24,7 +25,8 @@ export interface Rect {
   h: number;
 }
 
-export type SheetKind = 'theirs' | 'ours';
+/** Only red sheets exist (the other side's). */
+export type SheetKind = 'theirs';
 
 export interface Sheet {
   id: number;
@@ -49,7 +51,8 @@ export interface Held {
   dy: number;
 }
 
-export type ChairPhase = 'read' | 'look';
+/** read: head down (safe). tell: starting to look up (0.7 s, still safe). look: watching the room. */
+export type ChairPhase = 'read' | 'tell' | 'look';
 
 export interface BizcommInput {
   t: 'down' | 'move' | 'up';
@@ -58,12 +61,21 @@ export interface BizcommInput {
 }
 
 export interface Spawn {
+  /** Ticks after the clock starts. */
   at: number;
   kind: SheetKind;
 }
 
 export interface BizcommState {
   tick: number;
+  /** Tick the clock started (-1 during the guided first sheet and the guided look-up). */
+  start: number;
+  /** The guided second step: the Chair looks up once, no penalty. */
+  lesson: boolean;
+  /** The first time seen each round is a free warning. */
+  warned: boolean;
+  /** Look-ups so far this round (the hands-off caption shows for the first 3). */
+  looks: number;
   end: number;
   /** Time factor (1.5 with extra time). */
   k: number;
@@ -81,10 +93,13 @@ export interface BizcommState {
   score: number;
   binned: number;
   totalTheirs: number;
+  /** Red sheets that reached the Chair. */
   through: number;
-  heard: number;
-  strikes: number;
-  /** Free "Wait..." refusals in the grace period. */
+  /** Times the Chair saw you dragging. */
+  seen: number;
+  /** One shared counter: seen + got through. Three ends the round. */
+  slips: number;
+  /** Free "Wait!" returns during the warm-up. */
   waits: number;
   eaten: number;
   /** Tick of the last bin (the demo returns after 5 s stuck). */
@@ -92,6 +107,8 @@ export interface BizcommState {
   firstBin: boolean;
   /** Any input yet (the opening demo hides after the first input). */
   touched: boolean;
+  /** Why the round ended. */
+  over: 'clear' | 'slips' | 'time' | null;
   moments: MomentKey[];
   finished: boolean;
 }
@@ -103,16 +120,36 @@ export const TABLE: Rect = { x: 50, y: 78, w: 80, h: 240 };
 /** A sheet whose centre passes this line has reached the Chair. */
 export const END_Y = 114;
 export const SPAWN_Y = 212;
+/** Where the guided first sheet waits, still, before the clock starts. */
+export const INTRO_Y = 176;
 export const SHEET = { w: 60, h: 36 } as const;
 /** The one destination: a big bin at the bottom centre, in the thumb zone. */
 export const BIN: Rect = { x: 56, y: 236, w: 68, h: 50 };
-export const ROUND_SECONDS = 75;
-export const MAX_STRIKES = 3;
-export const GRACE_SECONDS = 15;
+/** Backstop only: a typical round ends in 30-45 s when the last red sheet is dealt with. */
+export const ROUND_SECONDS = 60;
+/** The guided first sheet waits this long for the player before the clock starts anyway. */
+export const INTRO_SECONDS = 8;
+export const MAX_SLIPS = 3;
+/** Seconds after the clock starts with no slips for being seen (warm-up). */
+export const WARMUP_SECONDS = 8;
+export const TELL_SECONDS = 1.0;
+/** The round cannot be lost before this many seconds of clock. */
+export const NO_LOSS_SECONDS = 20;
+export const LESSON_LOOK_SECONDS = 2.5;
+export const RED_SHEETS = 10;
 const BIN_POINTS = 20;
-const STRIKE_POINTS = 20;
-/** [amended, carried, unanimous] */
-export const GRADES: readonly [number, number, number] = [60, 140, 200];
+/** [amended, carried, unanimous]: 3, 7 and all 10 red sheets binned. */
+export const GRADES: readonly [number, number, number] = [60, 120, 180];
+/** Most slips allowed for three stars. */
+export const TOP_MAX_SLIPS = 1;
+
+/** Stars: 1 for 3+ binned, 2 for 6+, 3 for 9+ with at most 1 slip; a round ended by slips keeps at most 1. */
+export function gradeOf(s: Readonly<BizcommState>): Grade {
+  let g = gradeFor(Math.max(0, Math.round(s.score)), GRADES);
+  if (g === 'unanimous' && s.slips > TOP_MAX_SLIPS) g = 'carried';
+  if (s.over === 'slips' && g !== 'lapsed') g = 'amended';
+  return g;
+}
 
 const inRect = (r: Rect, x: number, y: number, pad = 0): boolean =>
   x >= r.x - pad && x < r.x + r.w + pad && y >= r.y - pad && y < r.y + r.h + pad;
@@ -129,16 +166,25 @@ export function dropZone(x: number, y: number): 'bin' | 'back' {
 const sec = (s: { k: number }, n: number): number => Math.round(n * s.k * STEP_HZ);
 /** px per tick: 8 s from spawn to the Chair. */
 const speed = (s: { k: number }): number => (SPAWN_Y - END_Y) / (8 * STEP_HZ * s.k);
+/** Grab pad around a sheet (60x36 grows to 84x60). */
+export const GRAB_PAD = 12;
+/** Sheets pause while a finger is down this close to one (and holding nothing). */
+export const PAUSE_R = 40;
 
 export function heldSheet(s: Readonly<BizcommState>): Sheet | null {
   if (!s.held) return null;
   return s.sheets.find((x) => x.id === s.held?.id) ?? null;
 }
 
-export const timeLeftTicks = (s: Readonly<BizcommState>): number => Math.max(0, s.end - s.tick);
-export const inGrace = (s: Readonly<BizcommState>): boolean => s.tick < sec(s, GRACE_SECONDS);
+export const inIntro = (s: Readonly<BizcommState>): boolean => s.start < 0;
+/** Ticks since the clock started (0 during the intro). */
+export const clockTicks = (s: Readonly<BizcommState>): number => (s.start < 0 ? 0 : s.tick - s.start);
+export const timeLeftTicks = (s: Readonly<BizcommState>): number => (s.start < 0 ? s.end : Math.max(0, s.end - clockTicks(s)));
+export const inWarmup = (s: Readonly<BizcommState>): boolean => clockTicks(s) < sec(s, WARMUP_SECONDS);
+/** Safe to drag: the Chair's head is down (the 0.7 s tell still counts as safe). */
+export const safe = (s: Readonly<BizcommState>): boolean => s.chair !== 'look';
 /** Most sheets allowed on the table right now. */
-export const maxOnTable = (s: Readonly<BizcommState>): number => (inGrace(s) ? 1 : 2);
+export const maxOnTable = (s: Readonly<BizcommState>): number => (inIntro(s) || clockTicks(s) < sec(s, 12) ? 1 : 2);
 
 function moment(s: BizcommState, ctx: MinigameContext, slug: string): void {
   const key = `bizcomm:${slug}` as MomentKey;
@@ -149,16 +195,14 @@ function moment(s: BizcommState, ctx: MinigameContext, slug: string): void {
 
 // ------------------------------------------------------------------ init
 
+/** The red sheets after the guided first one (9). */
 function buildSpawns(ctx: MinigameContext): Spawn[] {
   const rng = ctx.rng.fork('spawns');
-  const out: Spawn[] = [{ at: 0.6, kind: 'theirs' }];
-  let t = 0.6;
-  let lastOurs = false;
-  while (t < 56) {
-    t += rng.range(4.4, 5.4);
-    const ours: boolean = t > GRACE_SECONDS && !lastOurs && rng.chance(0.25);
-    out.push({ at: t, kind: ours ? 'ours' : 'theirs' });
-    lastOurs = ours;
+  const out: Spawn[] = [];
+  let t = 0;
+  for (let i = 0; i < RED_SHEETS - 1; i++) {
+    t += rng.range(2.6, 3.2);
+    out.push({ at: t, kind: 'theirs' });
   }
   return out;
 }
@@ -170,8 +214,12 @@ export const bizcommSim: MinigameSim<BizcommState, BizcommInput> = {
     // Never orange juice (owner note); every title is a Procedural (destructible) motion.
     const pool = BIZCOMM_TITLE_POOL.filter((m) => m.destructible && !/orange/i.test(m.title) && m.short.split(' ').length <= 2).map((m) => m.short);
     const titles = ctx.rng.fork('titles').shuffle(pool);
-    return {
+    const s: BizcommState = {
       tick: 0,
+      start: -1,
+      lesson: false,
+      warned: false,
+      looks: 0,
       end: roundTicks(ROUND_SECONDS, ctx.extraTime),
       k,
       faction: ctx.faction,
@@ -184,30 +232,44 @@ export const bizcommSim: MinigameSim<BizcommState, BizcommInput> = {
       titles,
       titleIdx: 0,
       chair: 'read',
-      chairTicks: Math.round(8 * k * STEP_HZ),
+      chairTicks: 0,
       score: 0,
       binned: 0,
-      totalTheirs: spawns.filter((sp) => sp.kind === 'theirs').length,
+      totalTheirs: RED_SHEETS,
       through: 0,
-      heard: 0,
-      strikes: 0,
+      seen: 0,
+      slips: 0,
       waits: 0,
       eaten: 0,
       lastBinTick: 0,
       firstBin: false,
       touched: false,
+      over: null,
       moments: [],
       finished: false,
     };
+    addSheet(s, 'theirs', INTRO_Y);
+    return s;
   },
 
   step(s, inputs, ctx) {
     if (s.finished) return;
     for (const i of inputs) handle(s, i, ctx);
+    if (s.finished) return;
     s.tick++;
+    if (inIntro(s)) {
+      // Step 1: the guided first sheet sits still with the Chair reading until binned (or 8 s pass).
+      // Step 2: the Chair looks up once while a sheet waits (no penalty); then the clock starts.
+      if (!s.lesson) {
+        if (s.tick >= sec(s, INTRO_SECONDS)) beginLesson(s);
+      } else lessonStep(s, ctx);
+      return;
+    }
     spawn(s);
     chairStep(s, ctx);
+    const pause = s.ptr.down && !s.held && s.sheets.some((sh) => Math.hypot(sh.x - s.ptr.x, sh.y - s.ptr.y) < PAUSE_R);
     for (const sh of s.sheets) {
+      if (pause) continue;
       sh.slotY -= speed(s);
       if (sh.held) {
         sh.slotY = Math.max(END_Y + 1, sh.slotY);
@@ -217,7 +279,10 @@ export const bizcommSim: MinigameSim<BizcommState, BizcommInput> = {
       if (sh.y <= END_Y) reached(s, sh, ctx);
     }
     s.sheets = s.sheets.filter((sh) => sh.y > END_Y || sh.held);
-    if (s.tick >= s.end) finish(s, ctx);
+    if (s.finished) return;
+    if (s.slips >= MAX_SLIPS && s.touched && clockTicks(s) >= sec(s, NO_LOSS_SECONDS)) finish(s, ctx, 'slips');
+    else if (s.nextSpawn >= s.spawns.length && s.sheets.length === 0) finish(s, ctx, 'clear');
+    else if (clockTicks(s) >= s.end) finish(s, ctx, 'time');
   },
 
   hud(s) {
@@ -228,22 +293,23 @@ export const bizcommSim: MinigameSim<BizcommState, BizcommInput> = {
 
   result(s) {
     const score = Math.max(0, Math.round(s.score));
-    const grade = gradeFor(score, GRADES);
+    const outBySlips = s.over === 'slips';
+    const grade = gradeOf(s);
     const copy = MINIGAMES.bizcomm;
     let quip: string;
-    if (grade === 'lapsed') quip = s.strikes >= MAX_STRIKES ? copy.lose[3] : copy.lose[6];
-    else if (grade === 'unanimous' && s.strikes === 0) quip = copy.win[3];
+    if (grade === 'lapsed' || outBySlips) quip = whyLost(s) || copy.lose[6];
+    else if (grade === 'unanimous' && s.slips === 0) quip = copy.win[3];
     else if (grade === 'amended') quip = copy.win[4];
     else quip = copy.win[1];
     return {
       score,
       grade,
-      gradeLabel: s.strikes >= MAX_STRIKES && grade === 'lapsed' ? copy.jokeGrade : undefined,
+      gradeLabel: outBySlips ? copy.jokeGrade : undefined,
       quip,
       stats: [
-        { label: 'Motions binned', value: `${s.binned} / ${s.totalTheirs}` },
-        { label: 'Got through', value: String(s.through) },
-        { label: 'Strikes', value: `${s.strikes} / ${MAX_STRIKES}` },
+        { label: 'Red sheets binned', value: `${s.binned} / ${s.totalTheirs}` },
+        { label: 'Seen by the Chair', value: String(s.seen) },
+        { label: 'Sheets missed', value: String(s.through) },
       ],
       moments: [...s.moments],
     };
@@ -252,58 +318,169 @@ export const bizcommSim: MinigameSim<BizcommState, BizcommInput> = {
 
 // ------------------------------------------------------------------ step helpers
 
-function spawn(s: BizcommState): void {
-  if (s.nextSpawn >= s.spawns.length) return;
-  const sp = s.spawns[s.nextSpawn] as Spawn;
-  if (sp.at > s.tick) return;
-  if (s.sheets.length >= maxOnTable(s)) return;
-  if (s.sheets.some((x) => x.slotY > SPAWN_Y - SHEET.h - 10)) return;
-  s.nextSpawn++;
+/** Plain words for a loss: "The Chair saw you 2 times. 1 sheet got through." */
+export function whyLost(s: Readonly<BizcommState>): string {
+  const parts: string[] = [];
+  if (s.seen > 0) parts.push(`The Chair saw you ${s.seen} ${s.seen === 1 ? 'time' : 'times'}.`);
+  if (s.through > 0) parts.push(`You missed ${s.through} ${s.through === 1 ? 'sheet' : 'sheets'}.`);
+  return parts.join(' ');
+}
+
+function beginLesson(s: BizcommState): void {
+  if (s.lesson || s.start >= 0) return;
+  s.lesson = true;
+  if (s.sheets.length === 0 && s.nextSpawn < s.spawns.length) {
+    s.nextSpawn++;
+    addSheet(s, 'theirs', INTRO_Y);
+  }
+  s.chair = 'read';
+  s.chairTicks = sec(s, 1.2);
+}
+
+/** The guided look-up: read, 1 s tell, look 2.5 s (grabs just bounce: "Hands off"), then play. */
+function lessonStep(s: BizcommState, ctx: MinigameContext): void {
+  if (--s.chairTicks > 0) return;
+  if (s.chair === 'read') {
+    s.chair = 'tell';
+    s.chairTicks = sec(s, TELL_SECONDS);
+    ctx.fx('tell');
+  } else if (s.chair === 'tell') {
+    s.chair = 'look';
+    s.chairTicks = sec(s, LESSON_LOOK_SECONDS);
+    s.looks++;
+    ctx.fx('look');
+    const sh = heldSheet(s);
+    if (sh) {
+      returnSheet(s, sh);
+      s.waits++;
+      ctx.fx('refuse', { x: sh.x, y: sh.y - sh.h / 2 - 2, id: sh.id, text: 'Hands off' });
+    }
+  } else {
+    ctx.fx('read');
+    startClock(s);
+  }
+}
+
+function addSheet(s: BizcommState, kind: SheetKind, y: number): void {
   const others = FACTION_IDS.filter((f) => f !== s.faction);
   s.sheets.push({
     id: s.nextId++,
-    kind: sp.kind,
+    kind,
     title: s.titles[s.titleIdx++ % s.titles.length] as string,
     num: 100 + ((s.nextId * 97 + s.tick) % 318),
-    faction: sp.kind === 'ours' ? s.faction : (others[(s.nextId * 5 + s.tick) % others.length] as FactionId),
+    faction: others[(s.nextId * 5 + s.tick) % others.length] as FactionId,
     x: LANE_X,
-    y: SPAWN_Y,
-    slotY: SPAWN_Y,
+    y,
+    slotY: y,
     w: SHEET.w,
     h: SHEET.h,
     held: false,
   });
 }
 
+function startClock(s: BizcommState): void {
+  if (s.start >= 0) return;
+  s.start = s.tick;
+  s.lesson = false;
+  s.chair = 'read';
+  // First look-up lands inside the warm-up, so it is free and teaches the rule.
+  s.chairTicks = sec(s, 5); // first look-up (6-8.8 s) is mostly in the warm-up
+}
+
+function spawn(s: BizcommState): void {
+  if (s.nextSpawn >= s.spawns.length) return;
+  const sp = s.spawns[s.nextSpawn] as Spawn;
+  if (sp.at > clockTicks(s)) return;
+  if (s.sheets.length >= maxOnTable(s)) return;
+  if (s.sheets.some((x) => x.slotY > SPAWN_Y - SHEET.h - 10)) return;
+  s.nextSpawn++;
+  addSheet(s, sp.kind, SPAWN_Y);
+}
+
 function chairStep(s: BizcommState, ctx: MinigameContext): void {
   if (--s.chairTicks > 0) return;
   if (s.chair === 'read') {
+    s.chair = 'tell';
+    s.chairTicks = sec(s, TELL_SECONDS);
+    ctx.fx('tell');
+  } else if (s.chair === 'tell') {
     s.chair = 'look';
-    s.chairTicks = sec(s, ctx.rng.range(2.4, 3.2));
+    s.chairTicks = sec(s, ctx.rng.range(2.2, 2.8));
+    s.looks++;
     ctx.fx('look');
+    // Still holding a sheet as the Chair looks up: seen. The sheet goes back.
+    const sh = heldSheet(s);
+    if (sh) {
+      returnSheet(s, sh);
+      seenSlip(s, sh, ctx);
+    }
   } else {
     s.chair = 'read';
-    s.chairTicks = sec(s, ctx.rng.range(4.5, 6.5));
+    s.chairTicks = sec(s, ctx.rng.range(4.5, 6));
     ctx.fx('read');
   }
 }
 
-function reached(s: BizcommState, sh: Sheet, ctx: MinigameContext): void {
-  if (sh.kind === 'ours') {
-    s.heard++;
-    ctx.fx('heard', { x: sh.x, y: END_Y + 20 });
+/** One slip on the shared counter (capped at 3; the round ends in step, never before 20 s). */
+function slip(s: BizcommState): void {
+  s.slips = Math.min(MAX_SLIPS, s.slips + 1);
+}
+
+/** Dragging while the Chair looks up: always answered. Free "Wait!" in the warm-up, else one slip. */
+function seenSlip(s: BizcommState, sh: Sheet, ctx: MinigameContext): void {
+  const at = { x: sh.x, y: sh.y - sh.h / 2 - 2, id: sh.id };
+  if (s.lesson) {
+    s.waits++;
+    ctx.fx('refuse', { ...at, text: 'Hands off' });
     return;
   }
-  s.through++;
-  ctx.fx('through', { x: sh.x, y: END_Y + 20 });
+  if (inIntro(s) || inWarmup(s)) {
+    s.waits++;
+    ctx.fx('refuse', { ...at, text: 'Wait!' });
+    return;
+  }
+  moment(s, ctx, 'caught');
+  if (!s.warned) {
+    // First time seen each round: a free warning.
+    s.warned = true;
+    ctx.fx('refuse', { ...at, text: 'Careful!' });
+    return;
+  }
+  if (s.slips < MAX_SLIPS) s.seen++;
+  ctx.fx('seen', { ...at, text: 'Seen!' });
+  slip(s);
+}
+
+function returnSheet(s: BizcommState, sh: Sheet): void {
+  sh.held = false;
+  sh.x = LANE_X;
+  sh.y = sh.slotY;
+  s.held = null;
+}
+
+function reached(s: BizcommState, sh: Sheet, ctx: MinigameContext): void {
+  // Counts stop at the third slip, so the result card adds up to the Slips counter.
+  if (s.slips < MAX_SLIPS) s.through++;
+  ctx.fx('through', { x: sh.x, y: END_Y + 22 });
+  slip(s);
 }
 
 function topSheetAt(s: Readonly<BizcommState>, x: number, y: number): Sheet | null {
-  for (const sh of s.sheets) if (!sh.held && inRect(sheetRect(sh), x, y, 6)) return sh;
-  return null;
+  let best: Sheet | null = null;
+  let bd = Infinity;
+  for (const sh of s.sheets) {
+    if (sh.held || !inRect(sheetRect(sh), x, y, GRAB_PAD)) continue;
+    const d = Math.hypot(sh.x - x, sh.y - y);
+    if (d < bd) {
+      bd = d;
+      best = sh;
+    }
+  }
+  return best;
 }
 
 function handle(s: BizcommState, i: BizcommInput, ctx: MinigameContext): void {
+  if (s.finished) return;
   if (!Number.isFinite(i.x) || !Number.isFinite(i.y)) return;
   s.ptr.x = i.x;
   s.ptr.y = i.y;
@@ -313,21 +490,8 @@ function handle(s: BizcommState, i: BizcommInput, ctx: MinigameContext): void {
     if (s.held) return;
     const sh = topSheetAt(s, i.x, i.y);
     if (!sh) return;
-    if (sh.kind === 'ours') {
-      ctx.fx('refuse', { x: sh.x, y: sh.y - sh.h / 2 - 2, id: sh.id, text: "That's ours" });
-      return;
-    }
-    if (s.chair !== 'read') {
-      // Hands off while the Chair looks up: free in the first 15 s, then a strike (points only).
-      if (inGrace(s) || s.strikes >= MAX_STRIKES) {
-        s.waits++;
-        ctx.fx('refuse', { x: sh.x, y: sh.y - sh.h / 2 - 2, id: sh.id, text: 'Wait...' });
-      } else {
-        s.strikes++;
-        s.score -= STRIKE_POINTS;
-        moment(s, ctx, 'caught');
-        ctx.fx('strike', { x: sh.x, y: sh.y - sh.h / 2 - 2, id: sh.id, strikes: s.strikes, text: 'Wait! Strike' });
-      }
+    if (!safe(s)) {
+      seenSlip(s, sh, ctx);
       return;
     }
     sh.held = true;
@@ -348,15 +512,13 @@ function handle(s: BizcommState, i: BizcommInput, ctx: MinigameContext): void {
     s.held = null;
     return;
   }
-  s.held = null;
-  if (dropZone(i.x, i.y) === 'back' || s.chair !== 'read') {
+  if (dropZone(i.x, i.y) === 'back') {
     // Back to its place in the lane (no penalty).
-    sh.held = false;
-    sh.x = LANE_X;
-    sh.y = sh.slotY;
-    if (s.chair !== 'read') ctx.fx('refuse', { x: sh.x, y: sh.y - sh.h / 2 - 2, id: sh.id, text: 'Wait...' });
+    returnSheet(s, sh);
+    ctx.fx('back', { id: sh.id });
     return;
   }
+  s.held = null;
   s.sheets = s.sheets.filter((x) => x !== sh);
   s.binned++;
   s.score += BIN_POINTS;
@@ -369,10 +531,14 @@ function handle(s: BizcommState, i: BizcommInput, ctx: MinigameContext): void {
     moment(s, ctx, 'ate-motion');
     ctx.fx('ate');
   }
+  if (inIntro(s) && !s.lesson) beginLesson(s);
 }
 
-function finish(s: BizcommState, ctx: MinigameContext): void {
+function finish(s: BizcommState, ctx: MinigameContext, why: 'clear' | 'slips' | 'time'): void {
+  if (s.finished) return;
   s.finished = true;
+  s.over = why;
   s.held = null;
-  ctx.fx(gradeFor(Math.max(0, Math.round(s.score)), GRADES) === 'lapsed' ? 'lose' : 'win');
+  const lapsed = why === 'slips' || gradeOf(s) === 'lapsed';
+  ctx.fx(lapsed ? 'lose' : 'win');
 }

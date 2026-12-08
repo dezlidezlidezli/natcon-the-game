@@ -19,43 +19,76 @@ describe('bizcomm sim', () => {
     expect(a.fx).toEqual(b.fx);
   });
 
-  it('the win bot reaches Carried or better on many seeds, for every faction', () => {
+  it('the win bot reaches Carried or better on many seeds, for every faction, in 30-45 s', () => {
     for (let seed = 1; seed <= 24; seed++) {
       const faction = FACTION_IDS[seed % FACTION_IDS.length]!;
       const run = runHeadless(bizcommSim, { seed, faction, bot: bots.win });
       expect(['unanimous', 'carried'], `seed ${seed} score ${run.result.score}`).toContain(run.result.grade);
-      expect(run.state.strikes).toBe(0);
+      expect(run.state.slips).toBe(0);
+      expect(run.state.over).toBe('clear');
+      expect(run.seconds).toBeGreaterThanOrEqual(28);
+      expect(run.seconds).toBeLessThanOrEqual(48);
       expect(run.result.moments).toContain('bizcomm:tore-motion');
     }
   });
 
-  it('idling scores 0, lapses and runs to time', () => {
+  it('exactly 10 red sheets per round, red only', () => {
+    const s = runHeadless(bizcommSim, { seed: 6 }).state;
+    expect(1 + s.spawns.length).toBe(10);
+    expect(s.spawns.every((sp) => sp.kind === 'theirs')).toBe(true);
+  });
+
+  it('idling scores 0 and lapses (red sheets get through)', () => {
     for (const faction of FACTION_IDS) {
       const run = runHeadless(bizcommSim, { seed: 5, faction, bot: bots.idle });
       expect(run.result.grade).toBe('lapsed');
       expect(run.result.score).toBe(0);
-      expect(run.seconds).toBe(75);
+      expect(run.state.through).toBe(3);
+      expect(run.result.quip).toBe('You missed 3 sheets.');
+      expect(run.seconds).toBeGreaterThanOrEqual(45);
+      expect(run.seconds).toBeLessThanOrEqual(70);
     }
   });
 
-  it('strikes cost points but never end the round early', () => {
+  it('the clock waits for the guided first sheet (up to 8 s)', () => {
+    let checked = false;
+    runHeadless(bizcommSim, {
+      seed: 2,
+      bot: (s, _rng, tick) => {
+        if (tick === 5 * 60) {
+          checked = true;
+          expect(s.start).toBe(-1);
+          expect(s.sheets).toHaveLength(1);
+          expect(s.sheets[0]!.y).toBe(s.sheets[0]!.slotY);
+          expect(bizcommSim.hud(s).timeLeft).toBe(60);
+        }
+        return [];
+      },
+    });
+    expect(checked).toBe(true);
+  });
+
+  it('three slips end the round with a matching headline', () => {
     for (let seed = 1; seed <= 8; seed++) {
-      for (const bot of [bots.fail, bots.chaos]) {
-        const run = runHeadless(bizcommSim, { seed, bot });
-        expect(run.seconds).toBe(75);
-        expect(run.state.strikes).toBeLessThanOrEqual(3);
-      }
       const f = runHeadless(bizcommSim, { seed, bot: bots.fail });
+      expect(f.state.slips).toBe(3);
+      expect(f.state.over).toBe('slips');
       expect(f.result.grade).toBe('lapsed');
-      expect(f.state.strikes).toBe(3);
+      expect(f.result.gradeLabel).toBeDefined();
+      expect(f.result.quip).toMatch(/The Chair saw you \d+ times?\./);
+      expect(f.seconds - f.state.start / 60).toBeGreaterThanOrEqual(20);
       expect(f.result.moments).toContain('bizcomm:caught');
+      const c = runHeadless(bizcommSim, { seed, bot: bots.chaos });
+      expect(c.state.slips).toBeLessThanOrEqual(3);
     }
   });
 
-  it('no strikes in the first 15 s (just "Wait...")', () => {
+  it('every grab while the Chair looks up is answered; no slips in the warm-up', () => {
     const run = runHeadless(bizcommSim, { seed: 3, bot: bots.fail, maxSeconds: 180 });
-    const firstStrike = run.fx.find(([, n]) => n === 'strike');
-    if (firstStrike) expect(firstStrike[0]).toBeGreaterThanOrEqual(15 * 60);
+    const firstSeen = run.fx.find(([, n]) => n === 'seen');
+    expect(firstSeen).toBeDefined();
+    expect(firstSeen![0] - 8 * 60).toBeGreaterThanOrEqual(8 * 60 - 1);
+    expect(run.state.seen + run.state.waits).toBeGreaterThan(0);
   });
 
   it('extra time stretches the idle round by half', () => {
@@ -64,23 +97,19 @@ describe('bizcomm sim', () => {
     expect(b.seconds / a.seconds).toBeCloseTo(1.5, 1);
   });
 
-  it('one sheet at a time for 15 s, never more than two, never overlapping', () => {
+  it('one sheet at a time for 12 s, never more than two, never overlapping', () => {
     for (const bot of [bots.idle, bots.win, bots.chaos]) {
       runHeadless(bizcommSim, {
         seed: 4,
         bot: (s, rng, tick) => {
           const lane = s.sheets.filter((x) => !x.held).sort((a, b) => a.y - b.y);
-          expect(s.sheets.length).toBeLessThanOrEqual(tick < 15 * 60 ? 1 : 2);
+          const clock = s.start < 0 ? 0 : tick - s.start;
+          expect(s.sheets.length).toBeLessThanOrEqual(clock < 12 * 60 ? 1 : 2);
           for (let i = 1; i < lane.length; i++) expect(lane[i]!.y - lane[i - 1]!.y).toBeGreaterThanOrEqual(lane[i]!.h);
           return bot(s, rng, tick);
         },
       });
     }
-  });
-
-  it('the first 15 s bring only their sheets', () => {
-    const s = runHeadless(bizcommSim, { seed: 6 }).state;
-    expect(s.spawns.filter((sp) => sp.at < 15 * 60).every((sp) => sp.kind === 'theirs')).toBe(true);
   });
 
   it('survives random input on many seeds', () => {

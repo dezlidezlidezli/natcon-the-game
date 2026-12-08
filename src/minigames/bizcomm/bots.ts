@@ -1,6 +1,6 @@
 /**
  * Scripted players for headless tests and the `&autoplay=<name>` harness flag. Human-paced: the
- * win bot drags at about 5 px per step and keeps hold of a sheet while the Chair looks up.
+ * win bot drags at about 5 px per step.
  */
 import type { Bot } from '../../sim/minigame';
 import { BIN, heldSheet, type BizcommInput, type BizcommState } from './sim';
@@ -17,18 +17,19 @@ function toward(s: Readonly<BizcommState>, p: { x: number; y: number }): Bizcomm
   return [{ t: 'move', x: s.ptr.x + (dx / d) * STEP, y: s.ptr.y + (dy / d) * STEP }];
 }
 
-/** Plays well: bins their sheets while the Chair reads; waits (holding) while it looks up. */
+/** Plays well: bins red sheets while the Chair reads; never grabs late in a read. */
 export const win: B = (s, _rng, tick) => {
   if (heldSheet(s)) {
     if (Math.hypot(s.ptr.x - BIN_C.x, s.ptr.y - BIN_C.y) >= 1) return toward(s, BIN_C);
-    return s.chair === 'read' ? [{ t: 'up', ...BIN_C }] : [];
+    return [{ t: 'up', ...BIN_C }];
   }
-  if (tick % 6 !== 0 || s.chair !== 'read' || s.chairTicks < 30) return [];
+  if (s.ptr.down) return [{ t: 'up', x: s.ptr.x, y: s.ptr.y }];
+  if (tick % 6 !== 0 || s.chair !== 'read' || (s.start >= 0 && s.chairTicks < 30)) return [];
   const first = s.sheets.filter((x) => x.kind === 'theirs').sort((a, b) => a.y - b.y)[0];
   return first ? [{ t: 'down', x: first.x, y: first.y }] : [];
 };
 
-/** Plays badly: grabs at sheets only while the Chair is looking up. Strikes out; lapses. */
+/** Plays badly: grabs at sheets only while the Chair is looking up. Seen three times; lapses. */
 export const fail: B = (s, _rng, tick) => {
   if (s.ptr.down) return [{ t: 'up', x: s.ptr.x, y: s.ptr.y }];
   if (tick % 20 !== 0 || s.chair !== 'look') return [];
