@@ -26,6 +26,8 @@ export const EASY_COUNT = 1;
 export const GOOD_GAP_TICKS = 18;
 /** After a wrong answer: the red X, the green right answer and "It was ..." show for 1 s. */
 export const BAD_GAP_TICKS = 60;
+/** Taps are ignored for 0.6 s after every answer (no spam-tapping through the reveal). */
+export const LOCK_TICKS = 36;
 /** Pause at the bain-marie before the round ends (arrival animation). */
 export const ARRIVE_TICKS = 70;
 /** Pause after the last question when the bain-marie was not reached. */
@@ -119,6 +121,8 @@ export interface DiningState {
   /** True until the first touch of any kind: the view shows the ghost hand on question one only. */
   demo: boolean;
   touched: boolean;
+  /** Inputs are ignored until this tick (set on every answer). */
+  lockUntil: number;
   lowWarned: boolean;
   moments: MomentKey[];
   /** Pre-rolled quip picks (result must be pure from state). */
@@ -177,6 +181,7 @@ function answer(s: DiningState, ctx: MinigameContext, picked: number): void {
   const p = s.puzzle;
   if (!p) return;
   s.puzzle = null;
+  s.lockUntil = s.tick + LOCK_TICKS;
   if (picked === p.answer) {
     s.gap = GOOD_GAP_TICKS;
     s.combo++;
@@ -280,6 +285,7 @@ export const diningSim: MinigameSim<DiningState, DiningInput> = {
       secondsLeftOnArrival: 0,
       demo: true,
       touched: false,
+      lockUntil: 12,
       lowWarned: false,
       moments: [],
       quipRoll: ctx.rng.int(0, 999),
@@ -299,7 +305,8 @@ export const diningSim: MinigameSim<DiningState, DiningInput> = {
     }
     if (s.tick === 20) ctx.fx('flavour');
     for (const inp of inputs) {
-      if (s.tick < 12) continue; // a stale tap from the Replay / Play button never answers
+      // A stale tap from Play / Replay, or a tap within 0.6 s of the last answer, does nothing.
+      if (s.tick < s.lockUntil) continue;
       s.touched = true;
       s.demo = false;
       if (!s.puzzle) {

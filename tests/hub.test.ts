@@ -254,4 +254,26 @@ describe('hub collision at fences', () => {
     }
     for (const d of DOORS) expect(doorSignFor(d.x, d.z)).toBe(d.minigame);
   });
+
+  it('the guide chip never runs under the Games / Menu buttons (320-390 wide)', async () => {
+    const { guideChip, hudButtonRects } = await import('../src/hub/hudlayout');
+    const names = ['Check-in', 'Cog the Motions', 'Business Committee', 'Dining Hall Rush', 'Avoid Student Media', 'Mix the Punch', 'Quorum Pull', 'En Bloc Rush', 'Chant-off', 'Key AND Towel', 'An Extremely Long Minigame Name For Testing'];
+    const hit = (a: { x: number; y: number; w: number; h: number }, b: { x: number; y: number; w: number; h: number }): boolean => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+    // UI grid widths for 320, 375 and 390 CSS px (half scale), safe area inset 4
+    for (const W of [160, 187, 195]) {
+      const s = { x: 4, y: 4, w: W - 8, h: 400 };
+      for (const left of [false, true]) {
+        const b = hudButtonRects(s, left);
+        for (const n of names) {
+          for (const tail of ['22 m', '148 m', 'Walk in']) {
+            const c = guideChip(s, n, tail);
+            expect(hit(c.rect, b.games), `${W} ${n}`).toBe(false);
+            expect(hit(c.rect, b.menu), `${W} ${n}`).toBe(false);
+            expect(c.text.length).toBeGreaterThan(3);
+          }
+        }
+      }
+    }
+  });
 });
+

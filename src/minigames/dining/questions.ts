@@ -29,11 +29,11 @@ export const QUESTIONS: readonly DiningQuestion[] = [
   { id: 'chg-sandwich', kind: 'change', maths: true, prompt: 'Sandwich $7. You paid $10. Change?', options: ['$4', '$3', '$2'], answer: 1 },
   { id: 'chg-two', kind: 'change', maths: true, prompt: 'Two waters, $3 each. You paid $10. Change?', options: ['$7', '$6', '$4'], answer: 2 },
 
-  // Trays: match the letters on your card.
-  { id: 'try-v', kind: 'tray', prompt: 'Your card says V. Which tray?', options: ['Tray GF', 'Tray V', 'Tray DF'], answer: 1 },
-  { id: 'try-gf', kind: 'tray', prompt: 'Your card says GF. Which tray?', options: ['Tray GF', 'Tray VG', 'Tray H'], answer: 0 },
-  { id: 'try-vg', kind: 'tray', prompt: 'Your card says VG. Which tray?', options: ['Tray V', 'Tray DF', 'Tray VG'], answer: 2 },
-  { id: 'try-df', kind: 'tray', prompt: 'Your card says DF. Which tray?', options: ['Tray DF', 'Tray GF', 'Tray NF'], answer: 0 },
+  // Trays: match the words on your card (always spelled out, never abbreviated).
+  { id: 'try-v', kind: 'tray', prompt: 'Your card says VEGETARIAN. Which tray?', options: ['Gluten-free tray', 'Vegetarian tray', 'Dairy-free tray'], answer: 1 },
+  { id: 'try-gf', kind: 'tray', prompt: 'Your card says GLUTEN-FREE. Which tray?', options: ['Gluten-free tray', 'Vegan tray', 'Halal tray'], answer: 0 },
+  { id: 'try-vg', kind: 'tray', prompt: 'Your card says VEGAN. Which tray?', options: ['Vegetarian tray', 'Dairy-free tray', 'Vegan tray'], answer: 2 },
+  { id: 'try-df', kind: 'tray', prompt: 'Your card says DAIRY-FREE. Which tray?', options: ['Dairy-free tray', 'Gluten-free tray', 'Nut-free tray'], answer: 0 },
 
   // Queues: counting and plain logic.
   { id: 'q-leave', kind: 'queue', maths: true, prompt: 'Six people ahead. Two leave. How many ahead now?', options: ['4', '8', '3'], answer: 0 },

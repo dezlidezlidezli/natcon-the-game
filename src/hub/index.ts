@@ -24,7 +24,7 @@ import { INK, PAL } from '../view/render/palette';
 import { makeCharacter, type Character } from '../view/render/characters';
 import { decalTex, px } from '../view/render/textures';
 import { drawText, textWidth } from '../view/render/font';
-import { chip, panel, type Rect } from '../view/kit/draw';
+import { chip, panel } from '../view/kit/draw';
 import type { HitSpec } from '../view/kit/ui';
 import { play, tone, noise } from '../audio/index';
 import { haptic } from '../view/kit/haptics';
@@ -35,6 +35,7 @@ import { KIT_COPY } from '../data/content/collectibles';
 import { buildWorld, type DoorHandle } from './world';
 import { drawCrumbs, drawLabels, projectTo, type Label } from './labels';
 import { DOOR_LOOK } from './doorlook';
+import { guideChip, hudButtonRects } from './hudlayout';
 import { doorSignFor } from '../data/hubSigns';
 import { HUB_SHADOW_Y, makeNpcs, makeVoices, pickBark, speakersFor, stepNpcs, type Npc, type Speaker } from './npcs';
 import { installMeta, collectKit, kitComplete, onNotice, bestGrade, KIT_ON_MAP } from './meta';
@@ -643,10 +644,7 @@ export function startHub(app: App): void {
   function hudButtons(): void {
     const s = app.frame.uiSafe;
     const left = getSettings().leftHand;
-    const bw = 40;
-    const r1: Rect = { x: s.x + s.w - bw * 2 - 3, y: s.y, w: bw, h: 24 };
-    const r2: Rect = { x: s.x + s.w - bw, y: s.y, w: bw, h: 24 };
-    const [mapR, menuR] = left ? [r2, r1] : [r1, r2];
+    const { games: mapR, menu: menuR } = hudButtonRects(s, left);
     hudHits = [
       { id: 'hub-map', rect: mapR, label: 'Games', variant: 'secondary', onPress: () => openMap() },
       { id: 'hub-menu', rect: menuR, label: 'Menu', variant: 'ghost', onPress: () => openMenu() },
@@ -699,8 +697,9 @@ export function startHub(app: App): void {
       const d = DOORS.find((x) => x.minigame === gid)!;
       const metres = Math.max(1, Math.round(guidePath.length * 0.5 || Math.hypot(d.x - P.x, d.z - P.z)));
       // standing in the target's ring: no distance, just what to do
-      const txt = Math.hypot(d.x - P.x, d.z - P.z) < TRIGGER_R ? `${label(gid)} ▶ Walk in` : `${label(gid)} ▶ ${metres} m`;
-      chip(c, s.x, s.y + 4, txt, { fill: PAL.marker[1], hi: PAL.marker[2], fg: INK });
+      // never under the Games / Menu buttons; hidden while a panel is open
+      const gc = guideChip(s, label(gid), Math.hypot(d.x - P.x, d.z - P.z) < TRIGGER_R ? 'Walk in' : `${metres} m`);
+      if (!app.ui.modalOpen && !screen) chip(c, gc.rect.x, gc.rect.y, gc.text, { fill: PAL.marker[1], hi: PAL.marker[2], fg: INK });
       tmpV.set(d.x, 1, d.z);
       const pt = projectTo(tmpV, camera, f.ui.W, f.ui.H);
       // past the far plane the door does not project: aim at a point 12 m along the way instead

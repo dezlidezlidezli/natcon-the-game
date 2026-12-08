@@ -13,10 +13,8 @@ import {
   LowResPipeline, OUTLINE, TEX, blobShadow, box, col, flat, groundPlane, makeCharacter, propId, step, tex, worldTex, rect, px, youRing,
   placeLabel, type Character, type TagRect,
 } from '../../view/render';
-import { MINIGAMES } from '../../data/content/minigames';
 import { LAYOUT, START_AHEAD, TRAYS, traysLeft, type DiningInput, type DiningState, type Person } from './sim';
 
-const FLAVOUR = MINIGAMES.dining.flavour as Record<string, string>;
 
 // ------------------------------------------------------------------ world layout (metres)
 
@@ -485,9 +483,11 @@ export function createDiningView(host: ViewHost): MinigameView<DiningState, Dini
       lines.forEach((l, i) => drawText(ctx, l, r.x + ((r.w - textWidth(l)) >> 1), y0 + i * 11, INK));
     } else if (last) {
       // Feedback between questions: "Right!" or "It was $4" (with the green / red buttons below).
-      const txt = fitText(last.kind === 'slip' ? 'Right!' : `It was ${last.options[last.answer]}`, (r.w - 12) / 2);
+      const full = last.kind === 'slip' ? 'Right!' : `It was ${last.options[last.answer]}`;
+      const scale = textWidth(full) * 2 <= r.w - 12 ? 2 : 1;
+      const txt = fitText(full, (r.w - 12) / scale);
       const fg = last.kind === 'slip' ? PAL.ui.good : PAL.ui.bad;
-      drawText(ctx, txt, r.x + ((r.w - textWidth(txt) * 2) >> 1), r.y + ((r.h - 14) >> 1), fg, { scale: 2 });
+      drawText(ctx, txt, r.x + ((r.w - textWidth(txt) * scale) >> 1), r.y + ((r.h - 7 * scale) >> 1), fg, { scale });
     }
   }
 
@@ -533,7 +533,7 @@ export function createDiningView(host: ViewHost): MinigameView<DiningState, Dini
       }
     },
 
-    fx(name, data, s) {
+    fx(name, data) {
       const k = host.kit;
       const at = { x: Math.max(44, Math.min(136, youStage.x + 30)), y: Math.max(70, Math.min(166, youStage.y + 34)) };
       if (name === 'good') {
@@ -548,15 +548,13 @@ export function createDiningView(host: ViewHost): MinigameView<DiningState, Dini
       } else if (name === 'deal') {
         // quiet: a new puzzle arrives without a sound
       } else if (name === 'flavour') {
-        // faction flavour is cosmetic: one dry line at the start
-        const line = FLAVOUR[s.faction];
-        if (line) k.toast(line, 'info');
+        // no banner: faction flavour never covers a question
       } else if (name === 'low') {
         // quiet: no trays meter on screen any more
       } else if (name === 'win') {
-        k.toast('Bain-marie reached.', 'good');
+        // no toast: the result card says it
       } else if (name === 'lose') {
-        k.toast(data?.why === 'trays' ? 'The trays ran out.' : 'Lunch is over.', 'bad');
+        // no toast: the result card says it
       }
     },
 
