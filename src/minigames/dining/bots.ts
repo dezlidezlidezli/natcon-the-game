@@ -19,11 +19,11 @@ export const win: B = (s) => {
   return tapButton(p.answer);
 };
 
-/** A plausible human: slower, and wrong about one time in five. */
+/** A plausible human: 4 s a question, wrong about one time in five. */
 export const human: B = (s, rng) => {
   const p = s.puzzle;
-  if (!p || s.tick - p.t0 < 130) return [];
-  if (s.tick - p.t0 === 130) return tapButton(rng.chance(0.2) ? (p.answer + 1) % 3 : p.answer);
+  if (!p || s.tick - p.t0 < 240) return [];
+  if (s.tick - p.t0 === 240) return tapButton(rng.chance(0.2) ? (p.answer + 1) % 3 : p.answer);
   return [];
 };
 

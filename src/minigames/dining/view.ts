@@ -5,13 +5,12 @@
  * and the streak chip. Reads state only; rebuildable from state at any time.
  */
 import * as THREE from 'three';
-import { STEP_HZ } from '../../sim/minigame';
 import {
   INK, PAL, drawText, fill, panel, textWidth, wrapText, fitText, sprite, drawSprite,
   type Ctx, type MinigameView, type ViewHost,
 } from '../../view/kit';
 import {
-  LowResPipeline, OUTLINE, TEX, blobShadow, box, col, flat, groundPlane, makeCharacter, propId, signBoard, step, tex, worldTex, rect, px, youRing,
+  LowResPipeline, OUTLINE, TEX, blobShadow, box, col, flat, groundPlane, makeCharacter, propId, step, tex, worldTex, rect, px, youRing,
   placeLabel, type Character, type TagRect,
 } from '../../view/render';
 import { MINIGAMES } from '../../data/content/minigames';
@@ -23,19 +22,12 @@ const FLAVOUR = MINIGAMES.dining.flavour as Record<string, string>;
 
 const SLOT = 1.9; // queue spacing
 const COUNTER_Z = -1.5;
-const slotX = (k: number, seed: number): number => (k % 2 ? 0.38 : -0.38) + ((seed % 7) - 3) * 0.03;
+/** Single file: each person keeps their own small sideways offset, so nobody zigzags as the line moves. */
+const slotX = (_k: number, seed: number): number => ((seed % 7) - 3) * 0.04;
 const slotZ = (k: number): number => k * SLOT;
 /** Stage y the camera's look point lands on (between you and the person ahead). */
-const LOOK_STAGE_Y = 165;
+const LOOK_STAGE_Y = 100;
 const CAM_OFF = new THREE.Vector3(0, 15, 16);
-
-const WHY: Record<string, string> = {
-  lanyard: 'Wrong lanyard!',
-  change: 'Wrong change!',
-  tray: 'Wrong tray!',
-  chant: 'Wrong chant!',
-  slow: 'Too slow!',
-};
 
 const SWATCH: Record<string, string> = {
   Orange: PAL.marker[0],
@@ -145,12 +137,14 @@ function makeLanyard(): { root: THREE.Group; setColour(c: string): void } {
   ];
   (straps[0] as THREE.Mesh).rotation.z = -0.35;
   (straps[1] as THREE.Mesh).rotation.z = 0.35;
-  box(0.34, 0.34, 0.05, col(PAL.paper), 0, 1.02, 0.23, root);
+  // A big card in the lanyard's colour, so the colour reads from across the room.
+  const card = box(0.56, 0.5, 0.05, col(PAL.paper), 0, 0.98, 0.24, root) as THREE.Mesh;
   LowResPipeline.mark(root, propId(), OUTLINE.prop);
   return {
     root,
     setColour(c) {
       for (const m of straps) m.material = col(c);
+      card.material = col(c);
     },
   };
 }
@@ -203,12 +197,6 @@ export function createDiningView(host: ViewHost): MinigameView<DiningState, Dini
   // The back wall, sign and the bain-marie.
   const wall = box(40, 5, 0.6, tex(TEX.brick()), 0, 2.5, COUNTER_Z - 3.2);
   scene.add(wall);
-  const sign = signBoard('FUNCTION ROOM 3', 6);
-  sign.position.set(0, 3.6, COUNTER_Z - 2.85);
-  scene.add(sign);
-  const lunch = signBoard('LUNCH 12:00', 3.4, { bg: PAL.ui.chip, fg: PAL.paper });
-  lunch.position.set(5.2, 2.4, COUNTER_Z - 2.85);
-  scene.add(lunch);
 
   const counter = new THREE.Group();
   box(6.4, 0.95, 1.1, col(PAL.metal[1]), 0, 0.48, 0, counter);
@@ -403,47 +391,16 @@ export function createDiningView(host: ViewHost): MinigameView<DiningState, Dini
     drawText(ctx, text, r.x + 3, r.y + 2, fg);
   }
 
-  function bubbleSize(s: Readonly<DiningState>): { lines: string[]; w: number; h: number } {
-    const lines = wrapText(s.puzzle!.prompt, 144);
-    const w = Math.max(96, Math.max(...lines.map((l) => textWidth(l))) + 14);
-    return { lines, w, h: lines.length * 11 + 15 };
-  }
-
-  function bubble(ctx: Ctx, s: Readonly<DiningState>, head: { x: number; y: number }, r: TagRect, lines: string[]): void {
-    const { x: bx, y: by, w, h } = r;
-    panel(ctx, { x: bx, y: by, w, h }, PAL.paper, { hi: PAL.path[3], lo: PAL.path[1], shadow: true });
-    // tail
-    const tx = Math.max(bx + 6, Math.min(bx + w - 7, head.x));
-    fill(ctx, tx - 3, by + h - 1, 7, 1, PAL.paper);
-    fill(ctx, tx - 2, by + h, 5, 1, PAL.paper);
-    fill(ctx, tx - 1, by + h + 1, 3, 1, PAL.paper);
-    fill(ctx, tx, by + h + 2, 1, 1, PAL.paper);
-    fill(ctx, tx - 4, by + h - 1, 1, 1, INK);
-    fill(ctx, tx + 4, by + h - 1, 1, 1, INK);
-    fill(ctx, tx - 3, by + h, 1, 1, INK);
-    fill(ctx, tx + 3, by + h, 1, 1, INK);
-    fill(ctx, tx - 2, by + h + 1, 1, 1, INK);
-    fill(ctx, tx + 2, by + h + 1, 1, 1, INK);
-    fill(ctx, tx - 1, by + h + 2, 1, 1, INK);
-    fill(ctx, tx + 1, by + h + 2, 1, 1, INK);
-    fill(ctx, tx, by + h + 3, 1, 1, INK);
-    lines.forEach((l, i) => drawText(ctx, l, bx + ((w - textWidth(l)) >> 1), by + 4 + i * 11, INK));
-    void s;
-  }
-
   function buttons(ctx: Ctx, s: Readonly<DiningState>, t: number): void {
     const p = s.puzzle;
     const last = s.last;
-    const showLast = !p && last && s.tick - last.tick < 40;
+    // Between questions the last answers stay up with their marks (never a placeholder).
+    const showLast = !p && !!last;
     const opts = p ? p.options : showLast ? last.options : null;
     void t;
+    if (!opts) return;
     LAYOUT.buttons.forEach((r0, i) => {
       let r = r0;
-      if (!opts) {
-        panel(ctx, r, PAL.path[1], { hi: PAL.path[2], lo: PAL.path[0] });
-        drawText(ctx, '...', r.x + ((r.w - textWidth('...')) >> 1), r.y + 11, PAL.path[0]);
-        return;
-      }
       let face: string = PAL.paper;
       let fg: string = INK;
       let pressed = false;
@@ -486,50 +443,52 @@ export function createDiningView(host: ViewHost): MinigameView<DiningState, Dini
     });
   }
 
-  /** The one attention cue: before the first touch, or after 5 s stuck on a puzzle. */
-  function stuckCue(s: Readonly<DiningState>): boolean {
-    const p = s.puzzle;
-    if (!p) return false;
-    return !s.touched || s.tick - p.t0 >= 5 * STEP_HZ;
+  /** The ghost hand: one hand, still, beside the button row, on question one until the first touch. */
+  function ghostHand(ctx: Ctx, s: Readonly<DiningState>): void {
+    if (!s.puzzle || !s.demo || s.puzzlesDealt !== 1) return;
+    const b = LAYOUT.buttons[1]!;
+    drawSprite(ctx, HAND, b.x + b.w - 20, b.y - 10, { scale: 2 });
   }
 
-  function ghostHand(ctx: Ctx, s: Readonly<DiningState>, t: number): void {
-    const p = s.puzzle;
-    if (!p || !stuckCue(s)) return;
-    const target = LAYOUT.buttons[p.answer]!;
-    const ph = host.settings.reduceMotion ? 0.7 : (t % 2) / 2;
-    const tx = target.x + target.w - 22;
-    const ty = target.y + 14;
-    const sx = 150;
-    const sy = 150;
-    let x = tx;
-    let y = ty;
-    if (ph < 0.45) {
-      const k = Math.floor((ph / 0.45) * 6) / 6;
-      x = sx + (tx - sx) * k;
-      y = sy + (ty - sy) * k;
-    }
-    const press = ph > 0.55 && ph < 0.8;
-    drawSprite(ctx, HAND, Math.round(x), Math.round(y + (press ? 2 : 0)), { scale: 2 });
+  const TOP_Y = 5;
+
+  function counterText(s: Readonly<DiningState>): string {
+    return s.ahead >= 2 ? `${s.ahead} people ahead` : s.ahead === 1 ? '1 person ahead' : "You're next!";
   }
 
-  /** The pinned one-line guide (rule 8a): small, static, on for the whole round. */
-  function guideStrip(ctx: Ctx): void {
-    const txt = 'Tap the answer!';
-    panel(ctx, { x: 4, y: 2, w: 98, h: 18 }, PAL.paper, { hi: PAL.path[3], lo: PAL.path[1] });
-    drawText(ctx, fitText(txt, 90), 9, 7, INK);
+  /** The one pinned line: "5 people ahead" down to "You're next!". */
+  function counterRect(s: Readonly<DiningState>): TagRect {
+    const w = textWidth(counterText(s)) * 2 + 14 <= 172 ? textWidth(counterText(s)) * 2 + 14 : 172;
+    return { x: 90 - (w >> 1), y: TOP_Y, w, h: 22 };
   }
 
-  /** The one progress counter: people still ahead of you. */
   function counterPanel(ctx: Ctx, s: Readonly<DiningState>): void {
-    const n = String(s.ahead);
-    const w = 72;
-    panel(ctx, { x: 104, y: 2, w, h: 18 }, PAL.ui.chip, { hi: PAL.ui.chipHi });
-    const nw = textWidth(n) * 2;
-    const total = nw + 4 + textWidth('AHEAD');
-    const x0 = 104 + ((w - total) >> 1);
-    drawText(ctx, n, x0, 4, PAL.marker[2], { scale: 2 });
-    drawText(ctx, 'AHEAD', x0 + nw + 4, 8, PAL.paper);
+    const r = counterRect(s);
+    panel(ctx, r, PAL.ui.chip, { hi: PAL.ui.chipHi });
+    const txt = counterText(s);
+    const scale = textWidth(txt) * 2 <= r.w - 6 ? 2 : 1;
+    const t = fitText(txt, (r.w - 6) / scale);
+    drawText(ctx, t, r.x + ((r.w - textWidth(t) * scale) >> 1), r.y + ((r.h - 7 * scale) >> 1), PAL.paper, { scale });
+  }
+
+  /** The question panel, directly above the buttons (never over the queue). */
+  const Q_H = 3 * 11 + 8;
+  const Q_RECT: TagRect = { x: 4, y: LAYOUT.buttons[0]!.y - 6 - Q_H, w: 172, h: Q_H };
+
+  function questionPanel(ctx: Ctx, s: Readonly<DiningState>): void {
+    const r = Q_RECT;
+    panel(ctx, r, PAL.paper, { hi: PAL.path[3], lo: PAL.path[1], shadow: true });
+    const last = s.last;
+    if (s.puzzle) {
+      const lines = wrapText(s.puzzle.prompt, r.w - 12).slice(0, 3);
+      const y0 = r.y + ((r.h - lines.length * 11 + 4) >> 1);
+      lines.forEach((l, i) => drawText(ctx, l, r.x + ((r.w - textWidth(l)) >> 1), y0 + i * 11, INK));
+    } else if (last) {
+      // Feedback between questions: "Right!" or "It was $4" (with the green / red buttons below).
+      const txt = fitText(last.kind === 'slip' ? 'Right!' : `It was ${last.options[last.answer]}`, (r.w - 12) / 2);
+      const fg = last.kind === 'slip' ? PAL.ui.good : PAL.ui.bad;
+      drawText(ctx, txt, r.x + ((r.w - textWidth(txt) * 2) >> 1), r.y + ((r.h - 14) >> 1), fg, { scale: 2 });
+    }
   }
 
   return {
@@ -545,8 +504,8 @@ export function createDiningView(host: ViewHost): MinigameView<DiningState, Dini
       const ctx = host.ctx;
       // Labels never cover labels: the pinned guide and counters own their slots, then the
       // puzzle bubble, the tag of the person ahead and the YOU tag are placed around them.
-      const placed: TagRect[] = [{ x: 4, y: 2, w: 172, h: 19 }];
-      const bounds: TagRect = { x: 2, y: 0, w: 176, h: LAYOUT.buttons[0]!.y - 4 };
+      const placed: TagRect[] = [counterRect(s)];
+      const bounds: TagRect = { x: 2, y: 0, w: 176, h: Q_RECT.y - 2 };
       const me = actors.get(0);
       if (me) {
         const pt = toStage(me.ch.anchor);
@@ -565,23 +524,13 @@ export function createDiningView(host: ViewHost): MinigameView<DiningState, Dini
           }
         }
       }
-      const ahead = s.line[s.ahead - 1];
-      if (ahead && s.phase === 'play' && s.puzzle) {
-        const a = actors.get(ahead.id);
-        const head = a ? toStage(a.ch.anchor) : null;
-        if (head) {
-          const b = bubbleSize(s);
-          const bR = placeLabel(head.x - (b.w >> 1), head.y - b.h - 8, b.w, b.h, placed, bounds);
-          if (bR) {
-            placed.push(bR);
-            bubble(ctx, s, { x: head.x, y: head.y }, bR, b.lines);
-          }
-        }
+      if (s.phase !== 'done') counterPanel(ctx, s);
+      // When the round ends the question and the buttons go: nothing behind the result card.
+      if (s.phase === 'play') {
+        questionPanel(ctx, s);
+        buttons(ctx, s, t);
+        ghostHand(ctx, s);
       }
-      guideStrip(ctx);
-      counterPanel(ctx, s);
-      buttons(ctx, s, t);
-      ghostHand(ctx, s, t);
     },
 
     fx(name, data, s) {
@@ -592,7 +541,7 @@ export function createDiningView(host: ViewHost): MinigameView<DiningState, Dini
         k.popup(at.x, at.y, pts > 0 ? `+${pts}` : 'Back in!', 'good');
         k.haptic('light');
       } else if (name === 'bad') {
-        k.popup(at.x, at.y, WHY[String(data?.why)] ?? 'Bumped back!', 'bad');
+        // The red X, the green answer and the "It was ..." caption say it; no popup on top.
         k.haptic('medium');
       } else if (name === 'stray') {
         k.popup(90, LAYOUT.buttons[0]!.y - 8, 'Tap an answer', 'info');
@@ -603,11 +552,11 @@ export function createDiningView(host: ViewHost): MinigameView<DiningState, Dini
         const line = FLAVOUR[s.faction];
         if (line) k.toast(line, 'info');
       } else if (name === 'low') {
-        k.toast('Trays running low.', 'bad');
+        // quiet: no trays meter on screen any more
       } else if (name === 'win') {
         k.toast('Bain-marie reached.', 'good');
       } else if (name === 'lose') {
-        k.toast('The trays ran out.', 'bad');
+        k.toast(data?.why === 'trays' ? 'The trays ran out.' : 'Lunch is over.', 'bad');
       }
     },
 

@@ -6,7 +6,7 @@ export const meta: MinigameMeta = {
   code: 'M3',
   title: 'Dining Hall Rush',
   location: 'L9',
-  seconds: 75,
+  seconds: 60,
   tutorial: {
     body: 'Tap the right answer to slip past.',
     controls: ['tap'],
