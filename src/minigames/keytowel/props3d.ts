@@ -5,8 +5,9 @@
  */
 import * as THREE from 'three';
 import {
-  INK, LowResPipeline, OUTLINE, PAL, TEX, blobShadow, box, col, decalTex, flat, groundPlane, noticeboard, propId, px, rect, signBoard, step, worldTex,
+  INK, LowResPipeline, OUTLINE, PAL, TEX, blobShadow, box, col, decalTex, flat, groundPlane, propId, px, rect, signBoard, step, worldTex,
 } from '../../view/render';
+import { mergeStatic } from '../../view/render/props';
 import type { SpotId } from './sim';
 
 const lazy = <T>(f: () => T): (() => T) => {
@@ -18,9 +19,9 @@ const lazy = <T>(f: () => T): (() => T) => {
 export const KT_TEX = {
   carpet: lazy(() =>
     worldTex(16, 16, (g) => {
-      rect(g, 0, 0, 16, 16, PAL.water[2]);
-      for (const [x, y] of [[2, 3], [9, 1], [13, 7], [5, 10], [11, 13], [1, 14], [7, 6]] as const) px(g, x, y, PAL.water[3]);
-      for (const [x, y] of [[4, 5], [12, 3], [8, 12], [14, 15], [0, 8]] as const) px(g, x, y, PAL.water[1]);
+      // muted grey-green carpet, low contrast (Calm: colour is kept for the spots)
+      rect(g, 0, 0, 16, 16, PAL.roofGreen[0]);
+      for (const [x, y] of [[2, 3], [9, 1], [13, 7], [5, 10], [11, 13], [1, 14], [7, 6]] as const) px(g, x, y, PAL.roofGreen[1]);
     }),
   ),
   tiles: lazy(() =>
@@ -66,6 +67,7 @@ export const KT_TEX = {
 };
 
 function finish(g: THREE.Group, shadowW: number, shadowD: number): THREE.Group {
+  mergeStatic(g); // one draw call per material
   LowResPipeline.mark(g, propId(), OUTLINE.prop);
   g.add(blobShadow(shadowW, shadowD));
   return g;
@@ -186,8 +188,6 @@ export interface RoomSet {
   /** Floor plane, walls and door, re-placed when the camera fit changes. */
   place(backZ: number, leftX: number, rightX: number, frontZ: number): void;
   staffSpot: THREE.Object3D;
-  /** Where the queue of other delegates stands (in the reception, beyond the door). */
-  queueSpots: THREE.Object3D[];
 }
 
 /** The room shell: carpet, back wall with the FedLiving door, side walls, corridor. */
@@ -198,10 +198,10 @@ export function roomShell(): RoomSet {
   const corridor = groundPlane(40, 20, step({ map: TEX.concrete() }), 0.01, { id: 103, prio: OUTLINE.apron });
   root.add(corridor);
   // outside, beyond the near wall: grass
-  const lawn = groundPlane(40, 30, step({ map: TEX.grass() }), 0.012);
+  const lawn = groundPlane(40, 30, step({ map: TEX.grass() }), 0.02);
   root.add(lawn);
   const wallM = step({ map: KT_TEX.wall() });
-  const skirt = col(PAL.wood[1]);
+  const skirt = col(PAL.wood[2]); // same material as the door frame: merged into one draw
   const back = new THREE.Group();
   const H = 2.5;
   const gap = 2.2;
@@ -211,44 +211,32 @@ export function roomShell(): RoomSet {
   box(gap, 0.5, 0.3, wallM, 0, H - 0.25, 0, back);
   box(segW * 2 + gap, 0.16, 0.36, skirt, 0, 0.08, 0.02, back);
   // door frame and the open door leaf
-  const frameM = col(PAL.marker[1]);
+  const frameM = col(PAL.wood[2]);
   box(0.16, H - 0.5, 0.4, frameM, -gap / 2, (H - 0.5) / 2, 0, back);
   box(0.16, H - 0.5, 0.4, frameM, gap / 2, (H - 0.5) / 2, 0, back);
   box(gap + 0.32, 0.16, 0.4, frameM, 0, H - 0.5, 0, back);
   box(0.1, H - 0.6, 1.5, col(PAL.wood[2]), -gap / 2 - 0.05, (H - 0.6) / 2, -0.8, back);
   // FedLiving counter beyond the door
   box(3.4, 1.0, 0.7, col(PAL.wood[3]), 0, 0.5, -2.0, back);
-  box(3.5, 0.08, 0.8, col(PAL.concrete[3]), 0, 1.04, -2.0, back);
+  box(3.5, 0.08, 0.8, col(PAL.wood[3]), 0, 1.04, -2.0, back);
+  mergeStatic(back);
   LowResPipeline.mark(back, propId(), OUTLINE.prop);
   root.add(back);
   // the reception beyond: a far wall with the FedLiving sign and a noticeboard
   const far = new THREE.Group();
   box(30, 3.2, 0.3, step({ map: TEX.brick() }), 0, 1.6, -6.5, far);
   box(30, 0.3, 0.4, col(PAL.concrete[3]), 0, 3.2, -6.4, far);
-  const sign = signBoard('FEDLIVING', 4.6);
+  const sign = signBoard('FEDLIVING', 4.6, { bg: PAL.wood[1], fg: PAL.concrete[3] });
   sign.position.set(0, 2.3, -6.3);
   far.add(sign);
-  const nb = noticeboard();
-  nb.position.set(-4.6, 0, -6.0);
-  far.add(nb);
-  const plant = box(0.7, 0.7, 0.7, col(PAL.wood[1]), 4.4, 0.35, -5.6, far);
-  LowResPipeline.mark(plant, propId(), OUTLINE.prop);
-  const bush = new THREE.Mesh(new THREE.IcosahedronGeometry(0.75, 0), step({ map: TEX.leaf() }));
-  bush.position.set(4.4, 1.25, -5.6);
-  far.add(bush);
-  LowResPipeline.mark(bush, propId(), OUTLINE.tree);
+  mergeStatic(far);
   LowResPipeline.mark(far, propId(), OUTLINE.prop);
   back.add(far);
-  const queueSpots = [[-3.2, -3.4], [-2.0, -4.3], [3.1, -3.6]].map(([x, z]) => {
-    const o = new THREE.Object3D();
-    o.position.set(x as number, 0, z as number);
-    back.add(o);
-    return o;
-  });
   // the near wall (camera side): a low wall with a window sill, below the stage
   const front = new THREE.Group();
   box(30, 1.0, 0.3, wallM, 0, 0.5, 0, front);
-  box(30, 0.1, 0.5, col(PAL.wood[2]), 0, 1.02, 0.05, front);
+  box(30, 0.1, 0.5, wallM, 0, 1.02, 0.05, front);
+  mergeStatic(front);
   LowResPipeline.mark(front, propId(), OUTLINE.prop);
   root.add(front);
   const sideM = wallM;
@@ -259,11 +247,10 @@ export function roomShell(): RoomSet {
   root.add(left, right);
   const staffSpot = new THREE.Object3D();
   back.add(staffSpot);
-  staffSpot.position.set(0.6, 0, -1.2);
+  staffSpot.position.set(2.1, 0, 0.75); // inside the room, beside the door
   return {
     root,
     staffSpot,
-    queueSpots,
     place(backZ, leftX, rightX, frontZ) {
       front.position.set(0, 0, frontZ);
       lawn.position.z = frontZ + 15;

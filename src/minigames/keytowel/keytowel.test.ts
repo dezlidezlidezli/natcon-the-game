@@ -60,7 +60,8 @@ describe('keytowel sim', () => {
     expect(run.result.moments).toContain('keytowel:bus-horn');
     expect(run.result.depositDocks?.some((d) => d.amount === 25)).toBe(true);
     expect(run.state.refusals).toBeGreaterThan(0);
-    expect(run.seconds).toBeLessThan(60);
+    // Refusals cost nothing: the round still runs to the horn.
+    expect(Math.round(run.seconds)).toBe(61);
   });
 
   it('grades span all four outcomes', () => {

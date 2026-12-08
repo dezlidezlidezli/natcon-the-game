@@ -5,15 +5,15 @@
  */
 import * as THREE from 'three';
 import { STEP_HZ } from '../../sim/minigame';
-import { tone, noise } from '../../audio/index';
+import { tone } from '../../audio/index';
 import {
-  INK, PAL, centredText, drawSprite, drawText, fill, panel, sprite, textWidth, wrapText,
+  INK, PAL, centredText, drawSprite, drawText, fill, fitText, panel, sprite, textWidth, wrapText,
   type Ctx, type MinigameView, type Rect, type ViewHost,
 } from '../../view/kit';
-import { doorMarker, makeCharacter, pixelPanel, youRing, blobShadow, type Character, type DoorMarker } from '../../view/render';
+import { makeCharacter, pixelPanel, placeLabel, youRing, blobShadow, type Character, type TagRect } from '../../view/render';
 import { disposeTree, roomShell, spotProp } from './props3d';
 import {
-  DOOR, LAYOUT, NONE, ROOMS, SWAP_SECONDS, timeLeftTicks,
+  DOOR, LAYOUT, NONE, ROOMS,
   type KeytowelInput, type KeytowelState, type SpotId,
 } from './sim';
 
@@ -27,13 +27,14 @@ const TOWEL = sprite(
   ['oooooooooooo', 'owwwwwwwwwwo', 'obbbbbbbbbbo', 'owwwwwwwwwwo', 'owwwwwwwwwwo', 'obbbbbbbbbbo', 'owwwwwwwwwwo', 'oddddddddddo', 'oooooooooooo'],
   { o: INK, w: PAL.paper, b: PAL.flyer[2], d: PAL.path[1] },
 );
+/** Greyed pictures: shown in the guide until each is found (never an empty box). */
 const KEY_DIM = sprite(
-  ['.ooo.........', 'o...o........', 'o...oooooooo.', 'o...........o', 'o...ooo.o.oo.', '.ooo...o.o...', '.......ooo...'],
-  { o: PAL.ui.chipHi },
+  ['.ooo.........', 'oyyyo........', 'oy.yoooooooo.', 'oy.yyyyyyyyyo', 'oyyyoooyoyoo.', '.ooo...o.o...', '.......ooo...'],
+  { o: PAL.metal[0], y: PAL.metal[2] },
 );
 const TOWEL_DIM = sprite(
-  ['oooooooooooo', 'o..........o', 'o..........o', 'o..........o', 'o..........o', 'o..........o', 'o..........o', 'o..........o', 'oooooooooooo'],
-  { o: PAL.ui.chipHi },
+  ['oooooooooooo', 'owwwwwwwwwwo', 'obbbbbbbbbbo', 'owwwwwwwwwwo', 'owwwwwwwwwwo', 'obbbbbbbbbbo', 'owwwwwwwwwwo', 'oddddddddddo', 'oooooooooooo'],
+  { o: PAL.metal[0], w: PAL.metal[2], b: PAL.metal[1], d: PAL.metal[1] },
 );
 const HAND = sprite(
   ['...oo....', '..owwo...', '..owwo...', '..owwooo.', '..owwwwwo', 'ooowwwwwo', 'owwwwwwwo', 'owwwwwwwo', '.owwwwwo.', '..owwwo..', '..ooooo..'],
@@ -70,12 +71,17 @@ function brackets(ctx: Ctx, r: Rect, c: string, grow: number): void {
   }
 }
 
-function tag(ctx: Ctx, text: string, cx: number, y: number, bg: string, fg: string): Rect {
-  const w = textWidth(text) + 6;
-  const x = Math.round(cx - w / 2);
-  pixelPanel(ctx, x, y, w, 11, bg);
-  drawText(ctx, text, x + 3, y + 2, fg);
-  return { x, y, w, h: 11 };
+const STAGE_BOUNDS = { x: 1, y: 42, w: 178, h: 214 };
+
+/** A pixel tag placed so it never covers another (hidden when there is no free spot). */
+function tag(ctx: Ctx, text: string, cx: number, y: number, bg: string, fg: string, placed: TagRect[]): void {
+  const t = fitText(text, 76);
+  const w = textWidth(t) + 6;
+  const r = placeLabel(Math.round(cx - w / 2), y, w, 11, placed, STAGE_BOUNDS);
+  if (!r) return;
+  placed.push(r);
+  pixelPanel(ctx, r.x, r.y, w, 11, bg);
+  drawText(ctx, t, r.x + 3, r.y + 2, fg);
 }
 
 // ---------------------------------------------------------------- the view
@@ -106,22 +112,16 @@ export function createKeytowelView(host: ViewHost): MinigameView<KeytowelState, 
   scene.add(meShadow);
   const staff = makeCharacter({ kind: 'local', seed: 31, tag: null, pose: 'idle' });
   shell.staffSpot.add(staff.root);
-  const queue = (['left', 'unity', 'salt'] as const).map((kind, i) => {
-    const c = makeCharacter({ kind, seed: 40 + i, tag: null, pose: 'idle' });
-    shell.queueSpots[i]!.add(c.root);
-    c.root.rotation.y = i === 2 ? -0.5 : 0.4;
-    return c;
-  });
-  const marker: DoorMarker = doorMarker();
-  scene.add(marker.root);
 
-  let props: THREE.Group[] = [];
+  let props = new Map<number, THREE.Group>();
   let builtKey = '';
   let fitRev = -1;
   let lastMe = { x: LAYOUT.start.x, y: LAYOUT.start.y };
   let facing = Math.PI;
-  const ripples: { x: number; y: number; t0: number }[] = [];
-  let nowT = 0;
+  /** Where the guide line draws the key and towel pictures (the reveal flies there). */
+  const icon = { keyX: 100, towelX: 140, y: 4 };
+  let youTag: TagRect = { x: 0, y: 0, w: 0, h: 11 };
+  const tmp = new THREE.Vector3();
 
   const frameNow = (): ReturnType<ViewHost['frame']> => host.frame();
 
@@ -134,6 +134,14 @@ export function createKeytowelView(host: ViewHost): MinigameView<KeytowelState, 
     ray.setFromCamera(ndc, camera);
     if (!ray.ray.intersectPlane(floor, out)) out.set(0, 0, 0);
     return out;
+  }
+
+  /** World object -> stage point. */
+  function worldToStage(o: THREE.Object3D): { x: number; y: number } {
+    const f = frameNow();
+    o.getWorldPosition(tmp);
+    tmp.project(camera);
+    return { x: Math.round(((tmp.x * 0.5 + 0.5) * f.cssW) / f.ui.css - f.stage.x), y: Math.round(((-tmp.y * 0.5 + 0.5) * f.cssH) / f.ui.css - f.stage.y) };
   }
 
   function fit(): void {
@@ -156,8 +164,6 @@ export function createKeytowelView(host: ViewHost): MinigameView<KeytowelState, 
     const right = stageToFloor(183, 150);
     const front = stageToFloor(90, 300);
     shell.place(back.z, left.x, right.x, front.z);
-    marker.root.position.copy(stageToFloor(LAYOUT.doorStand.x, LAYOUT.doorStand.y + 4));
-    marker.root.position.y = 0;
     builtKey = ''; // re-place props
   }
 
@@ -165,136 +171,107 @@ export function createKeytowelView(host: ViewHost): MinigameView<KeytowelState, 
     const key = `${s.room}:${s.spots.map((p) => p.id).join(',')}:${fitRev}`;
     if (key === builtKey) return;
     builtKey = key;
-    for (const p of props) {
+    for (const p of props.values()) {
       disposeTree(p);
       p.removeFromParent();
     }
-    props = s.spots.map((sp) => {
+    props = new Map();
+    for (const sp of s.spots) {
       const g = spotProp(sp.id);
       const r = LAYOUT.slots[sp.slot] as Rect;
       g.position.copy(stageToFloor(r.x + r.w / 2, r.y + r.h - 12));
       // face the room's centre a little
       g.rotation.y = sp.slot === 4 ? 0 : sp.slot % 2 === 0 ? 0.25 : -0.25;
       scene.add(g);
-      return g;
-    });
+      props.set(sp.slot, g);
+    }
   }
 
   // ------------------------------------------------------------ 2D helpers
 
-  /** The pinned one-line guide (rule 8a): always on, never dismissed. */
+  /** The pinned one-line guide with a small picture of the targets. Static. */
   function guide(ctx: Ctx, s: Readonly<KeytowelState>): void {
     const ready = s.hasKey && s.hasTowel;
-    const text = ready ? 'Tap the door to hand in.' : 'Tap spots to find key AND towel.';
-    panel(ctx, { x: 1, y: 1, w: 178, h: 14 }, ready ? PAL.marker[2] : PAL.paper, { hi: ready ? PAL.marker[3] : PAL.path[3] });
-    centredText(ctx, text, 90, 4, INK);
+    panel(ctx, { x: 1, y: 1, w: 178, h: 15 }, PAL.paper, { hi: PAL.path[3] });
+    if (ready) {
+      centredText(ctx, 'Tap the door to hand in.', 90, 5, INK);
+      return;
+    }
+    const lead = 'Tap spots. Find';
+    const w = textWidth(lead) + 4 + 17 + textWidth('AND') + 4 + 12;
+    let x = 90 - Math.floor(w / 2);
+    drawText(ctx, lead, x, 5, INK);
+    x += textWidth(lead) + 4;
+    icon.keyX = x;
+    drawSprite(ctx, s.hasKey ? KEY : KEY_DIM, x, 5, { scale: 1 });
+    x += 17;
+    drawText(ctx, 'AND', x, 5, INK);
+    x += textWidth('AND') + 4;
+    icon.towelX = x;
+    drawSprite(ctx, s.hasTowel ? TOWEL : TOWEL_DIM, x, 4, { scale: 1 });
   }
 
-  function checklist(ctx: Ctx, s: Readonly<KeytowelState>): void {
-    const Y = 18;
-    // goal counter
-    const roomN = Math.min(ROOMS, s.roomsDone + (s.phase === 'play' || s.phase === 'swap' ? 1 : 0));
-    panel(ctx, { x: 2, y: Y, w: 70, h: 22 }, PAL.ui.chip, { hi: PAL.ui.chipHi });
-    drawText(ctx, 'ROOM', 6, Y + 7, PAL.paper);
-    drawText(ctx, `${Math.max(1, roomN)}/${ROOMS}`, 34, Y + 3, PAL.marker[2], { scale: 2 });
-    // key AND towel
-    const slot = (x: number, have: boolean, spr: HTMLCanvasElement, dim: HTMLCanvasElement, w: number): void => {
-      panel(ctx, { x, y: Y, w: 30, h: 22 }, have ? PAL.ui.good : PAL.ui.chip, { hi: have ? PAL.flyer[4] : PAL.ui.chipHi });
-      drawSprite(ctx, have ? spr : dim, x + Math.floor((30 - w * 2) / 2), Y + (spr === KEY ? 4 : 2), { scale: 2 });
-    };
-    slot(96, s.hasKey, KEY, KEY_DIM, 13);
-    drawText(ctx, 'AND', 129, Y + 7, PAL.paper, { outline: INK });
-    slot(148, s.hasTowel, TOWEL, TOWEL_DIM, 12);
-    if (s.combo >= 2 && s.phase === 'play') {
-      const txt = `STREAK x${s.combo}`;
-      const w = textWidth(txt) + 8;
-      panel(ctx, { x: 2, y: Y + 25, w, h: 13 }, PAL.ui.accent, { hi: PAL.marker[2], lo: PAL.ui.accentDark });
-      drawText(ctx, txt, 6, Y + 28, INK);
-    }
+  /** The one progress counter. */
+  function counter(ctx: Ctx, s: Readonly<KeytowelState>): void {
+    const roomN = Math.max(1, Math.min(ROOMS, s.roomsDone + (s.phase === 'play' || s.phase === 'swap' ? 1 : 0)));
+    const txt = `Room ${roomN} of ${ROOMS}`;
+    panel(ctx, { x: 2, y: 19, w: textWidth(txt) + 8, h: 13 }, PAL.ui.chip);
+    drawText(ctx, txt, 6, 22, PAL.paper);
   }
 
   function captionBox(ctx: Ctx, s: Readonly<KeytowelState>): void {
     let who = '';
     let text = '';
     if (s.sayTicks > 0 && s.say) {
-      who = 'FEDLIVING';
+      who = 'FedLiving: ';
       text = s.say;
     } else if (s.msgTicks > 0 && s.msg) text = s.msg;
     if (!text) return;
-    const lines = wrapText(text, 160);
-    const h = lines.length * 10 + 6 + (who ? 10 : 0);
-    const y = 288 - h - 2;
-    panel(ctx, { x: 4, y, w: 172, h }, who ? PAL.paper : PAL.ui.chip, { hi: who ? PAL.path[3] : PAL.ui.chipHi });
-    if (who) drawText(ctx, who, 9, y + 4, PAL.ui.good);
-    lines.forEach((l, i) => drawText(ctx, l, 9, y + 4 + (who ? 10 : 0) + i * 10, who ? INK : PAL.paper));
+    const lines = wrapText(who + text, 164);
+    const h = lines.length * 10 + 5;
+    const y = 288 - h - 3;
+    panel(ctx, { x: 4, y, w: 172, h }, PAL.paper, { hi: PAL.path[3] });
+    lines.forEach((l, i) => drawText(ctx, l, 8, y + 3 + i * 10, INK));
   }
 
-  function revealSprite(ctx: Ctx, s: Readonly<KeytowelState>): void {
-    for (const sp of s.spots) {
-      if (sp.holds === 'none' || sp.searchedTick < 0) continue;
-      const age = (s.tick - sp.searchedTick) / STEP_HZ;
-      if (age > 0.85) continue;
-      const r = LAYOUT.slots[sp.slot] as Rect;
-      const spr = sp.holds === 'key' ? KEY : TOWEL;
-      const sx = r.x + r.w / 2 - 13;
-      const sy = r.y - 4;
-      const tx = sp.holds === 'key' ? 98 : 151;
-      const ty = 20;
-      let x = sx;
-      let y = sy;
-      if (age < 0.35) y = sy - Math.round(Math.min(1, age / 0.15) * 12);
-      else {
-        const k = Math.min(1, (age - 0.35) / 0.5);
-        const e = Math.round(k * 6) / 6; // stepped flight
-        x = sx + (tx - sx) * e;
-        y = sy - 12 + (ty - (sy - 12)) * e;
-      }
-      drawSprite(ctx, spr, Math.round(x), Math.round(y), { scale: 2 });
-    }
+  /** The one thing that moves for attention: at the start, and again after 5 s stuck. */
+  function cueTarget(s: Readonly<KeytowelState>): Rect | null {
+    if (s.phase !== 'play' || s.target !== NONE) return null;
+    const opening = s.taps === 0 && s.tick >= 60;
+    const stuck = s.taps > 0 && s.tick - s.lastGoodTick >= 5 * STEP_HZ;
+    if (!opening && !stuck) return null;
+    if (s.hasKey && s.hasTowel) return { x: 70, y: 52, w: 40, h: 30 };
+    const near = s.spots.find((sp) => sp.slot === 4 && !sp.searched) ?? s.spots.find((sp) => !sp.searched);
+    return near ? (LAYOUT.slots[near.slot] as Rect) : null;
   }
 
-  function ghostHand(ctx: Ctx, s: Readonly<KeytowelState>, t: number): void {
-    if (s.phase !== 'play' || s.target !== NONE || s.tick < 20) return;
-    if (s.searches > 0 && s.tick - s.lastGoodTick < 4 * STEP_HZ) return;
-    let r: Rect = LAYOUT.slots[4] as Rect;
-    if (s.hasKey && s.hasTowel) r = { x: 70, y: 52, w: 40, h: 30 };
-    else if (s.spots[4]?.searched) {
-      const next = s.spots.find((sp) => !sp.searched);
-      if (next) r = LAYOUT.slots[next.slot] as Rect;
-    }
-    const tx = r.x + r.w / 2;
-    const ty = r.y + r.h / 2;
-    const k = (t % 1.5) / 1.5;
-    let x = tx + 30;
-    let y = ty + 34;
-    let press = false;
-    if (k < 0.4) {
-      const e = Math.round((k / 0.4) * 5) / 5;
-      x = tx + 30 * (1 - e);
-      y = ty + 34 * (1 - e);
-    } else if (k < 0.7) {
-      x = tx;
-      y = ty;
-      press = true;
+  function ghostHand(ctx: Ctx, r: Rect, t: number): void {
+    // beside the object, never over its label: fingertip on the right edge, upper half
+    const tx = Math.min(166, r.x + r.w - 8);
+    const ty = r.y + 12;
+    const k = (t % 2) / 2; // slow: one press every two seconds
+    let x = tx + 24;
+    let y = ty + 26;
+    if (k < 0.5) {
+      const e = Math.round((k / 0.5) * 4) / 4;
+      x = tx + 24 * (1 - e);
+      y = ty + 26 * (1 - e);
     } else {
       x = tx;
-      y = ty + 2;
+      y = ty + (k < 0.75 ? 2 : 0);
     }
-    if (press) {
-      const rr = 4 + Math.floor((k - 0.4) * 30);
-      for (let a = 0; a < 16; a++) {
-        const ang = (a / 16) * Math.PI * 2;
-        fill(ctx, Math.round(tx + Math.cos(ang) * rr), Math.round(ty + Math.sin(ang) * rr * 0.7), 2, 2, PAL.paper);
-      }
+    if (host.settings.reduceMotion) {
+      x = tx;
+      y = ty;
     }
-    drawSprite(ctx, HAND, Math.round(x - 7), Math.round(y + (press ? 2 : 0)), { scale: 2 });
+    drawSprite(ctx, HAND, Math.round(x - 7), Math.round(y), { scale: 2 });
   }
 
   function banner(ctx: Ctx, text: string, colour: string, scale: number): void {
     const w = textWidth(text) * scale;
     const x = 90 - Math.floor(w / 2);
     const y = 120;
-    panel(ctx, { x: x - 8, y: y - 6, w: w + 16, h: 7 * scale + 12 }, PAL.ui.chip, { hi: PAL.ui.chipHi, shadow: true });
+    panel(ctx, { x: x - 6, y: y - 4, w: w + 12, h: 7 * scale + 8 }, PAL.ui.chip);
     drawText(ctx, text, x, y, colour, { scale });
   }
 
@@ -303,13 +280,10 @@ export function createKeytowelView(host: ViewHost): MinigameView<KeytowelState, 
   return {
     input(e) {
       if (e.type !== 'down') return null;
-      ripples.push({ x: e.x, y: e.y, t0: nowT });
-      if (ripples.length > 4) ripples.shift();
       return { t: 'tap', x: e.x, y: e.y };
     },
 
     render(s, _alpha, t) {
-      nowT = t;
       fit();
       buildProps(s);
       const reduce = host.settings.reduceMotion;
@@ -332,134 +306,93 @@ export function createKeytowelView(host: ViewHost): MinigameView<KeytowelState, 
       me.pose = rummaging ? 'argue' : s.phase === 'outro' && !s.horn ? 'cheer' : 'idle';
       me.update(t, moved > 0.01 ? 1 : 0);
       ring.position.set(at.x, ring.position.y, at.z);
-      ring.scale.setScalar(1 + (reduce ? 0 : (Math.floor(t * 3) % 2) * 0.06));
       meShadow.position.set(at.x, meShadow.position.y, at.z);
 
       // --- FedLiving
       const refused = s.sayTicks > 0 && s.refusals > 0 && !s.say.startsWith('Lovely') && !s.say.startsWith('Every');
-      staff.pose = refused ? 'argue' : s.phase === 'swap' || (s.phase === 'outro' && !s.horn) ? 'wave' : 'idle';
+      staff.pose = refused ? 'argue' : s.phase === 'outro' && !s.horn ? 'wave' : 'idle';
       staff.setMouth(refused ? 'shout' : 'smile');
       staff.update(t, 0);
-      for (const c of queue) c.update(t, 0);
       const ready = s.hasKey && s.hasTowel && s.phase === 'play';
-      marker.setVisible(ready);
-      marker.update(t, s.target === DOOR ? 1 : 0);
 
-      // --- prop jiggle (rummage) and hop (reveal)
+      // --- one small hop when a spot is searched
       for (const sp of s.spots) {
-        const g = props[sp.slot];
+        const g = props.get(sp.slot);
         if (!g) continue;
         const base = stageToFloor((LAYOUT.slots[sp.slot] as Rect).x + (LAYOUT.slots[sp.slot] as Rect).w / 2, (LAYOUT.slots[sp.slot] as Rect).y + (LAYOUT.slots[sp.slot] as Rect).h - 12);
         g.position.copy(base);
-        if (!reduce && s.target === sp.slot && s.rummage > 0) g.position.x += (Math.floor(t * 20) % 2 ? 0.06 : -0.06);
         const age = sp.searchedTick >= 0 ? (s.tick - sp.searchedTick) / STEP_HZ : 9;
-        if (!reduce && age < 0.3) g.position.y = [0.25, 0.4, 0.25, 0.1][Math.min(3, Math.floor(age / 0.075))] as number;
+        if (!reduce && age < 0.3) g.position.y = [0.12, 0.2, 0.12, 0.05][Math.min(3, Math.floor(age / 0.075))] as number;
       }
 
       host.gl().render(scene, camera);
 
       // --- 2D layer
       const ctx = host.ctx;
-      const pulse = reduce ? 1 : Math.floor(t * 3) % 2;
+      const cue = cueTarget(s);
+      const placed: TagRect[] = [];
+      // YOU tag above the delegate's head (placed first: always shown)
+      const head = worldToStage(me.anchor);
+      {
+        const w = textWidth('YOU') + 6;
+        const r = placeLabel(head.x - Math.round(w / 2), head.y - 13, w, 11, placed, STAGE_BOUNDS) ?? { x: head.x - 12, y: head.y - 13, w, h: 11 };
+        placed.push(r);
+        youTag = r;
+      }
       // spot labels, outlines, badges
-      for (const sp of s.spots) {
+      if (s.phase === 'play') for (const sp of s.spots) {
         const r = LAYOUT.slots[sp.slot] as Rect;
         const cx = r.x + r.w / 2;
-        if (s.phase === 'play' && !sp.searched && !ready) brackets(ctx, r, s.target === sp.slot ? PAL.you[2] : PAL.marker[2], pulse);
+        if (cue === r) brackets(ctx, r, PAL.marker[2], 0);
         const label = LABELS[sp.id];
         if (sp.searched) {
           const found = sp.holds !== 'none';
-          tag(ctx, found ? `✓ ${sp.holds === 'key' ? 'KEY' : 'TOWEL'}` : `✗ ${label}`, cx, r.y + r.h - 6, found ? PAL.ui.good : PAL.metal[1], found ? PAL.paper : PAL.ui.ink);
-        } else tag(ctx, label, cx, r.y + r.h - 6, PAL.paper, INK);
+          tag(ctx, found ? `✓ ${sp.holds === 'key' ? 'KEY' : 'TOWEL'}` : `✗ ${label}`, cx, r.y + r.h - 6, found ? PAL.ui.good : PAL.metal[1], found ? PAL.paper : PAL.ui.ink, placed);
+        } else tag(ctx, label, cx, r.y + r.h - 6, PAL.paper, INK, placed);
       }
       // the door
       const d = LAYOUT.door;
       if (ready) {
-        brackets(ctx, d, PAL.marker[2], pulse);
-        const bob = reduce ? 0 : Math.floor(t * 4) % 2;
-        const ay = 46 + bob;
-        fill(ctx, 84, ay, 13, 3, INK);
-        fill(ctx, 86, ay + 3, 9, 2, INK);
-        fill(ctx, 88, ay + 5, 5, 2, INK);
-        fill(ctx, 85, ay, 11, 2, PAL.marker[2]);
-        fill(ctx, 87, ay + 2, 7, 2, PAL.marker[2]);
-        fill(ctx, 89, ay + 4, 3, 2, PAL.marker[2]);
-        tag(ctx, 'HAND IN', 90, d.y + d.h - 14, PAL.marker[2], INK);
-      } else tag(ctx, 'DOOR', 90, d.y + d.h - 14, PAL.ui.chip, PAL.paper);
+        brackets(ctx, { x: d.x, y: d.y + 4, w: d.w, h: d.h - 4 }, PAL.marker[2], 0);
+        tag(ctx, 'HAND IN', 90, d.y + d.h - 14, PAL.marker[2], INK, placed);
+      }
 
       guide(ctx, s);
-      checklist(ctx, s);
-      revealSprite(ctx, s);
-      ghostHand(ctx, s, t);
+      counter(ctx, s);
+      if (cue) ghostHand(ctx, cue, t);
 
-      // finger ripples (feedback on every touch)
-      for (let i = ripples.length - 1; i >= 0; i--) {
-        const rp = ripples[i]!;
-        const age = t - rp.t0;
-        if (age > 0.3 || age < 0) {
-          ripples.splice(i, 1);
-          continue;
-        }
-        const rr = 3 + Math.floor(age * 30);
-        for (let a = 0; a < 12; a++) {
-          const ang = (a / 12) * Math.PI * 2;
-          fill(ctx, Math.round(rp.x + Math.cos(ang) * rr), Math.round(rp.y + Math.sin(ang) * rr), 1, 1, PAL.paper);
-        }
-      }
+      // YOU tag, always on top of the world layer
+      pixelPanel(ctx, youTag.x, youTag.y, youTag.w, 11, PAL.you[1]);
+      drawText(ctx, 'YOU', youTag.x + 3, youTag.y + 2, INK);
+      fill(ctx, youTag.x + Math.floor(youTag.w / 2) - 1, youTag.y + 11, 3, 2, PAL.you[1]);
 
       // banners
       if (s.phase === 'swap') {
-        const next = s.phaseTick < (SWAP_SECONDS * STEP_HZ) / 2 ? s.room + 2 : s.room + 1;
-        banner(ctx, `ROOM ${Math.min(ROOMS, next)}`, PAL.marker[2], 3);
+        banner(ctx, `Room ${Math.min(ROOMS, s.room + 1)}`, PAL.paper, 2);
       } else if (s.phase === 'outro' || s.phase === 'done') {
-        if (s.horn) banner(ctx, 'HONK.', PAL.flyer[0], 3);
-        else banner(ctx, 'ALL HANDED IN', PAL.flyer[4], 2);
+        if (s.horn) banner(ctx, 'HONK.', PAL.paper, 2);
+        else banner(ctx, 'All handed in', PAL.paper, 2);
       }
       captionBox(ctx, s);
-      if (s.phase === 'play' && timeLeftTicks(s) < 10 * STEP_HZ && (reduce || Math.floor(t * 2) % 2 === 0)) {
-        centredText(ctx, 'BUS SOON!', 148, 46, PAL.flyer[0], { outline: INK });
-      }
     },
 
     fx(name, data, s) {
+      // Calm feedback: one small popup per event, no shake, few sounds.
       const k = host.kit;
       const x = typeof data?.x === 'number' ? data.x : s.ptr.x;
       const y = typeof data?.y === 'number' ? data.y : s.ptr.y;
-      if (name === 'good') {
-        k.popup(x, y - 8, data?.item === 'key' ? 'KEY!' : 'TOWEL!', 'good');
-        k.popup(x, y + 6, `+${data?.pts ?? 50}`, 'good');
-        if (data?.item === 'key') {
-          tone({ freq: 1760, dur: 0.06, type: 'square', gain: 0.12 });
-          tone({ freq: 2349, dur: 0.08, type: 'square', gain: 0.1, at: 0.07 });
-        }
-      } else if (name === 'nope') {
-        k.popup(x, y, 'Nope', 'info');
-      } else if (name === 'checked') {
-        k.popup(s.ptr.x, s.ptr.y - 6, 'Checked that', 'bad');
-        k.shake(1);
-        k.cue('tick');
-      } else if (name === 'bad' && data?.door) {
-        k.popup(90, 60, String(data.why ?? 'Need both!'), 'bad');
-        k.popup(90, 74, `-${data.penalty ?? 2}s`, 'bad');
-        k.shake(1);
-      } else if (name === 'score') {
-        k.popup(90, 60, 'Handed in!', 'good');
-        k.popup(90, 74, `+${data?.pts ?? 150}`, 'good');
-      } else if (name === 'rummage') {
-        noise({ dur: 0.35, freq: 1800, q: 0.8, gain: 0.12 });
-      } else if (name === 'horn') {
-        tone({ freq: 196, dur: 0.5, type: 'sawtooth', gain: 0.22 });
-        tone({ freq: 233, dur: 0.5, type: 'sawtooth', gain: 0.18 });
-        k.shake(2);
-      }
+      if (name === 'good') k.popup(x, y - 4, data?.item === 'key' ? 'Key!' : 'Towel!', 'good');
+      else if (name === 'checked') k.popup(s.ptr.x, s.ptr.y - 6, 'Checked that', 'info');
+      else if (name === 'stray') k.popup(x, y - 6, 'Tap a spot', 'info');
+      else if (name === 'score') k.popup(90, 100, 'Handed in!', 'good');
+      else if (name === 'horn') tone({ freq: 196, dur: 0.45, type: 'triangle', gain: 0.16 });
     },
 
     dispose() {
-      for (const p of props) disposeTree(p);
-      props = [];
+      for (const p of props.values()) disposeTree(p);
+      props = new Map();
       me.dispose();
       staff.dispose();
-      for (const c of queue) c.dispose();
       disposeTree(scene);
       scene.clear();
     },
