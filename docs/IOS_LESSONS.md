@@ -100,7 +100,7 @@ resize(): void {
 - DPR is **capped** (1.5 / 1.75 / 2 by quality tier, phones start at 1.75) and then scaled down further by
   `dprScale` (0.6..1) when AutoQuality sees slow frames (`src/platform/quality.ts`). So Whiteout's backbuffer is
   almost never the real device resolution (iPhone DPR = 3). It relies on the browser to bilinear-upscale the
-  canvas [R]. This is the opposite of what Natcon needs.
+  canvas [R]. This is the opposite of what NatCon needs.
 - The size key makes `resize()` idempotent and cheap, so it can be called from every event source without thrash [R].
 - Camera: aspect is simply `w/h`, and the camera distance is derived so that a fixed ~9.6 m of ground spans the
   screen width (`src/view/camera.ts:48-55`); taller phones therefore show more ground vertically, not more
@@ -144,7 +144,7 @@ if ('ResizeObserver' in window) new ResizeObserver(() => view.resize()).observe(
 - Note the overlay does not pause the game; the sim keeps running under it [I].
 
 ### 1.8 Quirks recorded or implied
-- Standalone `black-translucent` => short viewport (see 1.2) [R]. Natcon's own `docs/PWA_ONBOARDING.md` (line 162)
+- Standalone `black-translucent` => short viewport (see 1.2) [R]. NatCon's own `docs/PWA_ONBOARDING.md` (line 162)
   currently proposes `black-translucent`, which is the exact choice Whiteout abandoned. Reconcile before building [R/I].
 - After keyboard dismissal iOS may leave the fixed page scrolled so the whole game sits shifted up with an empty
   strip at the bottom until relaunch (`pwa.ts:93-109`) [R].
@@ -193,7 +193,7 @@ if ('ResizeObserver' in window) new ResizeObserver(() => view.resize()).observe(
 - Symptom: after closing the keyboard the (fixed) page stays scrolled, game shifted up, empty strip at the bottom.
 - Fix: on `focusout` of an editable element, `scrollTo(0,0)` after 50 ms and 400 ms (keyboard animation) if no field
   has focus; also on `visualViewport resize`. Tested by faking `scrollY` (`ios.cjs:181-203`; Chromium cannot scroll a
-  fixed page) [R]. Natcon: avoid text inputs on the canvas if possible; if used, copy this.
+  fixed page) [R]. NatCon: avoid text inputs on the canvas if possible; if used, copy this.
 
 ### 2.5 Audio unlock and recovery (`b6b96b2`; `src/audio/live.ts`, `src/main.ts:200-260`)
 - Symptom: no sound after phone call / Siri / lock-unlock "until relaunch"; sometimes the context reports
@@ -292,11 +292,11 @@ if ('ResizeObserver' in window) new ResizeObserver(() => view.resize()).observe(
 
 ---
 
-## 3. Apply to Natcon
+## 3. Apply to NatCon
 
 ### 3.1 Decide the status-bar mode first (blocking)
 - Whiteout shipped an opaque `black` bar because `black-translucent` gave a short viewport and blurred content.
-  Natcon's `docs/PWA_ONBOARDING.md:162` plans `black-translucent` and says the canvas bleeds under the notch.
+  NatCon's `docs/PWA_ONBOARDING.md:162` plans `black-translucent` and says the canvas bleeds under the notch.
   These cannot both be assumed. Build a one-screen frame probe page first (index.html with a magenta full-bleed
   canvas, a 1 px border, live readouts of `innerWidth/Height`, `visualViewport.width/height/offsetTop`,
   `screen.width/height`, `devicePixelRatio`, `env()` insets via a probe div, `clientWidth/Height` of the canvas)
@@ -330,7 +330,7 @@ Inputs, read after layout, in CSS px: `W = canvas.clientWidth`, `H = canvas.clie
 So choose the scale in device pixels.
 
 Algorithm [I; not tested on device]:
-1. Pick a design width target range, e.g. internal width `iw` between 160 and 240 (Natcon decision; this is a game design input).
+1. Pick a design width target range, e.g. internal width `iw` between 160 and 240 (NatCon decision; this is a game design input).
 2. Compute integer scale `s = floor(DW / iw_target)`; derive `iw = floor(DW / s)` so the **width fills exactly or with at most
    `s-1` device px left over**. Use the widest `iw` that keeps `s` an integer: for each candidate `s` from
    `floor(DW/iw_min)` down to `ceil(DW/iw_max)`, remainder `rx = DW - iw*s` where `iw = floor(DW/s)`; prefer
@@ -392,7 +392,7 @@ at the bottom. Detect this in debug: `DW/dpr * 2.16 > H` on a known-tall phone, 
 - [ ] Lifecycle: save on `hidden` + `pagehide`; `pacer.reset()` on resume; pause the sim while hidden.
 - [ ] Storage: wrap, `.bak`, `.broken`, quota-retry, one-time warning, save code export, `storage.persist()`.
 - [ ] SW: port the plugin (content-hash precache, waiting worker, update at launch / after 10 min break /
-      before first frame, reload-loop flag, `updateViaCache:'none'`, `cache:'reload'`). Natcon already has `src/pwa/sw-client.ts`: check parity.
+      before first frame, reload-loop flag, `updateViaCache:'none'`, `cache:'reload'`). NatCon already has `src/pwa/sw-client.ts`: check parity.
 - [ ] Install tip: gate on iOS + not standalone + a calm screen; remember dismissal; never over gameplay.
 - [ ] Splash images for every current iPhone size, matching media queries exactly; test with a cleared Home Screen
       install, because iOS caches the launch image aggressively [I].
@@ -406,10 +406,10 @@ at the bottom. Detect this in debug: `DW/dpr * 2.16 > H` on a known-tall phone, 
 ## 4. Things Whiteout does that look wrong or unverified
 
 1. Opaque status bar costs the top of the screen; the only evidence is the code comment. Never measured on a current
-   iOS (26.x) device in the repo; Natcon's own notes mention a WebKit regression for fullscreen mode on iOS 26.1+
-   (bug 301994) [R in Natcon docs]. Re-test, do not assume.
+   iOS (26.x) device in the repo; NatCon's own notes mention a WebKit regression for fullscreen mode on iOS 26.1+
+   (bug 301994) [R in NatCon docs]. Re-test, do not assume.
 2. DPR is capped (1.5-2) and then multiplied by `dprScale`: the canvas is resampled by the browser, i.e. fractional,
-   blurry scaling. Fine for Whiteout (smooth 3D), wrong for Natcon.
+   blurry scaling. Fine for Whiteout (smooth 3D), wrong for NatCon.
 3. Safe-area probe re-reads only on `window resize`, not on rotation or `visualViewport` changes; stale insets
    possible after rotating in standalone [I].
 4. No `orientationchange` listener and no rAF debounce; relies on `ResizeObserver` [R]. Probably fine, never verified on device.

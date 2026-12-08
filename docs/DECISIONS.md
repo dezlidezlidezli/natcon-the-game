@@ -43,7 +43,7 @@ These override anything in `PROPOSAL.md` that disagrees.
   "Unity up!").
 - Student papers appear under fictional mastheads.
 - Function Room 3 is placed in the Coates complex.
-- The keffiyeh is plain costume, drawn respectfully, never the subject of a joke.
+- The keffiyeh is worn as ordinary clothing, drawn respectfully, and is never the subject of a joke.
 - Banknotes are stylised (colour, size, numeral); no real note designs or portraits.
 
 ## Look
@@ -58,3 +58,29 @@ These override anything in `PROPOSAL.md` that disagrees.
 
 - One agent per minigame, each working only in its own folder against a common design language,
   followed by a consistency audit.
+- The game opens directly on the title screen: no ceremonial, formal or legal text of any kind.
+- The political substance is never the joke. Comedy comes only from procedure, factional habits,
+  logistics and conference culture (quorum, paper, queues, deposits, chants, deals, lanyards).
+  No motion, line or mechanic may make a cause, a demand or the people it is for look trivial,
+  silly, naive or not worth passing.
+- The name is written "NatCon" (capital C) everywhere players or readers see it: "NatCon: The Game".
+
+## Motions and political substance (from the content review)
+
+- Motions in the policy chapters are plausible and sincere: short, plain titles a real delegate
+  would be glad to move, with no comic tag, no petty or absurd version of a real demand and no
+  reference to the conference itself.
+- Jokes about the agenda, catering or logistics live in a separate Procedural chapter.
+- Only Procedural motions may be shown by title while being eaten, torn, sat on, shredded, forged
+  onto a cog, or named in a clue about who opposes what. Everywhere else a destroyed sheet shows a
+  motion number and a faction colour, never a title or a policy chapter.
+- No line may suggest a cause is trivial, unread, interchangeable, performative or merely a
+  bargaining chip, and no chapter is named as the one being skipped.
+- Typed player names never appear on headlines or share cards.
+
+## Confirmed after the content review
+
+- "HECS is best" stays as a Student Unity chant.
+- The keffiyeh stays as the Socialist Alternative look.
+- "Do. You. Fight?" appears only in the Chant-off, never as a hub speech bubble.
+- The Lone Liberal stays in, teased for habits like every other faction.

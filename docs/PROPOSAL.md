@@ -1,4 +1,4 @@
-# Natcon: The Game — design proposal (rev 3)
+# NatCon: The Game — design proposal (rev 3)
 
 Status: proposal only, nothing built. Reply with IDs (e.g. "yes M1–M6, X2 X15; no O5").
 

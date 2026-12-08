@@ -1,4 +1,4 @@
-// Natcon hub sample scene, built on the retro engine (engine/*.js).
+// NatCon hub sample scene, built on the retro engine (engine/*.js).
 import * as THREE from '../node_modules/three/build/three.module.js';
 import { PAL, INK, hex } from './engine/palette.js';
 import { G, T, textWidth, drawText } from './engine/font.js';

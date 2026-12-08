@@ -1,4 +1,4 @@
-# PWA onboarding: Natcon: The Game
+# PWA onboarding: NatCon: The Game
 
 Researched 2026-12-08 for a static three.js + Vite game on GitHub Pages (sub-path), portrait, touch-only, offline, no backend.
 
@@ -123,8 +123,8 @@ Sub-path rules: use **relative** URLs everywhere (`./`), so the same manifest wo
 ```json
 {
   "id": "./",
-  "name": "Natcon: The Game",
-  "short_name": "Natcon",
+  "name": "NatCon: The Game",
+  "short_name": "NatCon",
   "description": "A satirical 3D arcade game.",
   "start_url": "./?source=pwa",
   "scope": "./",
@@ -158,7 +158,7 @@ Sub-path rules: use **relative** URLs everywhere (`./`), so the same manifest wo
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
-<meta name="apple-mobile-web-app-title" content="Natcon">
+<meta name="apple-mobile-web-app-title" content="NatCon">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="theme-color" content="#101820">
 <link rel="apple-touch-icon" href="./icons/apple-touch-icon-180.png">
@@ -299,7 +299,7 @@ What to do:
 
 ---
 
-## 8. Recommended onboarding sequence for Natcon
+## 8. Recommended onboarding sequence for NatCon
 
 1. **First load (any context)**: boot straight to "Tap to play" (this tap unlocks audio). No install UI. Register SW and listen for `beforeinstallprompt` silently.
 2. **If in-app browser**: slim banner "Open in Safari/Chrome for the full game" with Copy link / Open in Chrome (Android). Play continues.
@@ -324,7 +324,7 @@ Devices/browsers: iPhone Safari (current iOS 26.x and one older iOS 17/18), Chro
 - [ ] `start_url`, `scope`, `id` all resolve under `/natcon-the-game/`; no root-absolute URLs anywhere (assets, SW, manifest, fetches).
 - [ ] Android: native prompt appears only after first win; dismissal suppresses; `appinstalled` hides UI; launches standalone in portrait.
 - [ ] iOS Safari: instruction sheet text matches the real UI (Share location in Compact/Bottom/Top layouts on iOS 26); "Open as Web App" on -> opens standalone, no Safari chrome; off -> game still works as a normal page.
-- [ ] iOS: apple-touch-icon appears with no black corners; app name is "Natcon".
+- [ ] iOS: apple-touch-icon appears with no black corners; app name is "NatCon".
 - [ ] Detection: standalone flag true in installed mode (both `display-mode` and `navigator.standalone`); false in Safari tab. iPadOS desktop-UA case handled.
 - [ ] In-app browsers detected on each app; banner shown; Copy link works; install card hidden.
 - [ ] Airplane mode after first visit: cold-launch installed app plays fully (audio, models, textures).

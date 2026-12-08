@@ -1,6 +1,6 @@
 # Art-style sample brief (identical for every sample)
 
-"Natcon: The Game" is a satirical, affectionate mobile web game (three.js, portrait, touch) about an
+"NatCon: The Game" is a satirical, affectionate mobile web game (three.js, portrait, touch) about an
 Australian student-politics conference held at Federation University's Mt Helen campus, Ballarat.
 The player walks a miniature 3D campus and enters minigames at buildings. The owner will choose one
 art style from several samples of this same scene, each built by a different person. Follow the scene

@@ -6,7 +6,7 @@ Dates: Honi Soit's 2026 guide says NatCon 2026 runs 8-12 December in Ballarat [V
 
 ## 1. How NatCon works
 
-- NatCon is the NUS's annual general meeting, held at a different (often regional) campus each year; 2024 was at Federation University Mt Helen on Wadawurrung land, about 10 km from Ballarat. [V] https://www.rome2rio.com/ (no) -- see Fed Uni page https://www.federation.edu.au/about/locations/ballarat/mt-helen/ and https://farragomagazine.com/article/farrago/My-Faction-Rules-NUS-Natcon-2024/
+- NatCon is the NUS's annual general meeting, held at a different (often regional) campus each year; 2024 was at Federation University Mt Helen on Wadawurrung land, about 10 km from Ballarat. [V] https://www.rome2rio.com/ (no) -- see Fed Uni page https://www.federation.edu.au/about/locations/ballarat/mt-helen/ and https://farragomagazine.com/article/farrago/My-Faction-Rules-NUS-NatCon-2024/
 - Delegates are elected at campus (SRC / student union) elections; they then vote on the NUS's direction at NatCon. [V] https://honisoit.com/2022/12/the-bloc-natcon-2022-explained/
 - Voting weight: delegate votes scale with enrolments (one source: full-time students divided by 100; another divides by 250 then by delegate count). Formula unclear. [V/U] https://www.noiseatunsw.com/natcon-explainer-2025/ and https://www.woroni.com.au/news/stupol-schoolies-everything-you-need-to-know-about-natcon-and-the-nus/
 - Delegate fee: about $1250 per delegate including food and accommodation. [V, one source] (Fed Uni / search summary; recheck)

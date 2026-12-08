@@ -1,4 +1,4 @@
-# Natcon: The Game
+# NatCon: The Game
 
 A satirical, affectionate web game about a student-politics national conference, built as an
 installable web app for iPhone and Android. Walk a miniature campus and play minigames.
