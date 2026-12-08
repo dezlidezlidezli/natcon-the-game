@@ -166,6 +166,7 @@ export function playMinigame(app: App, def: MinigameDef, opts: PlayOptions = {})
       phase = 'result';
       app.ui.setExtraHits([]);
       const result: MinigameResult = def.sim.result(state as never);
+      const depositBefore = session.deposit;
       const rec = applyResult(id, result);
       const choice = await app.ui.resultCard({
         title: def.meta.title,
@@ -174,6 +175,7 @@ export function playMinigame(app: App, def: MinigameDef, opts: PlayOptions = {})
         newBest: rec.newBest,
         numbers: rec.numbers,
         deposit: session.deposit,
+        depositBefore,
       });
       if (choice === 'again') {
         seed = (seed + 1) % 1_000_000;
@@ -242,6 +244,21 @@ export function playMinigame(app: App, def: MinigameDef, opts: PlayOptions = {})
         c.save();
         c.setTransform(1, 0, 0, 1, f.stage.x + sx, f.stage.y + sy);
         if (view && state !== undefined) view.render(state as never, phase === 'play' ? pacer.alpha : 1, nowS);
+        // Behind the tutorial and result cards only the scene shows: the minigame's own 2D layer
+        // (pinned instruction, counter, ghost hand, tags) would repeat the card's words, so it is
+        // wiped here (the 3D layer is a separate canvas and stays). Views paint 3D and 2D in one
+        // render() call, so wiping afterwards needs no change in any minigame.
+        const cardUp = phase === 'tutorial' || phase === 'result';
+        if (cardUp) {
+          c.setTransform(1, 0, 0, 1, 0, 0);
+          if (scene.usesGl) c.clearRect(0, 0, app.uiLayer.W, app.uiLayer.H);
+          else {
+            c.fillStyle = def.options?.backdrop ?? PAL.ui.chip;
+            c.fillRect(0, 0, app.uiLayer.W, app.uiLayer.H);
+          }
+          c.setTransform(1, 0, 0, 1, f.stage.x + sx, f.stage.y + sy);
+          popups.length = 0;
+        }
         // popups (stepped rise)
         for (let i = popups.length - 1; i >= 0; i--) {
           const p = popups[i] as Popup;
@@ -260,7 +277,7 @@ export function playMinigame(app: App, def: MinigameDef, opts: PlayOptions = {})
         }
         c.restore();
         // virtual stick
-        if (def.options?.stick && source.stick.active) drawStick(c, source.stick.cx, source.stick.cy, source.stick.kx, source.stick.ky);
+        if (def.options?.stick && source.stick.active && !cardUp) drawStick(c, source.stick.cx, source.stick.cy, source.stick.kx, source.stick.ky);
         // HUD
         if (phase === 'play' || phase === 'paused' || phase === 'countdown') {
           const pauseHit = drawHud(c, f, def.sim.hud(state as never), {

@@ -44,8 +44,31 @@ interface Toast {
 /** Grades from worst to best; stars = rank (lapsed 0 .. unanimous 3), so every game gets them. */
 const GRADE_ORDER: readonly Grade[] = ['lapsed', 'amended', 'carried', 'unanimous'];
 const starsFor = (g: Grade): number => Math.max(0, GRADE_ORDER.indexOf(g));
-/** Stamp colour by tier: best green, middling neutral, fail muted red. */
-const stampColour = (g: Grade): string => (g === 'unanimous' ? PAL.ui.good : g === 'lapsed' ? PAL.ui.badDark : PAL.metal[0]);
+/** Stamp colour by stars only (a game's custom gradeLabel never changes it): 3 green, 0 muted red. */
+const stampColour = (stars: number): string => (stars >= 3 ? PAL.ui.good : stars <= 0 ? PAL.ui.badDark : PAL.metal[0]);
+
+/** The result card's pass/fail mark: from stars only (0 stars = ✗), whatever the grade label says. */
+export function resultMark(grade: Grade): '✓ ' | '✗ ' {
+  return starsFor(grade) > 0 ? '✓ ' : '✗ ';
+}
+
+/** "New best!" only for a starred round that scored (a failed round is never celebrated). */
+export function showNewBest(grade: Grade, score: number, newBest: boolean): boolean {
+  return newBest && score > 0 && starsFor(grade) > 0;
+}
+
+/**
+ * The plain-words meta rows under the stats: the conference points this round added, and the
+ * room deposit only when this round changed it (e.g. "Room deposit $40 (-$10)").
+ */
+export function metaRows(numbers: number, deposit?: number, depositBefore?: number): { text: string; tone: 'good' | 'bad' }[] {
+  const rows: { text: string; tone: 'good' | 'bad' }[] = [{ text: `Conference points +${numbers}`, tone: 'good' }];
+  if (deposit !== undefined && depositBefore !== undefined && deposit !== depositBefore) {
+    const d = deposit - depositBefore;
+    rows.push({ text: `Room deposit $${deposit} (${d < 0 ? '-' : '+'}$${Math.abs(d)})`, tone: d < 0 ? 'bad' : 'good' });
+  }
+  return rows;
+}
 
 /** 9x9 pixel star (drawn with fills, not a font glyph). */
 const STAR = ['....#....', '...###...', '...###...', '#########', '.#######.', '..#####..', '..##.##..', '.##...##.', '.#.....#.'];
@@ -258,7 +281,6 @@ export class Ui {
   /** The one tutorial card: title, body, controls, Play / Not now. */
   tutorialCard(meta: Pick<MinigameMeta, 'title' | 'tutorial' | 'code'>): Promise<'play' | 'later'> {
     return new Promise((resolve) => {
-      const t0 = this.now;
       const bodyLines = (f: Frame): string[] => wrapText(meta.tutorial.body, Math.min(172, f.uiSafe.w) - 16);
       const titleFor = (f: Frame): { lines: string[]; scale: number; extra: number } => {
         const maxW = Math.min(172, f.uiSafe.w) - 16;
@@ -274,8 +296,10 @@ export class Ui {
           const lines = bodyLines(f);
           const ti = titleFor(f);
           const h = 36 + ti.extra + lines.length * LINE_H + 22 + 40;
+          // No slide-in: the card (and so its Play button) is still from its first frame. It used
+          // to slide, and a tap during a slow first 3D frame (shader compile on iPhone) was
+          // dispatched after the button had moved and fell through it (play-test finding).
           const r = this.cardRect(f, h);
-          r.y += this.slide(t0);
           card(ctx, r);
           fill(ctx, r.x + 1, r.y + 1, r.w - 2, 26 + ti.extra, PAL.ui.chip);
           if (ti.scale === 2) ti.lines.forEach((l, i) => drawText(ctx, l, r.x + 8, r.y + 7 + i * 15, PAL.marker[2], { scale: 2 }));
@@ -292,7 +316,6 @@ export class Ui {
           const lines = bodyLines(f);
           const h = 36 + titleFor(f).extra + lines.length * LINE_H + 22 + 40;
           const r = this.cardRect(f, h);
-          r.y += this.slide(t0);
           const by = r.y + r.h - 34;
           const bw = Math.floor((r.w - 22) / 2);
           const play = { x: r.x + r.w - 8 - bw, y: by, w: bw, h: 26 };
@@ -356,7 +379,9 @@ export class Ui {
     best: number;
     newBest: boolean;
     numbers: number;
+    /** Room deposit after this round, and before it (the row shows only when it changed). */
     deposit?: number;
+    depositBefore?: number;
   }): Promise<'again' | 'campus'> {
     return new Promise((resolve) => {
       const t0 = this.now;
@@ -364,14 +389,16 @@ export class Ui {
       const gradeText = r0.gradeLabel ?? GRADE_LABELS[r0.grade];
       const stats = (r0.stats ?? []).slice(0, 3);
       const stars = starsFor(r0.grade);
-      const mark = r0.grade === 'lapsed' ? '✗ ' : '✓ ';
-      const layout = (f: Frame): { r: Rect; quip: string[]; grade: string[] } => {
+      const mark = resultMark(r0.grade);
+      const rows = metaRows(o.numbers, o.deposit, o.depositBefore);
+      const layout = (f: Frame, slide = true): { r: Rect; quip: string[]; grade: string[] } => {
         const quip = wrapText(r0.quip, Math.min(172, f.uiSafe.w) - 16);
         if (r0.headline) quip.push(...wrapText(r0.headline, Math.min(172, f.uiSafe.w) - 16).slice(0, 2));
         const grade = wrapText(gradeText.toUpperCase(), Math.min(172, f.uiSafe.w) - 20 - textWidth(mark));
-        const h = 30 + 30 + 13 + grade.length * LINE_H + 10 + quip.length * LINE_H + 6 + stats.length * LINE_H + 14 + 22 + 36;
+        const h = 30 + 30 + 13 + grade.length * LINE_H + 10 + quip.length * LINE_H + 6 + stats.length * LINE_H + 3 + rows.length * LINE_H + 10 + 36;
         const r = this.cardRect(f, h);
-        r.y += this.slide(t0);
+        // the buttons never move (see tutorialCard); only the painted card slides in
+        if (slide) r.y += this.slide(t0);
         return { r, quip, grade };
       };
       const ov: Overlay = {
@@ -386,7 +413,7 @@ export class Ui {
           drawText(ctx, sc, r.x + 8, y, INK, { scale: 3 });
           // Best: a steady chip on a new best, otherwise the stored best (no flashing).
           const room = r.w - 16 - textWidth(sc) * 3 - 6;
-          if (o.newBest && r0.score > 0 && stars > 0) {
+          if (showNewBest(r0.grade, r0.score, o.newBest)) {
             const label = fitText('New best!', room - 8);
             const cw = textWidth(label) + 8;
             chip(ctx, r.x + r.w - 8 - cw, y + 4, label, { fill: PAL.ui.good, hi: PAL.flyer[4] });
@@ -396,7 +423,7 @@ export class Ui {
           }
           y += 28;
           // grade stamp: stars, colour and a symbol, never colour alone
-          const stampC = stampColour(r0.grade);
+          const stampC = stampColour(stars);
           const sh = 4 + 9 + 4 + grade.length * LINE_H + 2;
           panel(ctx, { x: r.x + 6, y, w: r.w - 12, h: sh }, PAL.ui.paper, { border: stampC });
           fill(ctx, r.x + 7, y + 1, r.w - 14, 1, stampC);
@@ -415,15 +442,13 @@ export class Ui {
           y += 2;
           fill(ctx, r.x + 8, y, r.w - 16, 1, PAL.path[1]);
           y += 4;
-          const nums = `Numbers +${o.numbers}`;
-          drawText(ctx, nums, r.x + 8, y, PAL.ui.goodDark);
-          if (o.deposit !== undefined) {
-            const d = `Deposit $${o.deposit}`;
-            drawText(ctx, d, r.x + r.w - 8 - textWidth(d), y, o.deposit < 50 ? PAL.ui.bad : PAL.metal[0]);
+          for (const row of rows) {
+            drawText(ctx, fitText(row.text, r.w - 16), r.x + 8, y, row.tone === 'bad' ? PAL.ui.bad : PAL.ui.goodDark);
+            y += LINE_H;
           }
         },
         hits: (f) => {
-          const { r } = layout(f);
+          const { r } = layout(f, false);
           const by = r.y + r.h - 32;
           const bw = Math.floor((r.w - 22) / 2);
           const again = { x: r.x + r.w - 8 - bw, y: by, w: bw, h: 26 };
