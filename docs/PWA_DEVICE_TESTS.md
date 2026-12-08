@@ -41,8 +41,13 @@ Clear site data first (Settings > Apps > Safari > Advanced > Website Data, delet
 | **Calibrate the layout guess** — for each Safari layout you try (Settings > Apps > Safari > Tabs), open the site fresh (new tab, do not scroll) with `?probe=1` | Note: was the preselected layout right? What does the probe report for screen height, page height (innerHeight / visualViewport), safe-area top/bottom? Or run `__natconPwa.safariLayout()` in Web Inspector. Send the numbers per layout so the table can be set. |
 | Change Safari's layout (Settings > Apps > Safari > Tabs: Compact / Bottom / Top) and pick it in the sheet | Animation and the written steps match where Share really is. [?] Compact: is Share really behind `•••` beside the address bar? Is Add to Home Screen in the list, or behind Edit Actions / More / View More? |
 | Add sheet | [?] The "Open as Web App" switch exists and is on by default (iOS 26). On iOS 17/18 there is no switch and the guide does not mention it. |
-| Keep the guide on screen (button under the animation) | [?] The animation floats in a picture-in-picture window; open Share; the window stays visible over the Share sheet. If the button does not appear, PiP is not supported for this video here; that is fine (it is feature-detected). Tell us which happened. |
-| Close the sheet while the guide floats | The floating window keeps playing until closed. |
+| **Auto-float**: tap Show me how (or Install in the menu) | [?] The guide starts floating in a picture-in-picture window **in that same tap**, with no extra button. The sheet drops to the lower half of the screen, with "Guide is floating." and "Tap ••• then Share" (Compact) or "Tap Share" (Bottom/Top) plus a yellow arrow, then the numbered steps. There is **no black box** in the sheet (the inline animation collapses; it is never a video inline). If the first tap does not float it (the video was still loading), the next tap anywhere in the sheet should. |
+| Tap Compact / Bottom / Top while it floats | [?] The floating window switches to that layout's video in the same tap. |
+| Open Share with the guide floating | [?] The window stays visible over the Share sheet and the Add sheet. Note where iOS puts the window (top right expected; the sheet keeps its title and step 1 out of that corner). Drag it if it covers Share. |
+| Stop floating (button on the "Guide is floating" line) | The window closes and the inline animation comes back; the button now reads Float again, and taps in the sheet no longer re-float it until you tap Float again. Closing the window with its own close button behaves the same. |
+| Timing and sound | Each step holds about 3.5 s, step 1 (Tap Share) about 6 s; the loop restarts cleanly at step 1. The video is silent: no sound, it does not stop your music, no audio controls in the window. |
+| If floating never starts | Fine: the guide falls back to the inline animation with no error. Tell us the iOS version and Safari layout. |
+| Close the sheet while the guide floats | The floating window closes with it. |
 | Finish the install, open from the Home Screen | Opens full screen. Welcome card "You're in. Welcome to conference." Because the app starts with empty storage, it offers **Paste save code**. |
 | Save code: in the Safari tab, Pause menu > Save code > Copy code; in the app, Paste save code > Restore | Progress appears in the app. Restoring over existing progress asks for a second tap. |
 | After the keyboard closes (save-code field) | The game is not shifted up; no empty strip at the bottom. |
@@ -54,7 +59,7 @@ Clear site data first (Settings > Apps > Safari > Advanced > Website Data, delet
 
 | Browser | Expected |
 | --- | --- |
-| Chrome (iOS) | Guide says "Tap Share in the address bar". [?] Is Share there, or behind `•••`? Does Add to Home Screen show the Open as Web App switch? |
+| Chrome (iOS) | Guide says "Tap Share in the address bar" and floats like in Safari, with the arrow pointing up (top right). [?] Is Share there, or behind `•••`? Does Add to Home Screen show the Open as Web App switch? |
 | Firefox (iOS) | Guide says menu (three lines) > Share. [?] Confirm the menu location and wording. |
 | Edge (iOS) | Guide says `•••` (bottom middle) > Share. [?] Confirm. |
 | Instagram, Facebook, Messenger, TikTok, LinkedIn (open a link to the site in a DM/post) | Top banner "You're inside Instagram. Open in Safari…". The install card never shows. **Open in Safari** [?] uses the `x-safari-https://` link; note whether it opens Safari. **Copy link** must always work. |
@@ -69,7 +74,7 @@ Clear site data first (Settings > Apps > Safari > Advanced > Website Data, delet
 | Firefox Android | "Show me how": menu > Add app to Home screen / Install. [?] Confirm wording and toolbar position. |
 | Edge Android | `•••` (bottom middle) > Add to phone. [?] Confirm. |
 | Facebook / Instagram in-app | Banner with **Open in Chrome** (an `intent://` link). [?] Does it open Chrome? Copy link always works. |
-| No picture-in-picture button on Android | Correct: Android PiP would shrink the whole browser, so it is not offered. |
+| No floating guide on Android | Correct: Android PiP would shrink the whole browser, so the guide never floats there and no video is loaded. |
 
 ## 5. Offline and updates (either phone, installed)
 

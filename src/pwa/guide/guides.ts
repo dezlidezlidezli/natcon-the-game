@@ -126,12 +126,27 @@ export const VIDEO_VARIANTS: GuideParams[] = [
   { id: 'ios-edge', layout: 'bottom', toggle: 'maybe' },
 ];
 
+/** Seconds each step is on screen: long enough to read in a floating window. Step 1 (the button
+ * to find while the page is still visible) holds longest. */
+export const FIRST_STEP_SECONDS = 6;
+export const STEP_SECONDS = 3.5;
+
+/** Stretch each step's shots proportionally to the target hold time. */
+function paced(steps: StepDef[]): StepDef[] {
+  return steps.map((s, i) => {
+    const total = s.shots.reduce((t, sh) => t + sh.dur, 0);
+    if (!total) return s;
+    const k = (i === 0 ? FIRST_STEP_SECONDS : STEP_SECONDS) / total;
+    return { ...s, shots: s.shots.map((sh) => ({ ...sh, dur: Math.round(sh.dur * k * 100) / 100 })) };
+  });
+}
+
 export function buildGuide(p: GuideParams): GuideDef {
   const base = (heading: string, intro: string, steps: StepDef[], animated = true): GuideDef => ({
     id: p.id,
     heading,
     intro,
-    steps,
+    steps: paced(steps),
     animated,
     video: animated ? videoKey(p) : null,
   });

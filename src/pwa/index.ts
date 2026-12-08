@@ -21,6 +21,7 @@ import {
   hideTransientUi,
   installEntryVisible as entryVisible,
   setLayoutGuess,
+  prepareFloatingGuide,
   minigameCompleted,
   nativePromptAvailable,
   openInstallSheet,
@@ -90,6 +91,7 @@ export function initPwa(opts: PwaOptions = {}): void {
     setTimeout(() => {
       welcomeStandalone();
       showInAppBanner();
+      prepareFloatingGuide(); // iPhone: preload the floating guide so the install tap can float it
     }, 1200);
     // Android: installing flips display-mode live.
     try {

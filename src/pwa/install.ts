@@ -24,7 +24,8 @@ import {
 } from './platform';
 import { buildGuide, type GuideDef, type IconName } from './guide/guides';
 import type { LayoutGuess } from './layoutguess';
-import { createPlayer, exitFloatingGuide } from './guide/player';
+import { createPlayer, reducedMotion } from './guide/player';
+import { canFloat, floatGuide, floatingKey, isFloating, onFloatingChange, prepareGuideVideos, stopFloating } from './guide/pip';
 import { canAskAgain, loadInstallState, PWA_KEY_PREFIX, readJSON, saveInstallState, sessionFlag, writeJSON } from './store';
 import { openSaveCodeSheet, hasProgress } from './savesheet';
 import { button, card, closeAllSheets, copyText, el, isSheetOpen, openSheet, relabel, text, title } from './ui';
@@ -56,7 +57,7 @@ export function captureInstallEvents(): void {
     saveInstallState(s);
     closeCard();
     closeAllSheets();
-    exitFloatingGuide();
+    stopFloating();
     celebrate('Installed. NatCon is on your home screen.', 'Open it from there for full screen and offline play.');
   });
 }
@@ -135,6 +136,69 @@ export function setLayoutGuess(g: LayoutGuess | null): void {
   layoutGuess = g;
 }
 
+// ---------- the floating guide (picture-in-picture, iPhone browsers) ----------
+
+/** Set when the player stops the floating guide (our control or the window's own close button). */
+let floatStopped = false;
+let floatedOnce = false;
+let sheetVideoKey: string | null = null;
+
+/** iPhone/iPad browsers only (the guides with pre-rendered videos). Never Android, never in-app. */
+function floatPlatform(p: Platform): boolean {
+  return p.appleMobile && p.os !== 'android' && !p.inApp && !isStandalone();
+}
+
+/** Preload the videos the install sheet may float, so the opening tap can float one at once. */
+export function prepareFloatingGuide(): void {
+  const p = plat();
+  if (!floatPlatform(p)) return;
+  const id = pickGuide(p, false);
+  const layouts: SafariLayout[] = id === 'ios-safari' ? ['compact', 'bottom', 'top'] : [defaultSafariLayout(p)];
+  const keys = layouts.map((l) => guideFor(id, l).video).filter((k): k is string => !!k);
+  prepareGuideVideos([...new Set(keys)]);
+}
+
+interface FloatHint {
+  say: string;
+  arrow: 'down' | 'up';
+  align: 'start' | 'center' | 'end';
+}
+
+/** Where the real Share button is for this guide, for the "Guide is floating" line. */
+function floatHint(id: GuideId, layout: SafariLayout): FloatHint {
+  switch (id) {
+    case 'ios-safari':
+      return layout === 'compact'
+        ? { say: 'Tap ••• then Share', arrow: 'down', align: 'end' }
+        : { say: 'Tap Share', arrow: 'down', align: 'center' };
+    case 'ios-chrome':
+      return { say: 'Tap Share, top right', arrow: 'up', align: 'end' };
+    case 'ios-firefox':
+      return { say: 'Tap the menu, then Share', arrow: 'down', align: 'end' };
+    case 'ios-edge':
+      return { say: 'Tap ••• then Share', arrow: 'down', align: 'center' };
+    default:
+      return { say: 'Tap Share', arrow: 'down', align: 'center' };
+  }
+}
+
+const ARROW_DOWN = ['..yyyy..', '..yyyy..', '..yyyy..', 'yyyyyyyy', '.yyyyyy.', '..yyyy..', '...yy...'];
+
+/** "Guide is floating. Tap Share" with an arrow towards the real button. `slot` takes the control. */
+function floatLine(h: FloatHint): { line: HTMLElement; slot: HTMLElement } {
+  const arrow = pixelIcon(h.arrow === 'down' ? ARROW_DOWN : [...ARROW_DOWN].reverse(), 4);
+  arrow.classList.add('ncp-float-arrow');
+  const slot = el('div', 'ncp-float-slot');
+  const line = el(
+    'div',
+    'ncp-floatline ncp-col ncp-tight',
+    el('div', 'ncp-row', el('div', 'ncp-grow', text('Guide is floating.', { color: '#ffc83a' })), slot),
+    el('div', 'ncp-float-arrows ncp-align-' + h.align, text(h.say, { color: '#ffc83a', wrap: false }), arrow),
+  );
+  line.setAttribute('role', 'status');
+  return { line, slot };
+}
+
 function layoutLine(layout: SafariLayout, chosen: boolean, confidence: LayoutGuess['confidence']): string {
   const where =
     layout === 'compact'
@@ -158,6 +222,37 @@ export function openInstallSheet(source: 'card' | 'menu' | 'banner' = 'menu'): b
   let chosen = !!manual;
 
   let player: ReturnType<typeof createPlayer> | null = null;
+  // Float automatically: in the tap that opened the sheet, else on the first tap inside it.
+  const floatHere = floatPlatform(p) && canFloat();
+  const autoFloat = (): boolean => floatHere && !floatStopped && !reducedMotion() && canFloat();
+  const tryFloat = (key: string | null): void => {
+    if (!key || floatingKey() === key) return;
+    if (floatGuide(key) === 'started') floatedOnce = true;
+  };
+  let stepEls: HTMLElement[] = [];
+  let ctl: HTMLButtonElement | null = null;
+  let ctlHome: HTMLElement | null = null;
+  let ctlSlot: HTMLElement | null = null;
+  let panel: HTMLElement | null = null;
+  let rebuilt = false;
+  const syncFloat = (): void => {
+    const f = isFloating();
+    const was = !!panel?.classList.contains('ncp-floating');
+    panel?.classList.toggle('ncp-floating', f);
+    // Floating: the status line and step 1 lead, so start from the top (also after a layout tap).
+    if (panel && f && (!was || rebuilt)) panel.scrollTop = 0;
+    rebuilt = false;
+    if (f) stepEls.forEach((s) => s.classList.remove('ncp-active'));
+    if (ctl) {
+      const show = f || (floatHere && canFloat());
+      ctl.hidden = !show;
+      // While floating the control sits on the "Guide is floating" line, always in view.
+      const where = f ? ctlSlot : ctlHome;
+      if (where && ctl.parentElement !== where) where.prepend(ctl);
+      ctl.dataset.state = f ? 'on' : 'off';
+      relabel(ctl, f ? 'Stop floating' : floatedOnce || floatStopped ? 'Float again' : 'Float the guide');
+    }
+  };
   const sheet = openSheet(
     'install',
     (close) => {
@@ -166,18 +261,24 @@ export function openInstallSheet(source: 'card' | 'menu' | 'banner' = 'menu'): b
         player?.destroy();
         player = null;
         const gd = guideFor(id, layout);
-        const head = el(
-          'div',
-          'ncp-head',
-          el('img', 'ncp-appicon'),
-          el('div', 'ncp-grow ncp-col ncp-tight', title(gd.heading), text(gd.intro, { color: '#d8c584' })),
-        );
+        sheetVideoKey = floatHere ? gd.video : null;
+        // Synchronous, so it still counts as the tap that opened the sheet (or picked a layout).
+        if (autoFloat()) tryFloat(sheetVideoKey);
+        const intro = text(gd.intro, { color: '#d8c584' });
+        intro.classList.add('ncp-intro');
+        const head = el('div', 'ncp-head', el('img', 'ncp-appicon'), el('div', 'ncp-grow ncp-col ncp-tight', title(gd.heading), intro));
         const img = head.querySelector('img');
         if (img) {
           img.src = './icons/icon-192.png';
           img.alt = '';
         }
         const parts: Node[] = [head];
+        ctlSlot = null;
+        if (sheetVideoKey) {
+          const fl = floatLine(floatHint(id, layout));
+          ctlSlot = fl.slot;
+          parts.push(fl.line);
+        }
 
         // Native install: one big button, manual steps below as the fallback.
         if (deferred) {
@@ -209,6 +310,7 @@ export function openInstallSheet(source: 'card' | 'menu' | 'banner' = 'menu'): b
               writeJSON(LAYOUT_KEY, { v });
               render();
             }, 'layout-' + v);
+            b.dataset.layout = v;
             b.setAttribute('role', 'radio');
             b.setAttribute('aria-checked', String(v === layout));
             pick.append(b);
@@ -216,7 +318,7 @@ export function openInstallSheet(source: 'card' | 'menu' | 'banner' = 'menu'): b
           parts.push(
             el(
               'div',
-              'ncp-col ncp-tight',
+              'ncp-col ncp-tight ncp-picker',
               text(layoutLine(layout, chosen, guess.confidence)),
               text(chosen ? 'Changed it? Pick again:' : 'Not right? Pick yours:', { color: '#d8c584' }),
               pick,
@@ -224,13 +326,30 @@ export function openInstallSheet(source: 'card' | 'menu' | 'banner' = 'menu'): b
           );
         }
 
-        const stepEls: HTMLElement[] = [];
+        stepEls = [];
+        ctl = null;
         if (gd.animated && gd.steps.some((s) => s.shots.length)) {
+          // Inline it is always the canvas; while the guide floats it collapses (still rendering).
           player = createPlayer(gd, {
-            allowPip: p.appleMobile || (!p.isMobile && p.os !== 'android'),
-            onStep: (i) => stepEls.forEach((s, k) => s.classList.toggle('ncp-active', k === i)),
+            onStep: (i) => {
+              if (!isFloating()) stepEls.forEach((s, k) => s.classList.toggle('ncp-active', k === i));
+            },
           });
           parts.push(player.root);
+        }
+        if (sheetVideoKey) {
+          const c = button('Float the guide', 'plain', () => {
+            if (c.dataset.state === 'on') {
+              floatStopped = true;
+              stopFloating();
+            } else {
+              floatStopped = false;
+              tryFloat(sheetVideoKey);
+            }
+            syncFloat();
+          }, 'float-toggle');
+          c.classList.add('ncp-float-ctl');
+          ctl = c;
         }
         if (gd.steps.length) {
           const list = el('ol', 'ncp-steps');
@@ -265,17 +384,47 @@ export function openInstallSheet(source: 'card' | 'menu' | 'banner' = 'menu'): b
             ),
           );
           if (progress) note.append(el('div', 'ncp-row ncp-end', button('Save code', 'plain', () => openSaveCodeSheet(), 'save-code')));
+          note.classList.add('ncp-after');
           parts.push(note);
         }
-        parts.push(el('div', 'ncp-row ncp-end', button(source === 'card' ? 'Not now' : 'Close', 'plain', close, 'install-close')));
+        ctlHome = el('div', 'ncp-row ncp-end ncp-after', ctl, button(source === 'card' ? 'Not now' : 'Close', 'plain', close, 'install-close'));
+        parts.push(ctlHome);
         body.replaceChildren(...parts);
+        rebuilt = true;
+        syncFloat();
       };
       render();
       return [body];
     },
-    () => player?.destroy(),
+    () => {
+      player?.destroy();
+      unsub();
+      panel?.removeEventListener('pointerdown', onGesture, true);
+      panel?.removeEventListener('pointerup', onGesture, true);
+      panel?.removeEventListener('click', onGesture, true);
+      sheetVideoKey = null;
+      stopFloating(); // the floating guide belongs to the sheet
+    },
   );
-  sheet.panel.classList.add('ncp-install');
+  panel = sheet.panel;
+  panel.classList.add('ncp-install');
+  // No float yet (no gesture, or the video was still loading): the first tap in the sheet floats
+  // it, a tap on Compact/Bottom/Top floats that layout's video.
+  function onGesture(e: Event): void {
+    if (!autoFloat() || !sheetVideoKey) return;
+    const t = e.target instanceof Element ? e.target : null;
+    if (t?.closest('[data-ncp="float-toggle"], [data-ncp="install-close"]')) return;
+    const lb = t?.closest<HTMLElement>('[data-layout]');
+    tryFloat(lb ? guideFor(id, lb.dataset.layout as SafariLayout).video : sheetVideoKey);
+  }
+  panel.addEventListener('pointerdown', onGesture, true);
+  panel.addEventListener('pointerup', onGesture, true);
+  panel.addEventListener('click', onGesture, true);
+  const unsub = onFloatingChange((f, closedByUser) => {
+    if (!f && closedByUser) floatStopped = true; // closed from the window: don't pop it back up
+    syncFloat();
+  });
+  syncFloat();
   return true;
 }
 

@@ -558,8 +558,12 @@ export function renderGuide(g: Px, gd: Guide, t: number, opts: RenderOptions = {
   // highlight + finger
   const target = shot.target ? hot[shot.target] : undefined;
   if (target) {
+    // Absolute timing inside the shot: glide in (0.7 s), hover with the target blinking, then tap
+    // near the end so the next screen follows the tap. Long holds stay readable when floating.
+    const e = u * shot.dur;
+    const tapAt = Math.max(0.9, shot.dur - 0.8);
     const blink = Math.floor(t * 4) % 2 === 0;
-    if (u > 0.3 && (blink || shot.act === 'point' || opts.still)) {
+    if (e > 0.4 && (blink || shot.act === 'point' || opts.still)) {
       frame(g, { x: target.x - 1, y: target.y - 1, w: target.w + 2, h: target.h + 2 }, C.gold);
       frame(g, { x: target.x - 2, y: target.y - 2, w: target.w + 4, h: target.h + 4 }, C.goldDk);
     }
@@ -576,14 +580,14 @@ export function renderGuide(g: Px, gd: Guide, t: number, opts: RenderOptions = {
         fy = Math.round(fy + (ty - fy) * k);
       }
     } else {
-      const k = Math.min(1, u / 0.4);
-      const e = 1 - (1 - k) * (1 - k);
-      fx = Math.round(REST[0] + (tx - REST[0]) * e);
-      fy = Math.round(REST[1] + (ty - REST[1]) * e);
+      const k = Math.min(1, e / 0.7);
+      const ease = 1 - (1 - k) * (1 - k);
+      fx = Math.round(REST[0] + (tx - REST[0]) * ease);
+      fy = Math.round(REST[1] + (ty - REST[1]) * ease);
     }
-    const pressed = shot.act === 'tap' && u > 0.5 && u < 0.75;
-    if (shot.act === 'tap' && u > 0.5) {
-      const r = Math.floor((u - 0.5) * 24);
+    const pressed = shot.act === 'tap' && e >= tapAt && e < tapAt + 0.25;
+    if (shot.act === 'tap' && e >= tapAt) {
+      const r = Math.floor((e - tapAt) * 20);
       ring(g, tx, ty, 2 + r, C.cream);
     }
     // fingertip is at FINGER pixel (3,0); offset so the tip sits on the target
