@@ -489,7 +489,8 @@ export function createCogView(host: ViewHost): MinigameView<CogState, CogInput> 
     fill(ctx, trayR.x, trayR.y + trayR.h - 6, trayR.w, 5, PAL.metal[0]);
     drawText(ctx, 'COPIER TRAY', 6, 274, PAL.paper, { outline: INK });
     for (const gh of s.ghosts) if (gh.kind !== 'cog') drawGhost(ctx, s, gh);
-    const hint = s.phase === 'play';
+    // The answer is only highlighted as help: before the first good drop, or after 4 s stuck.
+    const hint = s.phase === 'play' && (s.correct === 0 || s.tick - s.lastGoodTick > 4 * STEP_HZ);
     const dupMotion = (() => {
       const seen = new Map<number, number>();
       for (const sh of s.tray) if (sh) seen.set(sh.motion, (seen.get(sh.motion) ?? 0) + 1);

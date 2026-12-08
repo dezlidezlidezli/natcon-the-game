@@ -4,6 +4,7 @@ import { FACTION_IDS } from '../../sim/ids';
 import { COG_MOTION_POOL } from '../../data/content/minigames';
 import { COG_MOTIONS, GOAL, GRADE_COGS, cogSim, wanted } from './sim';
 import { createContext } from '../../sim/headless';
+import { createRng } from '../../sim/rng';
 import { bots } from './bots';
 import { meta } from './meta';
 
@@ -130,6 +131,50 @@ describe('cog sim', () => {
       const run = runHeadless(cogSim, { seed, bot: bots.chaos });
       if (run.state.cogs < GRADE_COGS[0]) expect(run.result.grade).toBe('lapsed');
       else expect(run.result.grade).not.toBe('lapsed');
+    }
+  });
+
+  it('deals the wanted sheet to a random slot, not simply first or next', () => {
+    const perSlot = [0, 0, 0];
+    let deals = 0;
+    let wantedDeals = 0;
+    for (let seed = 1; deals < 300 || seed <= 5; seed++) {
+      const ctx = createContext(seed, 'unity', {
+        onFx: (name, data) => {
+          if (name !== 'copier' || !data) return;
+          deals++;
+          if (data.wanted) {
+            wantedDeals++;
+            perSlot[Number(data.slot)]!++;
+          }
+        },
+      });
+      const s = cogSim.init(ctx);
+      const rng = createRng(seed + 1);
+      let tick = 0;
+      while (!cogSim.done(s)) cogSim.step(s, bots.win(s, rng, tick++), ctx);
+    }
+    expect(deals).toBeGreaterThanOrEqual(300);
+    for (const n of perSlot) {
+      expect(n / wantedDeals).toBeGreaterThanOrEqual(0.25);
+      expect(n / wantedDeals).toBeLessThanOrEqual(0.42);
+    }
+    expect(wantedDeals / deals).toBeLessThan(0.6);
+  });
+
+  it('keeps three sheets in the tray with one or two wanted', () => {
+    for (let seed = 1; seed <= 8; seed++) {
+      const ctx = createContext(seed, 'left');
+      const s = cogSim.init(ctx);
+      const rng = createRng(seed + 1);
+      let tick = 0;
+      while (!cogSim.done(s)) {
+        cogSim.step(s, bots.win(s, rng, tick++), ctx);
+        if (s.phase !== 'play') continue;
+        const n = s.tray.filter((sh) => sh !== null && wanted(s, sh)).length;
+        expect(n).toBeLessThanOrEqual(s.cogs === 0 ? 2 : 1);
+        if (s.tray.every((sh) => sh !== null)) expect(n).toBeGreaterThanOrEqual(1);
+      }
     }
   });
 });

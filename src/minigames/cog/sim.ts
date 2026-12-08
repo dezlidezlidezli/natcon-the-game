@@ -52,13 +52,12 @@ export const ROUND_SECONDS = 75;
 export const GOAL = 8;
 export const EASY_SECONDS = 10;
 export const SIGN_TICKS = 66;
-const SHEET_LIFE = 9 * STEP_HZ;
-const SHEET_LIFE_EASY = 14 * STEP_HZ;
-const SPAWN_TICKS = 96;
-const SPAWN_TICKS_EASY = 110;
-const REFILL_TICKS = 40;
+/** Every sheet (wanted or decoy) lives the same time, so the life bar is no tell. */
+const SHEET_LIFE = 7 * STEP_HZ;
+const SHEET_LIFE_FIRST = 10 * STEP_HZ;
+/** An emptied slot refills in place after this delay. */
+const REFILL_TICKS = 36;
 const EXIT_TICKS = 14;
-const WANTED_WAIT = 50;
 
 export const PTS = { drop: 10, combo: 5, comboMax: 4, cog: 40, merge: 20, wrong: -10 } as const;
 
@@ -141,7 +140,8 @@ export interface CogState {
   cogs: number;
   /** Which cog (0-based) has a wanderer, or -1. */
   wanderCog: number;
-  spawnIn: number;
+  /** Per slot: tick at which an empty slot is dealt again (-1 = not scheduled). */
+  refillAt: number[];
   grab: { slot: number; x: number; y: number; dx: number; dy: number } | null;
   ptr: { x: number; y: number };
   score: number;
@@ -156,8 +156,6 @@ export interface CogState {
   lastGoodTick: number;
   /** A finger is on the glass: nothing in the tray moves, spawns or expires. */
   fingerDown: boolean;
-  /** Tick since when no wanted sheet has been in the tray (-1 while one is). */
-  noWantedSince: number;
   /** One colour per motion for the whole round (index = motion). */
   motionColour: number[];
   /** Last nudge (tap or stray drop): the view wiggles that card. */
@@ -222,7 +220,7 @@ export function initCog(ctx: MinigameContext): CogState {
     seats: [],
     cogs: 0,
     wanderCog: rng.int(1, 3),
-    spawnIn: 20,
+    refillAt: [-1, -1, -1],
     grab: null,
     ptr: { x: 90, y: 200 },
     score: 0,
@@ -235,7 +233,6 @@ export function initCog(ctx: MinigameContext): CogState {
     lastActionTick: 0,
     lastGoodTick: 0,
     fingerDown: false,
-    noWantedSince: -1,
     motionColour: [],
     nudge: { slot: -1, tick: -1000 },
     ghosts: [],
@@ -251,7 +248,6 @@ export function initCog(ctx: MinigameContext): CogState {
 // ---------------------------------------------------------------- helpers
 
 export const timeLeftTicks = (s: Readonly<CogState>): number => Math.max(0, s.limitTicks - s.tick);
-const easy = (s: Readonly<CogState>): boolean => s.tick < EASY_SECONDS * STEP_HZ;
 
 /** Seat index that still wants this motion, or -1. */
 export function seatFor(s: Readonly<CogState>, motion: number): number {
@@ -290,32 +286,86 @@ function ghost(s: CogState, sh: Sheet, slot: number, kind: Ghost['kind'], at?: P
 
 // ---------------------------------------------------------------- the copier
 
-function spawn(s: CogState, ctx: MinigameContext, slot = -1): void {
-  const free = slot >= 0 ? slot : s.tray.findIndex((x) => x === null);
-  if (free < 0) return;
-  const inTray = s.tray.filter((x): x is Sheet => x !== null);
-  const missing = s.seats.filter((st) => !st.filled && !inTray.some((t) => t.motion === st.motion));
-  let motion: number;
-  let dup = false;
-  const hasDup = inTray.some((t) => t.dup);
-  const r = rnd(s);
-  const anyWanted = inTray.some((t) => seatFor(s, t.motion) >= 0);
-  if (missing.length > 0 && (easy(s) || r < 0.55 || !anyWanted || slot >= 0)) {
-    motion = (missing[rint(s, 0, missing.length - 1)] as Seat).motion;
-  } else if (!easy(s) && !hasDup && inTray.length > 0 && r < 0.63) {
-    // Paper jam: the copier does a second copy of something already in the tray.
-    motion = (inTray[rint(s, 0, inTray.length - 1)] as Sheet).motion;
-    dup = true;
-  } else {
-    const taken = new Set([...s.seats.map((st) => st.motion), ...inTray.map((t) => t.motion)]);
-    const seatCols = new Set(s.seats.map((st) => st.colour));
-    let pool = COG_MOTIONS.map((_, i) => i).filter((i) => !taken.has(i) && !seatCols.has(s.motionColour[i] as number));
-    if (!pool.length) pool = COG_MOTIONS.map((_, i) => i).filter((i) => !taken.has(i));
-    motion = pool[rint(s, 0, pool.length - 1)] as number;
+/**
+ * How many tray sheets should be wanted right now: two of three on the first cog (gentle start),
+ * one of three after that, never more than the seats still waiting.
+ */
+function wantTarget(s: Readonly<CogState>): number {
+  const open = s.seats.filter((st) => !st.filled).length;
+  return Math.min(s.cogs === 0 ? 2 : 1, open);
+}
+
+/** A motion an unfilled seat wants that is not already in the tray, or -1. */
+function pickWanted(s: CogState): number {
+  const inTray = new Set(s.tray.filter((x): x is Sheet => x !== null).map((t) => t.motion));
+  const open = s.seats.filter((st) => !st.filled && !inTray.has(st.motion));
+  return open.length ? (open[rint(s, 0, open.length - 1)] as Seat).motion : -1;
+}
+
+/**
+ * A convincing decoy: never a motion on the table. Half the time a near miss (same colour as a
+ * motion someone is holding up, or the same first word); sometimes a photocopied twin of a decoy
+ * already in the tray (merge it for a bonus).
+ */
+function pickDecoy(s: CogState): { motion: number; dup: boolean } {
+  const tray = s.tray.filter((x): x is Sheet => x !== null);
+  const decoysInTray = tray.filter((t) => !wanted(s, t) && !t.dup && !tray.some((u) => u !== t && u.motion === t.motion));
+  if (decoysInTray.length > 0 && rnd(s) < 0.1) return { motion: (decoysInTray[rint(s, 0, decoysInTray.length - 1)] as Sheet).motion, dup: true };
+  const taken = new Set([...s.seats.map((st) => st.motion), ...tray.map((t) => t.motion)]);
+  const free = COG_MOTIONS.map((_, i) => i).filter((i) => !taken.has(i));
+  const open = s.seats.filter((st) => !st.filled);
+  const first = (m: number): string => ((COG_MOTIONS[m] as { short: string }).short.split(' ')[0] ?? '').toLowerCase();
+  const near = free.filter((i) => open.some((st) => s.motionColour[i] === st.colour || first(i) === first(st.motion)));
+  const pool = near.length > 0 && rnd(s) < 0.5 ? near : free;
+  return { motion: pool[rint(s, 0, pool.length - 1)] as number, dup: false };
+}
+
+function deal(s: CogState, ctx: MinigameContext, slot: number, motion: number, dup: boolean): void {
+  const old = s.tray[slot];
+  if (old) ghost(s, old, slot, 'recycle');
+  const isWanted = seatFor(s, motion) >= 0;
+  s.tray[slot] = { id: s.nextId++, motion, colour: s.motionColour[motion] as number, age: 0, life: s.cogs === 0 ? SHEET_LIFE_FIRST : SHEET_LIFE, dup };
+  s.refillAt[slot] = -1;
+  ctx.fx('copier', { slot, wanted: isWanted });
+}
+
+/** Deal all three slots at once (new cog): the wanted sheets go to seeded-random slots. */
+function dealAll(s: CogState, ctx: MinigameContext): void {
+  const order = shuffle(s, [0, 1, 2]);
+  const n = wantTarget(s);
+  for (const k of order) s.tray[k] = null;
+  order.forEach((k, i) => {
+    const m = i < n ? pickWanted(s) : -1;
+    if (m >= 0) deal(s, ctx, k, m, false);
+    else {
+      const d = pickDecoy(s);
+      deal(s, ctx, k, d.motion, d.dup);
+    }
+  });
+}
+
+/**
+ * Refill one empty slot. If the tray is short of wanted sheets, the wanted one goes to a random
+ * slot among this one and the current decoys (a decoy there is swapped out), so the next sheet
+ * dealt is not simply the right one.
+ */
+function refill(s: CogState, ctx: MinigameContext, slot: number): void {
+  const have = s.tray.filter((x) => x !== null && wanted(s, x)).length;
+  let need = wantTarget(s) - have;
+  const candidates = [slot, ...[0, 1, 2].filter((k) => k !== slot && s.tray[k] && !wanted(s, s.tray[k] as Sheet) && s.grab?.slot !== k)];
+  let empty = true;
+  while (need > 0 && candidates.length > 0) {
+    const m = pickWanted(s);
+    if (m < 0) break;
+    const k = candidates.splice(rint(s, 0, candidates.length - 1), 1)[0] as number;
+    deal(s, ctx, k, m, false);
+    if (k === slot) empty = false;
+    need--;
   }
-  const colour = s.motionColour[motion] as number;
-  s.tray[free] = { id: s.nextId++, motion, colour, age: 0, life: easy(s) ? SHEET_LIFE_EASY : SHEET_LIFE, dup };
-  ctx.fx('copier', { slot: free });
+  if (empty) {
+    const d = pickDecoy(s);
+    deal(s, ctx, slot, d.motion, d.dup);
+  }
 }
 
 // ---------------------------------------------------------------- input
@@ -440,14 +490,15 @@ export function stepCog(s: CogState, inputs: readonly CogInput[], ctx: MinigameC
       s.phase = 'play';
       s.phaseTick = 0;
       seatCog(s);
-      s.spawnIn = 10;
+      s.refillAt = [-1, -1, -1];
+      dealAll(s, ctx);
       ctx.fx('seat');
     }
   } else if (!s.fingerDown) {
-    // Sheets age; unwanted ones go to recycling on their own.
+    // Sheets age; when one runs out it goes to recycling and its slot is dealt again.
     for (let k = 0; k < 3; k++) {
       const sh = s.tray[k];
-      if (!sh || s.grab?.slot === k) continue;
+      if (!sh) continue;
       sh.age++;
       if (sh.age >= sh.life) {
         s.tray[k] = null;
@@ -455,28 +506,11 @@ export function stepCog(s: CogState, inputs: readonly CogInput[], ctx: MinigameC
         ctx.fx('recycle', { slot: k });
       }
     }
-    s.spawnIn--;
-    if (s.spawnIn <= 0) {
-      spawn(s, ctx);
-      const n = s.tray.filter(Boolean).length;
-      s.spawnIn = n < 2 ? REFILL_TICKS : easy(s) ? SPAWN_TICKS_EASY : SPAWN_TICKS;
-    }
-    // Always at least one wanted sheet: within 1 s, deal one (into a free slot, or in place of
-    // the oldest unwanted sheet, which goes to recycling).
-    const anyWanted = s.tray.some((sh) => sh !== null && wanted(s, sh));
-    if (anyWanted) s.noWantedSince = -1;
-    else if (s.noWantedSince < 0) s.noWantedSince = s.tick;
-    else if (s.tick - s.noWantedSince >= WANTED_WAIT) {
-      let slot = s.tray.findIndex((x) => x === null);
-      if (slot < 0) {
-        let oldest = 0;
-        for (let k = 1; k < 3; k++) if ((s.tray[k]?.age ?? 0) > (s.tray[oldest]?.age ?? 0)) oldest = k;
-        slot = oldest;
-        ghost(s, s.tray[slot] as Sheet, slot, 'recycle');
-        s.tray[slot] = null;
-      }
-      spawn(s, ctx, slot);
-      s.noWantedSince = -1;
+    if (s.tray.every((x) => x === null) && s.refillAt.every((x) => x < 0)) dealAll(s, ctx);
+    for (let k = 0; k < 3; k++) {
+      if (s.tray[k]) continue;
+      if (s.refillAt[k]! < 0) s.refillAt[k] = s.tick + REFILL_TICKS;
+      else if (s.tick >= s.refillAt[k]!) refill(s, ctx, k);
     }
   }
 
