@@ -8,11 +8,11 @@ import * as THREE from 'three';
 import { STEP_HZ } from '../../sim/minigame';
 import {
   INK, PAL, centredText, drawText, fill, panel, sprite, drawSprite, textWidth, wrapText,
-  type Ctx, type MinigameView, type ViewHost,
+  STICK_RADIUS, type Ctx, type MinigameView, type ViewHost,
 } from '../../view/kit';
 import {
   LowResPipeline, OUTLINE, TEX, animateWater, box, building, col, doorMarker, groundPlane,
-  groundShape, groundStrip, gumTree, hex, makeCharacter, noticeboard, pixelPanel, signBoard, speechBubble, tex,
+  groundShape, groundStrip, gumTree, hex, makeCharacter, noticeboard, pixelPanel, placeLabel, speechBubble, tex,
   youRing, type Character, type GumTree,
 } from '../../view/render';
 import { GROUND, propId } from '../../view/render/props';
@@ -181,18 +181,10 @@ export function createMediaView(host: ViewHost): MinigameView<MediaState, MediaI
       trees.push(g);
     }
 
-    // the Auditorium and the No Camera Zone
+    // the Auditorium (the No Camera Zone)
     const aud = building({ w: 16, h: 6.5, d: 8, wall: 'brick', roof: 'tan', storeys: 2, doorX: 0, sign: 'AUDITORIUM' });
     aud.position.set(0, 0, -67.2);
     scene.add(aud);
-    const zone = signBoard(MEDIA_LINES.noCameraZone, 4.2, { bg: PAL.ui.badDark, fg: PAL.paper });
-    zone.position.set(-3.6, 2.0, -61.2);
-    scene.add(zone);
-    const zoneBack = new THREE.Group();
-    box(0.14, 2.0, 0.14, col(PAL.metal[0]), -5.3, 1.0, -61.3, zoneBack);
-    box(0.14, 2.0, 0.14, col(PAL.metal[0]), -1.9, 1.0, -61.3, zoneBack);
-    LowResPipeline.mark(zoneBack, propId(), OUTLINE.prop);
-    scene.add(zoneBack);
     door = doorMarker();
     door.root.position.set(0, 0, DOOR_Z - 0.6);
     scene.add(door.root);
@@ -265,53 +257,6 @@ export function createMediaView(host: ViewHost): MinigameView<MediaState, MediaI
 
   type Box = { x: number; y: number; w: number; h: number };
   let placed: Box[] = [];
-  const hits = (b: Box): Box | undefined => placed.find((q) => b.x < q.x + q.w + 1 && b.x + b.w + 1 > q.x && b.y < q.y + q.h + 1 && b.y + b.h + 1 > q.y);
-  /** Lift a box until it clears everything already placed this frame. */
-  function settle(b: Box, sideways = false): Box {
-    const q0 = sideways ? hits(b) : undefined;
-    if (q0) {
-      const right = { ...b, x: q0.x + q0.w + 3 };
-      const left = { ...b, x: q0.x - b.w - 3 };
-      if (right.x + right.w <= 179 && !hits(right)) b = right;
-      else if (left.x >= 1 && !hits(left)) b = left;
-    }
-    for (let k = 0; k < 8; k++) {
-      const q = hits(b);
-      if (!q) break;
-      b.y = q.y - b.h - 2;
-    }
-    placed.push(b);
-    return b;
-  }
-
-  function tag(ctx: Ctx, text: string, x: number, y: number, bg: string, fg: string): Box {
-    const w = textWidth(text) + 6;
-    const h = 11;
-    const tx = Math.max(1, Math.min(179 - w, x - (w >> 1)));
-    const b = settle({ x: tx, y: y - h - 2, w, h }, true);
-    const lx = Math.max(b.x + 2, Math.min(b.x + w - 3, x));
-    if (b.x === tx && b.y === y - h - 2) fill(ctx, lx, b.y + h, 1, 2, INK);
-    pixelPanel(ctx, b.x, b.y, w, h, bg);
-    drawText(ctx, text, b.x + 3, b.y + 2, fg);
-    return b;
-  }
-
-  /** A speech bubble above (x, y), lifted clear of other labels. */
-  function bubble(ctx: Ctx, text: string, x: number, y: number, maxW: number): Box {
-    const lines = wrapText(text, maxW - 8);
-    const w = Math.max(...lines.map((l) => textWidth(l))) + 8;
-    const h = lines.length * 10 + 5;
-    const bx = Math.max(2, Math.min(178 - w, x - (w >> 1)));
-    const b = settle({ x: bx, y: y - h - 4, w, h: h + 4 });
-    return speechBubble(ctx, text, x, b.y + h + 4, maxW, { W: 180 });
-  }
-
-  function youArrow(ctx: Ctx, x: number, y: number, t: number): void {
-    const bob = Math.floor(t * 3) % 2;
-    const rows = ['#######', '.#####.', '..###..', '...#...'];
-    for (let r = 0; r < 4; r++) for (let k = 0; k < 7; k++) if (rows[r]?.[k] === '#') fill(ctx, x - 3 + k, y - 6 + r + bob - 1, 1, 1, INK);
-    for (let r = 0; r < 3; r++) for (let k = 0; k < 7; k++) if (rows[r]?.[k] === '#' && k > r && k < 6 - r) fill(ctx, x - 3 + k, y - 6 + r + bob, 1, 1, PAL.you[2]);
-  }
 
   function upArrow(ctx: Ctx, x: number, y: number, c: string): void {
     for (let r = 0; r < 6; r++) fill(ctx, x - r - 1, y + r, r * 2 + 3, 1, INK);
@@ -340,20 +285,8 @@ export function createMediaView(host: ViewHost): MinigameView<MediaState, MediaI
     const num = `${metresLeft(s)}m`;
     const nw = textWidth(num) * 2;
     drawText(ctx, num, x + w - nw - 12, y + 4, PAL.marker[2], { scale: 2 });
-    const bob = Math.floor(t * 3) % 2;
-    upArrow(ctx, x + w - 7, y + 5 - bob, PAL.marker[2]);
-  }
-
-  function hiddenBadge(ctx: Ctx, s: Readonly<MediaState>): void {
-    const near = s.reporters.some((r) => !r.scribbling && Math.hypot(r.x - s.x, r.z - s.z) < CONE_RANGE + 1.5);
-    const rising = s.meter > s.prevMeter;
-    if (!rising && !near) return;
-    const text = rising ? 'SEEN!' : 'HIDDEN';
-    const w = textWidth(text) + 10;
-    const x = 176 - w;
-    const y = 29;
-    panel(ctx, { x, y, w, h: 13 }, rising ? PAL.ui.bad : PAL.ui.good, { hi: rising ? PAL.flyer[0] : PAL.ui.goodDark });
-    drawText(ctx, text, x + 5, y + 3, PAL.paper);
+    upArrow(ctx, x + w - 7, y + 5, PAL.marker[2]);
+    void t;
   }
 
   function ghostHand(ctx: Ctx, t: number): void {
@@ -389,7 +322,6 @@ export function createMediaView(host: ViewHost): MinigameView<MediaState, MediaI
       me.root.rotation.y = s.heading;
       me.update(t, s.phase === 'play' ? s.moving : 0);
       ring.position.set(px, py + 0.02, pz);
-      ring.scale.setScalar(1 + (Math.floor(t * 3) % 2) * 0.06);
       if (s.seen !== mouthHot) {
         mouthHot = s.seen;
         me.setMouth(s.seen ? 'o' : 'smile');
@@ -408,8 +340,7 @@ export function createMediaView(host: ViewHost): MinigameView<MediaState, MediaI
         c.root.position.set(s.bloc.x + o[0], onDeck(z) ? DECK_Y : 0, z);
         c.update(t + i * 0.3, 1);
       });
-      duck.position.set(s.duck.x, 0.03 + (Math.floor(t * 2) % 2) * 0.03, s.duck.z);
-      duck.rotation.y = Math.floor(t * 0.5) % 2 ? 0 : Math.PI;
+      duck.position.set(s.duck.x, 0.03, s.duck.z);
       for (const g of trees) g.update(t);
       for (const f of fadeable) {
         const fade = f.z > pz - 1 && f.z < pz + 5.5 && Math.abs(f.x - px) < 2.6;
@@ -424,7 +355,8 @@ export function createMediaView(host: ViewHost): MinigameView<MediaState, MediaI
           m.userData.noMask = fade;
         }
       }
-      door.update(t, s.phase === 'won' ? 1 : 0);
+      const stuck = s.firstInput < 0 || s.tick - s.lastSteer > 5 * STEP_HZ;
+      door.update(stuck && !host.settings.reduceMotion ? t : 0, s.phase === 'won' ? 1 : 0);
 
       camera.aspect = f.cssW / f.cssH;
       camera.fov = 44;
@@ -439,65 +371,68 @@ export function createMediaView(host: ViewHost): MinigameView<MediaState, MediaI
       const ctx = host.ctx;
       const playing = s.phase === 'play';
       placed = [{ x: 0, y: 0, w: 180, h: 28 }];
-      // the opening line comes from the first reporter, as a bubble
-      const opening = playing && s.firstInput >= 0 && s.tick - s.firstInput < 4 * STEP_HZ;
-      // you first: your tag and your 'No comment!' never get covered
+      // keep labels out from under the thumb
+      if (host.stick.active) {
+        const R = STICK_RADIUS + 6;
+        placed.push({ x: host.stick.cx - f.stage.x - R, y: host.stick.cy - f.stage.y - R, w: R * 2, h: R * 2 });
+      }
+      const bounds = { x: 1, y: 30, w: 178, h: 256 };
+      const label = (text: string, ax: number, ay: number, bg: string, fg: string): Box | null => {
+        const w = textWidth(text) + 6;
+        const r = placeLabel(ax - (w >> 1), ay - 13, w, 11, placed, bounds, 2);
+        if (!r) return null;
+        placed.push(r);
+        if (r.y === ay - 13) fill(ctx, Math.max(r.x + 2, Math.min(r.x + w - 3, ax)), r.y + 11, 1, 2, INK);
+        pixelPanel(ctx, r.x, r.y, w, 11, bg);
+        drawText(ctx, text, r.x + 3, r.y + 2, fg);
+        return r;
+      };
+      const say = (text: string, ax: number, ay: number): void => {
+        const lines = wrapText(text, 102);
+        const w = Math.max(...lines.map((l) => textWidth(l))) + 8;
+        const h = lines.length * 10 + 9;
+        const r = placeLabel(ax - (w >> 1), ay - h, w, h, placed, bounds, 2);
+        if (!r) return;
+        placed.push(r);
+        speechBubble(ctx, text, Math.max(r.x + 4, Math.min(r.x + w - 4, ax)), r.y + h, 110, { W: 180 });
+      };
+      let bubbleText: { text: string; x: number; y: number } | null = null;
+      // you: a plain tag, and a small '!' while you are being seen
       const me2 = toStage(px, py + 2.75, pz);
       if (me2) {
-        const b = tag(ctx, 'YOU', me2.x, me2.y, PAL.you[1], INK);
-        youArrow(ctx, me2.x, b.y - 1, t);
-        placed.push({ x: me2.x - 4, y: b.y - 8, w: 9, h: 7 });
-        if (t < noCommentUntil && playing) bubble(ctx, `${MEDIA_LINES.noCommentChip}!`, me2.x, b.y - 8, 100);
-      }
-      // reporters, nearest first: tags, alerts and calls
-      const order = s.reporters.map((r, i) => ({ r, i, p: toStage(r.x, 2.75, r.z) })).filter((e) => e.p && e.p.y >= 44 && e.p.y <= 300);
-      order.sort((a, b) => (b.p?.y ?? 0) - (a.p?.y ?? 0));
-      for (const { r, i, p } of order) {
-        if (!p) continue;
-        const box = tag(ctx, r.masthead, p.x, p.y, r.seeing ? PAL.ui.bad : PAL.media[0], PAL.paper);
-        if (!playing) continue;
-        if (r.seeing) {
-          const blink = Math.floor(t * 6) % 2 === 0 || host.settings.reduceMotion;
-          if (blink) drawText(ctx, '!', box.x + box.w + 2, box.y - 3, PAL.flyer[0], { scale: 2, outline: INK });
-          bubble(ctx, r.call, p.x, box.y - 1, 110);
-        } else if (opening && i === 0 && box.y > 50) {
-          bubble(ctx, r.call, p.x, box.y - 1, 110);
-        } else if (r.scribbling && box.y > 50) {
-          bubble(ctx, 'scribble…', p.x, box.y - 1, 80);
+        const b = label('YOU', me2.x, me2.y, PAL.you[1], INK);
+        if (b && playing && s.seen) {
+          drawText(ctx, '!', b.x + b.w + 2, b.y - 2, PAL.flyer[0], { scale: 2, outline: INK });
+          placed.push({ x: b.x + b.w + 1, y: b.y - 3, w: 8, h: 16 });
         }
+        if (b && t < noCommentUntil && playing) bubbleText = { text: `${MEDIA_LINES.noCommentChip}!`, x: me2.x, y: b.y - 1 };
       }
-      // door arrow when the doors are on screen
-      if (playing) {
-        const d = toStage(0, 3.4, DOOR_Z - 0.6);
-        if (d && d.y > 34 && d.y < 280) upArrowDown(ctx, d.x, d.y - 8 + (Math.floor(t * 3) % 2) * 2);
+      // reporters near you: masthead tags (only within ~6 m)
+      const near = s.reporters
+        .map((r, i) => ({ r, i, d: Math.hypot(r.x - s.x, r.z - s.z), p: toStage(r.x, 2.75, r.z) }))
+        .filter((e) => e.p && e.d < 6)
+        .sort((a, b) => a.d - b.d);
+      for (const { r, i, p } of near) {
+        if (!p) continue;
+        const b = label(r.masthead, p.x, p.y, r.seeing ? PAL.ui.bad : PAL.media[0], PAL.paper);
+        if (!b || !playing || bubbleText) continue;
+        if (r.seeing || (i === 0 && s.firstInput >= 0 && s.tick - s.firstInput < 4 * STEP_HZ)) bubbleText = { text: r.call, x: p.x, y: b.y - 1 };
       }
+      // at most one speech bubble at a time
+      if (bubbleText) say(bubbleText.text, bubbleText.x, bubbleText.y);
 
       if (playing) {
         guideBar(ctx, s, t);
-        hiddenBadge(ctx, s);
-        const idle = s.firstInput < 0 || s.tick - s.lastSteer > 4 * STEP_HZ;
+        const idle = s.firstInput < 0 || s.tick - s.lastSteer > 5 * STEP_HZ;
         if (idle) ghostHand(ctx, t);
-      } else if (s.phase === 'won') {
-        panel(ctx, { x: 20, y: 44, w: 140, h: 28 }, PAL.marker[2], { border: INK, shadow: true });
-        centredText(ctx, MEDIA_LINES.noCameraZone, 90, 54, INK);
       }
     },
 
-    fx(name, data, s) {
-      const p = toStage(s.x, 2.2, s.z);
-      const at = p ?? { x: 90, y: 180 };
-      if (name === 'bad') {
-        host.kit.shake(1);
-        host.kit.popup(140, 58, 'Seen!', 'bad');
-      } else if (name === 'nocomment') {
-        noCommentUntil = nowT + 1.6;
-      } else if (name === 'good' && data?.passed !== undefined) {
-        host.kit.popup(at.x, at.y - 30, 'Slipped past!', 'good');
-      } else if (name === 'win') {
-        host.kit.popup(at.x, at.y - 30, 'Unquoted!', 'good');
-      } else if (name === 'quoted') {
-        host.kit.shake(2);
-        host.kit.popup(90, 70, 'Quoted! -3s', 'bad');
+    fx(name, _data, s) {
+      if (name === 'nocomment') noCommentUntil = nowT + 1.4;
+      else if (name === 'quoted') {
+        const p = toStage(s.x, 2.2, s.z);
+        host.kit.popup(p?.x ?? 90, (p?.y ?? 180) - 24, 'Quoted! Back 4 m', 'bad');
       }
     },
 
@@ -512,12 +447,4 @@ export function createMediaView(host: ViewHost): MinigameView<MediaState, MediaI
       for (const d of disposables) d.dispose();
     },
   };
-}
-
-/** A bouncing down-arrow over the doors. */
-function upArrowDown(ctx: Ctx, x: number, y: number): void {
-  for (let r = 0; r < 6; r++) fill(ctx, x - (5 - r) - 1, y + r, (5 - r) * 2 + 3, 1, INK);
-  for (let r = 0; r < 4; r++) fill(ctx, x - (4 - r), y + r + 1, (4 - r) * 2 + 1, 1, PAL.marker[2]);
-  fill(ctx, x - 2, y - 6, 5, 7, INK);
-  fill(ctx, x - 1, y - 5, 3, 6, PAL.marker[2]);
 }

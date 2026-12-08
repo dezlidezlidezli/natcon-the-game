@@ -76,10 +76,14 @@ export function speakerOf(n: NpcDef): string {
   return n.kind;
 }
 
+/** Character shadows sit above the hub's tallest ground layer (apron, 0.07 m): at the default
+ * height they vanished under paths and aprons and popped back on grass. */
+export const HUB_SHADOW_Y = 0.075;
+
 export function makeNpcs(scene: THREE.Scene, seed: number): Npc[] {
   return NPCS.map((def) => {
     const tag: TagSpec | string | undefined = def.tag ? { text: def.tag, bg: def.kind === 'delegate' ? PAL.ui.chip : PAL.ui.chip, fg: PAL.paper } : undefined;
-    const ch = makeCharacter({ kind: def.kind, seed: def.seed + seed, pose: def.pose ?? 'idle', tag });
+    const ch = makeCharacter({ kind: def.kind, seed: def.seed + seed, pose: def.pose ?? 'idle', tag, shadowY: HUB_SHADOW_Y });
     const p = outOfLanes(def.x, def.z);
     ch.root.position.set(p.x, 0, p.z);
     scene.add(ch.root);
@@ -111,7 +115,7 @@ export function stepNpcs(npcs: Npc[], dt: number, rng: Rng, player: { x: number;
       const d = Math.hypot(dx, dz);
       if (n.wait > 0) n.wait -= dt;
       else if (d < 0.2) {
-        n.wait = rng.range(2, 6);
+        n.wait = rng.range(4, 10); // calm: mostly standing
         for (let k = 0; k < 6; k++) {
           const a = rng.range(0, Math.PI * 2);
           const r = rng.range(0.5, n.def.roam);
@@ -124,7 +128,7 @@ export function stepNpcs(npcs: Npc[], dt: number, rng: Rng, player: { x: number;
           }
         }
       } else {
-        const sp = 1.1;
+        const sp = 0.7; // a slow stroll
         vx = (dx / d) * sp;
         vz = (dz / d) * sp;
       }

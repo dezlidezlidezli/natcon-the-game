@@ -1,20 +1,13 @@
 /**
  * Scripted players for headless tests and the `&autoplay=<name>` harness flag. Human-paced: the
- * win bot drags at about 6 px per step and waits (holding the sheet) while the Chair is looking.
+ * win bot drags at about 5 px per step and keeps hold of a sheet while the Chair looks up.
  */
 import type { Bot } from '../../sim/minigame';
-import { END_Y, LANE_X, TARGETS, heldSheet, resolveMethod, type BizcommInput, type BizcommState, type Rect } from './sim';
+import { BIN, heldSheet, type BizcommInput, type BizcommState } from './sim';
 
 type B = Bot<BizcommState, BizcommInput>;
-const centre = (r: Rect): { x: number; y: number } => ({ x: r.x + r.w / 2, y: r.y + r.h / 2 });
-/** A tear spot: off the table, away from every target. */
-export const TEAR_SPOT = { x: 160, y: 150 };
-const STEP = 6;
-
-/** Best place to drop right now. */
-function bestTarget(s: Readonly<BizcommState>, page: boolean): { x: number; y: number } {
-  return resolveMethod(s, 'eat', page).method === 'eat' ? centre(TARGETS.eat) : TEAR_SPOT;
-}
+const BIN_C = { x: BIN.x + BIN.w / 2, y: BIN.y + BIN.h / 2 };
+const STEP = 5;
 
 function toward(s: Readonly<BizcommState>, p: { x: number; y: number }): BizcommInput[] {
   const dx = p.x - s.ptr.x;
@@ -24,43 +17,29 @@ function toward(s: Readonly<BizcommState>, p: { x: number; y: number }): Bizcomm
   return [{ t: 'move', x: s.ptr.x + (dx / d) * STEP, y: s.ptr.y + (dy / d) * STEP }];
 }
 
-/** Plays well: eats first, then sits, then shreds; never acts while watched; lets ours through. */
+/** Plays well: bins their sheets while the Chair reads; waits (holding) while it looks up. */
 export const win: B = (s, _rng, tick) => {
-  const sh = heldSheet(s);
-  if (sh) {
-    if (sh.kind === 'ours') {
-      const back = { x: LANE_X, y: 200 };
-      return Math.hypot(s.ptr.x - back.x, s.ptr.y - back.y) < 2 ? [{ t: 'up', ...back }] : toward(s, back);
-    }
-    const p = bestTarget(s, sh.kind === 'page');
-    const at = Math.hypot(s.ptr.x - p.x, s.ptr.y - p.y) < 1;
-    if (!at) return toward(s, p);
-    const safe = s.chair === 'read' && s.chairTicks > 4;
-    return safe ? [{ t: 'up', x: p.x, y: p.y }] : [];
+  if (heldSheet(s)) {
+    if (Math.hypot(s.ptr.x - BIN_C.x, s.ptr.y - BIN_C.y) >= 1) return toward(s, BIN_C);
+    return s.chair === 'read' ? [{ t: 'up', ...BIN_C }] : [];
   }
-  if (tick % 4 !== 0) return [];
-  const hostile = s.sheets.filter((x) => (x.kind === 'theirs' || x.kind === 'bloc' || x.kind === 'page') && !x.held).sort((a, b) => a.y - b.y);
-  const first = hostile[0];
-  if (!first) return [];
-  const urgent = first.y < END_Y + 45;
-  if (!urgent && !(s.chair === 'read' && s.chairTicks > 30)) return [];
-  return [{ t: 'down', x: first.x, y: first.y }];
+  if (tick % 6 !== 0 || s.chair !== 'read' || s.chairTicks < 30) return [];
+  const first = s.sheets.filter((x) => x.kind === 'theirs').sort((a, b) => a.y - b.y)[0];
+  return first ? [{ t: 'down', x: first.x, y: first.y }] : [];
 };
 
-/** Plays badly: grabs whatever is nearest and eats it right when the Chair looks. Ruled out of order. */
-export const fail: B = (s) => {
-  const sh = heldSheet(s);
-  const eat = centre(TARGETS.eat);
-  if (sh) return [{ t: 'up', x: eat.x, y: eat.y }];
-  if (s.chair !== 'look') return [];
-  const any = s.sheets.find((x) => x.kind !== 'ours');
+/** Plays badly: grabs at sheets only while the Chair is looking up. Strikes out; lapses. */
+export const fail: B = (s, _rng, tick) => {
+  if (s.ptr.down) return [{ t: 'up', x: s.ptr.x, y: s.ptr.y }];
+  if (tick % 20 !== 0 || s.chair !== 'look') return [];
+  const any = s.sheets.find((x) => x.kind === 'theirs');
   return any ? [{ t: 'down', x: any.x, y: any.y }] : [];
 };
 
-/** Does nothing at all: the round lapses. */
+/** Does nothing at all: the round lapses with 0. */
 export const idle: B = () => [];
 
-/** Random flailing: presses, drags and releases anywhere. Checks the sim never throws or hangs. */
+/** Random flailing (spam): presses, drags and releases anywhere. */
 export const chaos: B = (s, rng, tick) => {
   if (tick % 3 !== 0) return [];
   const x = rng.range(-10, 190);

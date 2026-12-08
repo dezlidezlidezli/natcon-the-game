@@ -3,7 +3,7 @@
  * and tags. Used by the hub and by minigames that set `options.gl`.
  */
 export { LowResPipeline, OUTLINE } from './pipeline';
-export { step, flat, col, tex, withSnap, snapUniform } from './materials';
+export { step, flat, col, tex, proud, withSnap, snapUniform } from './materials';
 export { worldTex, decalTex, boxWorldUV, planeWorldUV, px, rect, TEXELS_PER_M, reseedTextures } from './textures';
 export { makeCharacter, kindForFaction, tagWidth, type Character, type CharacterOptions, type Pose, type Mouth } from './characters';
 export { LOOKS, KIND_TAGS, delegateSprite, type CharacterKind, type TagSpec } from './looks';

@@ -5,13 +5,13 @@
  * Reads state; never mutates it. Rebuildable at any time from state.
  */
 import * as THREE from 'three';
-import { INK, LOOKS, PAL, drawText, fill, line, panel, sprite, drawSprite, textWidth, type Ctx, type MinigameView, type ViewHost } from '../../view/kit';
+import { INK, LOOKS, PAL, drawText, fill, fitText, line, panel, sprite, drawSprite, textWidth, type Ctx, type MinigameView, type ViewHost } from '../../view/kit';
 import {
   GROUND, LowResPipeline, OUTLINE, TEX, blobShadow, box, col, decalTex, drawTags, flat, groundPlane, gumTree, hex, makeCharacter,
   propId, rect, signBoard, tex, type Character, type GumTree, type PixelLayer, type TagItem,
 } from '../../view/render';
 import {
-  INSTRUCTION, LAYOUT, OUTRO_TICKS, centre, currentRequest, isClutter, target, isCorrect, nextTouch, showDemo, targetKind,
+  INSTRUCTION, LAYOUT, OUTRO_TICKS, centre, currentRequest, isClutter, target, isCorrect, nextTouch, showDemo, showHint,
   type CheckinInput, type CheckinState, type Item, type ItemKind,
 } from './sim';
 
@@ -268,20 +268,14 @@ function arrowDown(ctx: Ctx, x: number, y: number): void {
   fill(ctx, x - 5, y - rows.length - 1, 11, 1, INK);
 }
 
-/** A chunky sideways arrow (dir -1 left, +1 right) centred on (x, y). */
-function arrowSide(ctx: Ctx, x: number, y: number, dir: number): void {
-  for (let i = 0; i < 7; i++) {
-    const hgt = 13 - i * 2;
-    const xx = x + dir * (i - 3);
-    fill(ctx, xx - 1, y - (hgt >> 1) - 1, 3, hgt + 2, INK);
-  }
-  for (let i = 0; i < 6; i++) {
-    const hgt = 11 - i * 2;
-    fill(ctx, x + dir * (i - 3), y - (hgt >> 1), 1, hgt, PAL.marker[1]);
-  }
-}
-
 // ------------------------------------------------------------------ the view
+
+const OUTRO_ITEMS = ['lanyard', 'key', 'towel'] as const;
+
+/** Which of the three outro things is on show. */
+function outroIndex(s: Readonly<CheckinState>): number {
+  return s.phase === 'done' ? 2 : Math.min(2, Math.floor((s.phaseTick * 3) / OUTRO_TICKS));
+}
 
 export function createCheckinView(host: ViewHost): MinigameView<CheckinState, CheckinInput> {
   const scene = new THREE.Scene();
@@ -439,26 +433,27 @@ export function createCheckinView(host: ViewHost): MinigameView<CheckinState, Ch
   // ---------------------------------------------------------------- 2D layers
 
   const factionShirt = LOOKS[host.faction].shirt;
-  const blink = (t: number): boolean => Math.floor(t * (host.settings.reduceMotion ? 1.5 : 3)) % 2 === 0;
+  /** The one slow pulse (about once a second); with reduced motion it is a static outline. */
+  const blink = (t: number): boolean => host.settings.reduceMotion || Math.floor(t * 2) % 2 === 0;
 
-  function drawBanner(ctx: Ctx, s: Readonly<CheckinState>, t: number): void {
+  /** One quiet line pinned at the top: the instruction (or what you are handed) and the n/3 counter. */
+  function drawBanner(ctx: Ctx, s: Readonly<CheckinState>): void {
     const b = LAYOUT.banner;
     panel(ctx, { x: b.x - 2, y: b.y, w: b.w + 4, h: b.h }, PAL.paper, { border: INK, lo: PAL.path[1] });
+    const cnt = `${s.progress}/3`;
+    const cw = textWidth(cnt) * 2 + 6;
+    panel(ctx, { x: 178 - cw, y: 2, w: cw, h: b.h - 5 }, PAL.ui.chip, { border: INK });
+    drawText(ctx, cnt, 181 - cw, 4, PAL.paper, { scale: 2 });
+    const room = 178 - cw - 4 - 5;
     const req = currentRequest(s);
-    if (req) {
-      const ins = INSTRUCTION[req];
-      drawItem(ctx, targetKind(req), 4, 4, 36, 19, { mini: true });
-      drawText(ctx, ins.lead, 46, 3, INK);
-      drawText(ctx, ins.big, 46, 12, INK, { scale: 2 });
-      // goal counter, right end
-      const cnt = `${s.progress}/3`;
-      const cw = textWidth(cnt) * 2 + 6;
-      panel(ctx, { x: 178 - cw, y: 4, w: cw, h: 19 }, PAL.ui.chip, { border: INK });
-      drawText(ctx, cnt, 181 - cw, 7, PAL.paper, { scale: 2 });
-    } else {
-      drawText(ctx, 'Checked in. Here you go:', 6, 3, INK);
-      drawText(ctx, 'KEY AND TOWEL', 6, 12, s.phase === 'done' || blink(t) ? PAL.ui.goodDark : INK, { scale: 2 });
+    let lead: string;
+    let big: string;
+    if (req) ({ lead, big } = INSTRUCTION[req]);
+    else {
+      lead = 'Here is your';
+      big = OUTRO_ITEMS[outroIndex(s)]!.toUpperCase();
     }
+    drawText(ctx, fitText(`${lead} ${big}`, room), 5, 7, INK);
   }
 
   function drawBag(ctx: Ctx): void {
@@ -491,57 +486,45 @@ export function createCheckinView(host: ViewHost): MinigameView<CheckinState, Ch
       drawItem(ctx, it.kind, it.x - 1, it.y - 3, it.w, it.h, { faction: factionShirt });
       return;
     }
-    const y = it.y - bounce(s, it);
-    drawItem(ctx, it.kind, it.x, y, it.w, it.h, { faction: factionShirt });
+    const age = s.tick - it.t;
+    // A refused thing gives a short wiggle where it lands; anything else a small settle bounce.
+    const fresh = it.rejected && s.react.kind === 'bad' && s.react.tick === it.t;
+    const wig = fresh && !host.settings.reduceMotion ? ([2, -2, 2, -2, 1, -1][Math.floor(age / 2)] ?? 0) : 0;
+    const x = it.x + wig;
+    const y = it.y - (fresh ? 0 : bounce(s, it));
+    drawItem(ctx, it.kind, x, y, it.w, it.h, { faction: factionShirt });
     if (it.rejected) {
-      panel(ctx, { x: it.x + it.w - 13, y: y - 4, w: 14, h: 13 }, PAL.ui.bad, { border: INK });
-      drawText(ctx, '✗', it.x + it.w - 9, y - 1, PAL.paper);
+      panel(ctx, { x: x + it.w - 13, y: y - 4, w: 14, h: 13 }, PAL.ui.bad, { border: INK });
+      drawText(ctx, '✗', x + it.w - 9, y - 1, PAL.paper);
     }
   }
 
-  function drawDeskZone(ctx: Ctx, t: number, holdingNote: boolean): void {
+  /** The tray on the desk: a quiet outline, pulsing slowly only while you hold the right thing. */
+  function drawDeskZone(ctx: Ctx, t: number, holdingTarget: boolean): void {
     const d = LAYOUT.desk;
-    // An outlined tray on the desk, always visible, labelled DESK.
-    if (holdingNote) pulseRect(ctx, d.x, d.y, d.w, d.h, blink(t));
-    else {
-      fill(ctx, d.x - 2, d.y - 2, d.w + 4, 1, INK);
-      fill(ctx, d.x - 2, d.y + d.h + 1, d.w + 4, 1, INK);
-      fill(ctx, d.x - 2, d.y - 2, 1, d.h + 4, INK);
-      fill(ctx, d.x + d.w + 1, d.y - 2, 1, d.h + 4, INK);
-      fill(ctx, d.x - 1, d.y - 1, d.w + 2, 2, PAL.marker[1]);
-      fill(ctx, d.x - 1, d.y + d.h - 1, d.w + 2, 2, PAL.marker[1]);
-      fill(ctx, d.x - 1, d.y - 1, 2, d.h + 2, PAL.marker[1]);
-      fill(ctx, d.x + d.w - 1, d.y - 1, 2, d.h + 2, PAL.marker[1]);
-    }
-    const lw = textWidth('DESK') + 8;
-    panel(ctx, { x: d.x + 3, y: d.y + d.h - 13, w: lw, h: 12 }, PAL.ui.chip, { border: INK });
-    drawText(ctx, 'DESK', d.x + 7, d.y + d.h - 10, PAL.paper);
-    if (holdingNote) {
-      const bob = host.settings.reduceMotion ? 0 : Math.floor(t * 4) % 2;
-      arrowDown(ctx, d.x + d.w / 2, d.y + 14 + bob);
-    }
-  }
-
-  function drawGuide(ctx: Ctx, s: Readonly<CheckinState>, t: number): void {
-    if (s.phase !== 'dig' || s.beat > 0) return;
-    const held = s.held >= 0 ? s.items.find((i) => i.id === s.held) : undefined;
-    const bob = host.settings.reduceMotion ? 0 : Math.floor(t * 4) % 2;
-    if (held) {
-      if (isClutter(held.kind) || !isCorrect(s, held)) {
-        if (isClutter(held.kind)) {
-          // fling it out: arrows on both sides of the bag
-          arrowSide(ctx, 4 - bob, LAYOUT.bag.y + 40, -1);
-          arrowSide(ctx, 176 + bob, LAYOUT.bag.y + 40, 1);
-        }
-      }
+    if (holdingTarget) {
+      pulseRect(ctx, d.x, d.y, d.w, d.h, blink(t));
       return;
     }
+    fill(ctx, d.x - 2, d.y - 2, d.w + 4, 1, INK);
+    fill(ctx, d.x - 2, d.y + d.h + 1, d.w + 4, 1, INK);
+    fill(ctx, d.x - 2, d.y - 2, 1, d.h + 4, INK);
+    fill(ctx, d.x + d.w + 1, d.y - 2, 1, d.h + 4, INK);
+    fill(ctx, d.x - 1, d.y - 1, d.w + 2, 1, PAL.paper);
+    fill(ctx, d.x - 1, d.y + d.h, d.w + 2, 1, PAL.paper);
+    fill(ctx, d.x - 1, d.y - 1, 1, d.h + 2, PAL.paper);
+    fill(ctx, d.x + d.w, d.y - 1, 1, d.h + 2, PAL.paper);
+  }
+
+  /** The hint: a slow outline and a still arrow on the next thing to touch (Calm rule 1). */
+  function drawGuide(ctx: Ctx, s: Readonly<CheckinState>, t: number): void {
+    if (!showHint(s)) return;
     const next = nextTouch(s);
     if (!next) return;
     pulseRect(ctx, next.x, next.y - bounce(s, next), next.w, next.h, blink(t));
     const tg = target(s);
     const gp = tg ? centre(tg) : centre(next);
-    arrowDown(ctx, Math.round(gp.x), Math.round(next.y - 5 - bob));
+    arrowDown(ctx, Math.round(gp.x), Math.round(next.y - 5));
   }
 
   function drawGhost(ctx: Ctx, s: Readonly<CheckinState>, t: number): void {
@@ -578,27 +561,23 @@ export function createCheckinView(host: ViewHost): MinigameView<CheckinState, Ch
     }
   }
 
+  /** Outro: the lanyard, then the key, then the towel, one at a time on the desk. */
   function drawOutro(ctx: Ctx, s: Readonly<CheckinState>): void {
     if (s.phase !== 'outro' && s.phase !== 'done') return;
     const d = LAYOUT.desk;
-    const age = s.phase === 'done' ? OUTRO_TICKS : s.phaseTick;
-    const kinds = ['lanyard', 'key', 'towel'] as const;
-    kinds.forEach((k, i) => {
-      const a = age - i * 14;
-      if (a < 0) return;
-      const drop = host.settings.reduceMotion ? 0 : Math.max(0, 12 - a * 2);
-      const x = 8 + i * 58;
-      panel(ctx, { x: x - 2, y: d.y - 2 - drop, w: 50, h: 44 }, PAL.path[3], { border: INK });
-      drawItem(ctx, k, x + 4, d.y + 1 - drop, 38, 30);
-      const lab = k.toUpperCase();
-      const lw = textWidth(lab) + 6;
-      panel(ctx, { x: x + 23 - lw / 2, y: d.y + 34 - drop, w: lw, h: 11 }, PAL.ui.good, { border: INK });
-      drawText(ctx, lab, x + 26 - lw / 2, d.y + 36 - drop, PAL.paper);
-    });
+    const i = outroIndex(s);
+    const age = s.phase === 'done' ? OUTRO_TICKS : s.phaseTick - (i * OUTRO_TICKS) / 3;
+    const drop = host.settings.reduceMotion ? 0 : Math.max(0, 8 - age);
+    const w = 60;
+    const h = 40;
+    const x = Math.round(d.x + (d.w - w) / 2);
+    const y = Math.round(d.y + (d.h - h) / 2 - drop);
+    panel(ctx, { x, y, w, h }, PAL.path[3], { border: INK });
+    drawItem(ctx, OUTRO_ITEMS[i]!, x + 10, y + 5, w - 20, h - 10);
   }
 
   function drawSpeech(ctx: Ctx, s: Readonly<CheckinState>): void {
-    if (s.msgTicks <= 0 || !s.msg) return;
+    if (s.msgTicks <= 0 || !s.msg || s.phase !== 'dig') return;
     const head = toStage(volunteer.anchor);
     const w = textWidth(s.msg) + 10;
     const h = 15;
@@ -616,14 +595,6 @@ export function createCheckinView(host: ViewHost): MinigameView<CheckinState, Ch
     drawText(ctx, s.msg, x + 5, y + 4, fg);
   }
 
-  function drawCombo(ctx: Ctx, s: Readonly<CheckinState>): void {
-    if (s.combo < 2 || s.phase !== 'dig') return;
-    const txt = `x${s.combo} STREAK`;
-    const w = textWidth(txt) + 8;
-    panel(ctx, { x: 178 - w, y: LAYOUT.bag.y - 21, w, h: 13 }, PAL.marker[1], { border: INK });
-    drawText(ctx, txt, 182 - w, LAYOUT.bag.y - 18, INK);
-  }
-
   // ---------------------------------------------------------------- animation of the people
 
   function animate(s: Readonly<CheckinState>, t: number): void {
@@ -635,8 +606,9 @@ export function createCheckinView(host: ViewHost): MinigameView<CheckinState, Ch
     if (fresh && s.react.kind === 'bad' && !host.settings.reduceMotion) volunteer.head.rotation.y = Math.sin(since * 0.5) * 0.45;
     me.pose = s.phase !== 'dig' ? 'cheer' : 'idle';
     me.update(t, 0);
+    // The queue just waits (Calm: crowds stay still).
     queue.forEach((c, i) => {
-      c.pose = fresh && s.react.kind === 'bad' && i < 2 ? 'argue' : s.phase !== 'dig' ? 'cheer' : i === 1 ? 'notepad' : 'idle';
+      c.pose = i === 1 ? 'notepad' : 'idle';
       c.update(t + i, 0);
     });
     for (const g of trees) g.update(t);
@@ -669,7 +641,7 @@ export function createCheckinView(host: ViewHost): MinigameView<CheckinState, Ch
       drawWorldTags(t);
       const ctx = host.ctx;
       const held = s.held >= 0 ? s.items.find((i) => i.id === s.held) : undefined;
-      drawDeskZone(ctx, t, !!held && !isClutter(held.kind));
+      drawDeskZone(ctx, t, !!held && isCorrect(s, held));
       drawBag(ctx);
       const bag = s.items.filter((i) => i.state === 'ready').sort((a, b) => a.z - b.z);
       for (const it of bag) drawBagItem(ctx, s, it);
@@ -678,9 +650,8 @@ export function createCheckinView(host: ViewHost): MinigameView<CheckinState, Ch
       drawOutro(ctx, s);
       if (held) drawBagItem(ctx, s, held);
       drawGhost(ctx, s, t);
-      drawCombo(ctx, s);
       drawSpeech(ctx, s);
-      drawBanner(ctx, s, t);
+      drawBanner(ctx, s);
     },
     fx(name, data) {
       const d = { x: LAYOUT.desk.x + LAYOUT.desk.w - 24, y: LAYOUT.desk.y + LAYOUT.desk.h + 6 };
@@ -688,12 +659,11 @@ export function createCheckinView(host: ViewHost): MinigameView<CheckinState, Ch
         host.kit.popup(d.x, d.y, `+${data.points}`, 'good');
         host.kit.haptic('medium');
       } else if (name === 'bad') {
+        // No shake (Calm): the volunteer's words and the wiggle say it.
         const pen = Number(data?.penalty ?? 0);
         if (pen > 0) host.kit.popup(d.x, d.y, `-${pen}s`, 'bad');
-        host.kit.shake(pen > 0 ? 2 : 1);
       } else if (name === 'gavel' && data?.joke) {
         host.kit.popup(d.x, d.y, '-$10', 'bad');
-        host.kit.shake(1);
       }
     },
     dispose() {

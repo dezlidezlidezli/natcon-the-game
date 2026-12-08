@@ -1,7 +1,8 @@
 /**
  * X2 Quorum Pull view: the Auditorium floor in the 3D retro pipeline (big-head delegates, brick
- * walls, wooden floor, the glowing main doors) with a thin 2D layer on top for the two quorum
- * gauges, the PROXY x5 chips, the target arrow and the ghost-hand demo. Reads state only.
+ * walls, wooden floor, the glowing main doors) with a thin 2D layer on top: the pinned guide
+ * line and room counter, a small YOU tag, your line's footstep dots, and (only when stuck) one
+ * still arrow and the ghost hand. Calm by design (guide section 0a). Reads state only.
  *
  * Stage <-> world: a fixed "map camera" with the stage's aspect (180 x 288) defines where every
  * stage point sits on the floor (raycast to y = 0). The render camera is the same camera with a
@@ -9,13 +10,13 @@
  * every device and the 3D bleeds past it on all sides.
  */
 import * as THREE from 'three';
-import { STAGE_H, STAGE_W, STEP_HZ } from '../../sim/minigame';
-import { INK, PAL, centredText, chip, drawSprite, drawText, fill, panel, sprite, textWidth, type Ctx, type MinigameView, type ViewHost } from '../../view/kit';
+import { STAGE_H, STAGE_W } from '../../sim/minigame';
+import { INK, PAL, chip, dottedPath, drawSprite, drawText, fill, panel, sprite, textWidth, type Ctx, type MinigameView, type ViewHost } from '../../view/kit';
 import {
-  LowResPipeline, OUTLINE, TEX, blobShadow, box, col, decalTex, doorMarker, flat, groundPlane, hex, makeCharacter, propId, px, signBoard,
+  LowResPipeline, OUTLINE, TEX, blobShadow, box, col, decalTex, doorMarker, flat, groundPlane, hex, makeCharacter, propId, proud, px, signBoard,
   step, worldTex, rect, type Character,
 } from '../../view/render';
-import { PUSH_R, ROOM, nextTarget, showDemo, votesIn, type Delegate, type QuorumInput, type QuorumState } from './sim';
+import { DOOR_PT, FOLLOW_R, PEOPLE, ROOM, followers, nextTarget, peopleIn, showDemo, type Delegate, type QuorumInput, type QuorumState } from './sim';
 
 // ---------------------------------------------------------------- camera and mapping
 
@@ -179,14 +180,15 @@ export function createQuorumView(host: ViewHost): MinigameView<QuorumState, Quor
   box(80, 0.5, 0.3, conc, 0, 5.6, wallZ + 0.1, trim);
   box(80, 0.3, 0.15, conc, 0, 0.15, wallZ + 0.05, trim);
   merge(trim, OUTLINE.prop);
-  const glassHi = col(PAL.glass[1]);
-  const mullion = col(PAL.concrete[3]);
+  const glassHi = proud(PAL.glass[1], 2);
+  const mullion = proud(PAL.concrete[3], 1);
   const wins = new THREE.Group();
   for (let i = -6; i <= 6; i++) {
     const x = i * 3.2;
     box(2.6, 2.6, 0.25, mullion, x, 7.6, wallZ + 0.05, wins);
-    box(2.2, 2.2, 0.3, glassHi, x, 7.6, wallZ + 0.07, wins);
-    box(0.12, 2.2, 0.35, mullion, x, 7.6, wallZ + 0.09, wins);
+    // each layer at least 0.06 m proud of the one behind (clipping rule 7)
+    box(2.2, 2.2, 0.3, glassHi, x, 7.6, wallZ + 0.09, wins);
+    box(0.12, 2.2, 0.35, proud(PAL.concrete[3], 3), x, 7.6, wallZ + 0.13, wins);
   }
   merge(wins, OUTLINE.prop);
   // Outside, through the doorway: bright path and a gum-green hedge.
@@ -203,7 +205,7 @@ export function createQuorumView(host: ViewHost): MinigameView<QuorumState, Quor
     const leaf = new THREE.Group();
     leaf.position.set(sgn < 0 ? doorL : doorR, 0, wallZ - 1);
     box(0.12, 3, doorW / 2 - 0.1, mullion, 0, 1.5, -(doorW / 4), leaf);
-    box(0.14, 2.6, doorW / 2 - 0.5, glass, 0, 1.5, -(doorW / 4), leaf);
+    box(0.24, 2.6, doorW / 2 - 0.5, glass, 0, 1.5, -(doorW / 4), leaf);
     leaf.rotation.y = sgn * -0.5;
     doors.add(leaf);
   }
@@ -287,7 +289,6 @@ export function createQuorumView(host: ViewHost): MinigameView<QuorumState, Quor
 
   interface DelView {
     ch: Character;
-    mouth: 'flat' | 'o' | 'smile';
     pos: THREE.Vector3;
   }
   let dels: DelView[] = [];
@@ -295,9 +296,9 @@ export function createQuorumView(host: ViewHost): MinigameView<QuorumState, Quor
   const buildDelegates = (s: Readonly<QuorumState>): void => {
     for (const d of dels) d.ch.dispose();
     dels = s.dels.map((d) => {
-      const ch = makeCharacter({ kind: d.kind, seed: host.seed * 31 + d.id * 7, tag: null, pose: d.proxy ? 'papers' : 'idle', mouth: 'flat' });
+      const ch = makeCharacter({ kind: d.kind, seed: host.seed * 31 + d.id * 7, tag: null, pose: 'idle', mouth: 'flat' });
       scene.add(ch.root);
-      return { ch, mouth: 'flat' as const, pos: new THREE.Vector3() };
+      return { ch, pos: new THREE.Vector3() };
     });
     builtFor = s as QuorumState;
   };
@@ -306,37 +307,36 @@ export function createQuorumView(host: ViewHost): MinigameView<QuorumState, Quor
   const hand = sprite(HAND, { '#': INK, w: PAL.paper });
   const arrowDown = sprite(ARROW_DOWN, { '#': INK, o: PAL.marker[2] });
   const arrowUp = sprite(ARROW_UP, { '#': INK, o: PAL.marker[2] });
-  const arrowYou = sprite(ARROW_DOWN, { '#': INK, o: PAL.you[1] });
   const anchorV = new THREE.Vector3();
+  let now = 0;
+  let lastPopup = -9;
 
+  /** The pinned guide line and the one counter: ROOM [bar, red line at half] n/10. */
   function drawGauge(ctx: Ctx, s: Readonly<QuorumState>): void {
-    panel(ctx, { x: 2, y: 2, w: STAGE_W - 4, h: 34 }, PAL.ui.chip, { hi: PAL.ui.chipHi, border: INK });
-    // The pinned one-line guide, with a tiny "up and out" arrow as the picture of the target.
-    const guide = 'Herd them out the doors';
+    panel(ctx, { x: 2, y: 2, w: STAGE_W - 4, h: 34 }, PAL.ui.chip, { border: INK });
+    const guide = 'Lead them out the doors';
     const gw = textWidth(guide) + 12;
     const gx = Math.floor((STAGE_W - gw) / 2);
     drawSprite(ctx, arrowUp, gx, 6);
-    drawText(ctx, guide, gx + 12, 6, PAL.marker[2]);
-    // ROOM [bar with a red half line] n/10
-    const n = votesIn(s);
-    const total = s.totalVotes;
-    const ok = n * 2 >= total;
+    drawText(ctx, guide, gx + 12, 6, PAL.paper);
+    const n = peopleIn(s);
+    const ok = n * 2 >= PEOPLE;
     const y = 20;
     drawText(ctx, 'ROOM', 8, y + 2, PAL.paper);
     const barX = 38;
     const barW = 96;
     panel(ctx, { x: barX, y, w: barW, h: 11 }, PAL.ui.chip, { border: INK });
     const inner = barW - 4;
-    const w = Math.round((inner * n) / total);
+    const w = Math.round((inner * n) / PEOPLE);
     if (w > 0) fill(ctx, barX + 2, y + 2, w, 7, ok ? PAL.marker[1] : PAL.ui.good);
-    for (let i = 1; i < total; i++) {
-      const xx = barX + 2 + Math.round((inner * i) / total);
+    for (let i = 1; i < PEOPLE; i++) {
+      const xx = barX + 2 + Math.round((inner * i) / PEOPLE);
       if (xx < barX + 2 + w) fill(ctx, xx, y + 2, 1, 7, ok ? PAL.marker[0] : PAL.ui.goodDark);
     }
     const lx = barX + 2 + Math.round(inner / 2);
     fill(ctx, lx - 1, y - 2, 3, 15, INK);
     fill(ctx, lx, y - 1, 1, 13, PAL.ui.bad);
-    drawText(ctx, `${n}/${total}`, barX + barW + 6, y + 2, ok ? PAL.paper : PAL.ui.note);
+    drawText(ctx, `${n}/${PEOPLE}`, barX + barW + 6, y + 2, ok ? PAL.paper : PAL.ui.note);
   }
 
   return {
@@ -347,147 +347,98 @@ export function createQuorumView(host: ViewHost): MinigameView<QuorumState, Quor
     },
 
     render(s, _alpha, t) {
+      now = t;
       if (builtFor !== s || dels.length !== s.dels.length) buildDelegates(s);
       const f = host.frame();
       const ui = f.ui.css;
-      cam.setViewOffset(STAGE_W * ui, STAGE_H * ui, -f.stage.x * ui, -f.stage.y * ui, f.cssW, f.cssH);
+      // The pipeline forces camera.aspect to the screen's; fold the stage aspect into the view
+      // offset so the stage still shows exactly the map camera's floor.
+      const pipe = host.gl().pipeline;
+      const aspect = pipe.W / pipe.H;
+      const a0 = STAGE_W / STAGE_H;
+      const sw = STAGE_W * ui;
+      cam.aspect = aspect;
+      cam.setViewOffset((sw * aspect) / a0, STAGE_H * ui, (sw * (aspect - a0)) / (2 * a0) - f.stage.x * ui, -f.stage.y * ui, f.cssW, f.cssH);
       cam.updateProjectionMatrix();
-      const reduce = host.settings.reduceMotion;
 
-      // You.
+      // You, with your reach ring (gold while someone is following you).
       toWorld(s.me.x, s.me.y, tmp);
       me.root.position.set(tmp.x, 0, tmp.z);
       me.root.rotation.y = s.me.dir;
-      const mySpeed = Math.min(1, Math.hypot(s.me.vx, s.me.vy) / 60);
-      me.update(t, mySpeed);
-      let holding = 0;
-      for (const d of s.dels) if (d.st === 'in' && Math.hypot(d.x - s.me.x, d.y - s.me.y) < PUSH_R) holding++;
-      const ring = holding > 0 ? ringHot : ringCool;
-      ringHot.visible = holding > 0;
-      ringCool.visible = holding === 0;
+      const mySpeed = Math.min(1, Math.hypot(s.me.vx, s.me.vy) / 50);
+      me.update(mySpeed > 0.05 ? t : 0, mySpeed);
+      const leading = followers(s) > 0;
+      const ring = leading ? ringHot : ringCool;
+      ringHot.visible = leading;
+      ringCool.visible = !leading;
       ring.position.set(tmp.x, 0.05, tmp.z);
       meShadow.position.set(tmp.x, 0.035, tmp.z);
-      const rx = toWorld(s.me.x + PUSH_R, s.me.y, new THREE.Vector3()).x - tmp.x;
-      const rz = toWorld(s.me.x, s.me.y + PUSH_R, new THREE.Vector3()).z - tmp.z;
-      const pulse = reduce ? 0 : (Math.floor(t * 3) % 2) * 0.03;
-      ring.scale.set(rx * (1 + pulse), rz * (1 + pulse), 1);
+      const rx = toWorld(s.me.x + FOLLOW_R, s.me.y, new THREE.Vector3()).x - tmp.x;
+      const rz = toWorld(s.me.x, s.me.y + FOLLOW_R, new THREE.Vector3()).z - tmp.z;
+      ring.scale.set(rx, rz, 1);
 
-      // Delegates.
+      // Delegates: seated ones sit still; followers walk behind you, facing where they go.
       s.dels.forEach((d: Delegate, i) => {
         const v = dels[i] as DelView;
         const ch = v.ch;
         if (d.st === 'out') {
-          const age = (s.tick - d.at) / STEP_HZ;
-          if (age > 0.9) {
-            ch.root.visible = false;
-            return;
-          }
-          // Walk on out through the doorway.
-          toWorld(d.x, ROOM.wallY - 4, v.pos);
-          ch.root.visible = true;
-          ch.root.position.set(v.pos.x, 0, v.pos.z - age * 4);
-          ch.root.rotation.y = Math.PI;
-          ch.update(t, 1);
+          ch.root.visible = false;
           return;
         }
         ch.root.visible = true;
         toWorld(d.x, d.y, v.pos);
-        const sp = Math.hypot(d.vx, d.vy);
         ch.root.position.set(v.pos.x, 0, v.pos.z);
-        if (d.calm < 30) ch.root.rotation.y = Math.atan2(ROOM.doorX - d.x, ROOM.wallY - d.y);
-        else if (sp > 3) ch.root.rotation.y = Math.atan2(d.vx, d.vy);
+        const sp = Math.hypot(d.vx, d.vy);
+        if (sp > 3) ch.root.rotation.y = Math.atan2(d.vx, d.vy);
+        else if (d.st === 'follow') ch.root.rotation.y = Math.atan2(s.me.x - d.x, s.me.y - d.y);
         else ch.root.rotation.y = 0;
-        ch.update(t, Math.min(1, sp / 30));
-        const mouth = d.calm < 20 ? 'o' : 'flat';
-        if (mouth !== v.mouth) {
-          v.mouth = mouth;
-          ch.setMouth(mouth);
-        }
+        if (sp > 3) ch.update(t, Math.min(1, sp / 40));
+        else ch.update(0, 0);
       });
 
-      const won = s.phase === 'done' && s.won;
-      marker.update(t, won ? 1 : 0);
+      marker.update(t, s.phase === 'done' && s.won ? 1 : 0);
       host.gl().render(scene, cam);
 
       // ---------------------------------------------------------------- 2D layer
       const ctx = host.ctx;
+      if (s.phase !== 'play') return;
       drawGauge(ctx, s);
 
-      // Small badges over heads: "!" when being herded, "x2" on proxy-holders, never overlapping.
-      const placed: { x: number; y: number; w: number; h: number }[] = [];
-      const target = nextTarget(s);
-      const bob = reduce ? 0 : Math.floor(t * 4) % 2;
-      // You: a bright YOU tag and arrow, always on top.
+      // Your line: small footstep dots from you to each follower.
+      const line = s.dels.filter((d) => d.st === 'follow').sort((a, b) => a.slot - b.slot);
+      if (line.length) dottedPath(ctx, [{ x: s.me.x, y: s.me.y }, ...line.map((d) => ({ x: d.x, y: d.y }))], PAL.you[1], 4);
+
+      // You: a small YOU tag above your head.
       me.anchor.getWorldPosition(anchorV);
       const mp = toStage(anchorV);
-      {
-        const w = textWidth('YOU') + 8;
-        const x = Math.max(2, Math.min(STAGE_W - w - 2, mp.x - (w >> 1)));
-        const y = Math.max(58, mp.y - 22 - bob);
-        chip(ctx, x, y, 'YOU', { fill: PAL.you[1], hi: PAL.you[2], fg: INK });
-        drawSprite(ctx, arrowYou, mp.x - 4, y + 13);
-        placed.push({ x, y, w, h: 20 });
-      }
-      const order = s.dels.map((d, i) => ({ d, v: dels[i] as DelView })).filter((e) => e.d.st === 'in');
-      order.sort((a, b) => b.d.y - a.d.y);
-      for (const { d, v } of order) {
-        const pushed = d.calm < 20;
-        if (!d.proxy && !pushed && target !== d) continue;
-        v.ch.anchor.getWorldPosition(anchorV);
-        const p = toStage(anchorV);
-        const label = (d.proxy ? 'x2' : '') + (pushed ? (d.proxy ? ' !' : '!') : '');
-        const w = label ? textWidth(label) + 6 : 0;
-        const x = Math.max(2, Math.min(STAGE_W - w - 2, p.x - (w >> 1)));
-        let y = p.y - 6;
-        for (let k = 0; k < 4 && label; k++) {
-          const hit = placed.find((q) => x < q.x + q.w + 1 && x + w + 1 > q.x && y < q.y + q.h + 1 && y + 12 > q.y);
-          if (!hit) break;
-          y = hit.y - 13;
+      const yw = textWidth('YOU') + 8;
+      chip(ctx, Math.max(2, Math.min(STAGE_W - yw - 2, mp.x - (yw >> 1))), Math.max(40, mp.y - 16), 'YOU', { fill: PAL.you[1], hi: PAL.you[2], fg: INK });
+
+      // The hint (only when stuck): a still arrow over who to fetch, or over the doors.
+      const hint = showDemo(s);
+      if (hint) {
+        const target = nextTarget(s);
+        if (target && !leading) {
+          dels[target.id]?.ch.anchor.getWorldPosition(anchorV);
+          const p = toStage(anchorV);
+          drawSprite(ctx, arrowDown, p.x - 9, Math.max(40, p.y - 14), { scale: 2 });
+        } else {
+          drawSprite(ctx, arrowDown, ROOM.doorX - 9, ROOM.wallY - 12, { scale: 2 });
         }
-        y = Math.max(58, y);
-        if (label) {
-          placed.push({ x, y, w, h: 11 });
-          panel(ctx, { x, y, w, h: 11 }, pushed ? PAL.marker[2] : PAL.paper, { border: INK });
-          drawText(ctx, label, x + 3, y + 2, INK);
-        }
-        if (target === d && !pushed) drawSprite(ctx, arrowDown, p.x - 9, Math.max(58, (label ? y : p.y) - 13) + bob, { scale: 2 });
       }
 
-      // Combo.
-      if (s.combo >= 2 && s.phase === 'play') {
-        const txt = `COMBO x${s.combo}`;
-        centredText(ctx, txt, STAGE_W / 2, 40, PAL.marker[2], { outline: INK, scale: 2 });
-      }
-
-      // Ghost-hand demo: shown until the first useful push, and again after 4 s without one.
-      // The ghost stick leans the way to walk: behind the target, then towards the doors.
-      if (showDemo(s) && !s.stick.on) {
-        const cyc = (t % 1.5) / 1.5;
+      // Ghost hand: at the start and when stuck, hidden while a finger is down. It leans the way to go.
+      if (hint && !s.stick.on) {
+        const cyc = (t % 2) / 2;
         const pref = host.settings.leftHand ? 38 : 142;
         const bx = Math.abs(s.me.x - pref) < 44 && s.me.y > 200 ? 180 - pref : pref;
         const by = 244;
-        let gx = 0;
-        let gy = -1;
-        if (target) {
-          const tx = ROOM.doorX - target.x;
-          const ty = ROOM.wallY - target.y;
-          const tl = Math.hypot(tx, ty) || 1;
-          const ax = target.x - (tx / tl) * 16 - s.me.x;
-          const ay = target.y - (ty / tl) * 16 - s.me.y;
-          const al = Math.hypot(ax, ay);
-          if (al > 10) {
-            gx = ax / al;
-            gy = ay / al;
-          } else {
-            gx = tx / tl;
-            gy = ty / tl;
-          }
-        }
+        const target = nextTarget(s);
+        const goal = target && !leading ? { x: target.x, y: target.y } : DOOR_PT;
+        const gl = Math.hypot(goal.x - s.me.x, goal.y - s.me.y) || 1;
         const reach = Math.round(Math.min(1, cyc * 1.6) * 15);
-        const kx = bx + Math.round(gx * reach);
-        const ky = by + Math.round(gy * reach);
-        ctx.fillStyle = 'rgba(23,18,14,.35)';
-        for (let yy = -22; yy <= 22; yy++) for (let xx = -22; xx <= 22; xx++) if (xx * xx + yy * yy <= 22 * 22) ctx.fillRect(bx + xx, by + yy, 1, 1);
+        const kx = bx + Math.round(((goal.x - s.me.x) / gl) * reach);
+        const ky = by + Math.round(((goal.y - s.me.y) / gl) * reach);
         ctx.fillStyle = PAL.paper;
         for (let a = 0; a < 64; a++) {
           const ang = (a / 64) * Math.PI * 2;
@@ -496,28 +447,22 @@ export function createQuorumView(host: ViewHost): MinigameView<QuorumState, Quor
         ctx.fillStyle = PAL.concrete[2];
         for (let yy = -7; yy <= 7; yy++) for (let xx = -7; xx <= 7; xx++) if (xx * xx + yy * yy <= 49) ctx.fillRect(kx + xx, ky + yy, 1, 1);
         drawSprite(ctx, hand, kx - 4, ky + 2);
-        const lbl = 'DRAG TO WALK';
-        const lw = textWidth(lbl) + 8;
-        chip(ctx, Math.max(2, Math.min(STAGE_W - lw - 2, bx - (lw >> 1))), by + 26, lbl, { fill: PAL.ui.chip, fg: PAL.paper });
       }
     },
 
-    fx(name, data) {
+    fx(name) {
       const k = host.kit;
-      const dx = ROOM.doorX;
-      const dy = ROOM.wallY + 2;
-      if (name === 'good' || name === 'score') {
-        const proxy = data?.proxy === true;
-        k.popup(dx, dy, proxy ? '+2 OUT' : '+1 OUT', 'good');
-        k.haptic(proxy ? 'medium' : 'light');
-        if (proxy) k.shake(1);
-      } else if (name === 'chant') {
-        k.popup(dx, dy + 14, 'Chanting outside', 'info');
-      } else if (name === 'bad' && data?.back) {
-        k.popup(dx, dy + 24, 'Back for air-con', 'bad');
-        k.shake(1);
-      } else if (name === 'win') {
-        k.toast('Inquorate!', 'good');
+      // One small popup at a time, near the doors.
+      const pop = (text: string, tone: 'good' | 'info'): void => {
+        if (now - lastPopup < 0.8) return;
+        lastPopup = now;
+        k.popup(ROOM.doorX, ROOM.wallY + 6, text, tone);
+      };
+      if (name === 'good') {
+        pop('+1 OUT', 'good');
+        k.haptic('light');
+      } else if (name === 'back') {
+        pop('Back for air-con', 'info');
       }
     },
 

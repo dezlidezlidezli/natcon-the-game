@@ -6,7 +6,7 @@ export const meta: MinigameMeta = {
   code: 'M1',
   title: 'Cog the Motions',
   location: 'L8',
-  seconds: 75,
+  seconds: 60,
   tutorial: {
     body: 'Drag the motions they want into the cog.',
     controls: ['drag'],
@@ -14,6 +14,5 @@ export const meta: MinigameMeta = {
   moments: {
     'signed-cog': 'Every faction signed the cog',
     'forged-signature': 'Traced a forged signature',
-    'merged-duplicate': 'Merged the duplicate motions',
   },
 };

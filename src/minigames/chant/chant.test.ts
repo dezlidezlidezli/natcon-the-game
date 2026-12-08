@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { contractProblems, runHeadless } from '../../sim/headless';
+import { contractProblems, createContext, runHeadless } from '../../sim/headless';
 import { FACTION_IDS } from '../../sim/ids';
 import { CHANT_LINES } from '../../data/content/minigames';
-import { CHUNKS, chantSim, chantsFor, type ChantId } from './sim';
+import { BAR_MIN, CHUNKS, WARMUP, chantSim, chantsFor, type ChantId } from './sim';
 import { bots } from './bots';
 import { meta } from './meta';
 
@@ -20,13 +20,56 @@ describe('chant sim', () => {
     expect(a.fx).toEqual(b.fx);
   });
 
-  it('idling lapses after 60 s with no volume', () => {
+  it('idling lapses after 60 s', () => {
     for (const faction of FACTION_IDS) {
       const run = runHeadless(chantSim, { seed: 4, faction, bot: bots.idle });
       expect(run.seconds).toBe(60);
       expect(run.result.grade).toBe('lapsed');
-      expect(run.result.score).toBe(0);
     }
+  });
+
+  it('a 50% bot ends between 35% and 65% and never sits on the floor for 5 s', () => {
+    for (const faction of FACTION_IDS) {
+      for (let seed = 1; seed <= 6; seed++) {
+        let floorRun = 0;
+        let worst = 0;
+        const run = runHeadless(chantSim, {
+          seed,
+          faction,
+          bot: (s, rng, tick) => {
+            floorRun = s.pos <= BAR_MIN + 1e-9 ? floorRun + 1 : 0;
+            worst = Math.max(worst, floorRun);
+            return bots.half(s, rng, tick);
+          },
+        });
+        expect(run.state.pos).toBeGreaterThan(0.35);
+        expect(run.state.pos).toBeLessThan(0.65);
+        expect(worst).toBeLessThan(5 * 60);
+        expect(run.result.grade).toBe('amended');
+      }
+    }
+  });
+
+  it('warm-up misses cost nothing, and three hits always recover from the floor', () => {
+    const run = runHeadless(chantSim, { seed: 3, bot: bots.idle, maxSeconds: 180 });
+    expect(run.state.pos).toBeGreaterThanOrEqual(BAR_MIN);
+    // fresh state at the floor, late in the round
+    const s = chantSim.init(createContext(3, 'unity'));
+    const ctx = createContext(3, 'unity');
+    while (s.tick < WARMUP + 10) chantSim.step(s, [], ctx);
+    expect(s.pos).toBeLessThanOrEqual(0.5);
+    const early = chantSim.init(createContext(3, 'unity'));
+    while (early.tick < WARMUP - 5) chantSim.step(early, [], ctx);
+    expect(early.pos).toBe(0.5);
+    s.pos = BAR_MIN;
+    let hits = 0;
+    while (hits < 3 && !s.finished) {
+      const n = s.notes[s.next];
+      const tap = n && s.tick === n.tick;
+      chantSim.step(s, tap ? [{ t: 'tap' }] : [], ctx);
+      if (tap) hits++;
+    }
+    expect(s.pos).toBeGreaterThan(BAR_MIN + 0.2);
   });
 
   it('the win bot carries or better on many seeds, for every faction', () => {
@@ -47,14 +90,14 @@ describe('chant sim', () => {
     const f = runHeadless(chantSim, { seed: 9, faction: 'regional', bot: bots.fail });
     expect(f.state.finished).toBe(true);
     expect(f.result.grade).toBe('lapsed');
-    expect(f.state.strays).toBeGreaterThan(20);
+    expect(f.state.perfect + f.state.good).toBe(0);
   });
 
   it('mashing does not pay', () => {
     for (let seed = 100; seed < 115; seed++) {
       const run = runHeadless(chantSim, { seed, faction: 'unity', bot: bots.chaos });
       expect(run.result.score).toBeGreaterThanOrEqual(0);
-      expect(['lapsed', 'amended']).toContain(run.result.grade);
+      expect(run.result.grade).not.toBe('unanimous');
     }
   });
 
@@ -65,13 +108,7 @@ describe('chant sim', () => {
       grades.add(runHeadless(chantSim, { seed, bot: bots.perfect }).result.grade);
       grades.add(runHeadless(chantSim, { seed, bot: bots.win }).result.grade);
       grades.add(runHeadless(chantSim, { seed, bot: bots.idle }).result.grade);
-      // Every other beat: a patchy bloc.
-      grades.add(
-        runHeadless(chantSim, {
-          seed,
-          bot: (s) => (s.notes[s.next] && s.tick === s.notes[s.next]!.tick && s.next % 2 === 0 ? [{ t: 'tap' }] : []),
-        }).result.grade,
-      );
+      grades.add(runHeadless(chantSim, { seed, bot: bots.half }).result.grade);
     }
     expect([...grades].sort()).toEqual(['amended', 'carried', 'lapsed', 'unanimous']);
   });

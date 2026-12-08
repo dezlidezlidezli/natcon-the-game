@@ -16,7 +16,7 @@ export const win: B = (s) => {
   // missed, a few are early or late.
   const h = Math.imul(n.tick + s.next * 31, 2654435761) >>> 0;
   const r = h % 20;
-  const off = r === 0 ? 14 : r < 5 ? -6 : r < 9 ? 4 : 0;
+  const off = r === 0 ? 30 : r < 5 ? -10 : r < 9 ? 6 : 0;
   return s.tick === n.tick + off ? TAP : [];
 };
 
@@ -26,7 +26,7 @@ export const perfect: B = (s) => {
   return n && s.tick === n.tick ? TAP : [];
 };
 
-/** Chants on the off-beat, every time: all strays, all misses. Lapses. */
+/** Chants on the off-beat, every time: every word missed. Lapses. */
 export const fail: B = (s) => {
   const n = s.notes[s.next];
   if (!n) return [];
@@ -35,10 +35,16 @@ export const fail: B = (s) => {
   return s.tick === n.tick - half ? TAP : [];
 };
 
+/** Hits every other word, dead on: a patchy bloc (about half the beats). */
+export const half: B = (s) => {
+  const n = s.notes[s.next];
+  return n && s.next % 2 === 0 && s.tick === n.tick ? TAP : [];
+};
+
 /** Does nothing at all (the idle round). */
 export const idle: B = () => [];
 
 /** Random mashing. Used to check the sim never throws and spamming does not pay. */
 export const chaos: B = (_s, rng) => (rng.chance(0.25) ? TAP : []);
 
-export const bots = { win, perfect, fail, idle, chaos };
+export const bots = { win, perfect, half, fail, idle, chaos };

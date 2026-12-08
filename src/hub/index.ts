@@ -20,32 +20,47 @@ import { MINIGAME_IDS, type FactionId, type MinigameId, type MomentKey } from '.
 import { createRng } from '../sim/rng';
 import { loadSave, updateSave, flushSave } from '../view/store';
 import { getSettings, changeSetting } from '../view/settings';
-import { session } from '../view/session';
 import { INK, PAL } from '../view/render/palette';
 import { makeCharacter, type Character } from '../view/render/characters';
 import { decalTex, px } from '../view/render/textures';
 import { drawText, textWidth } from '../view/render/font';
-import { chip, fill, panel, centredText, type Rect } from '../view/kit/draw';
+import { chip, panel, type Rect } from '../view/kit/draw';
 import type { HitSpec } from '../view/kit/ui';
 import { play, tone, noise } from '../audio/index';
 import { haptic } from '../view/kit/haptics';
 import { installEntryVisible, notifyGameReady, openInstallHelp, openSaveCode, setInteractive } from '../pwa/index';
-import { DOORS, REARM_R, TRIGGER_R, DOOR_R, SPAWN, VISITS, findPath, kitSpot, moveBody, resolve, type DoorDef } from '../data/hub';
+import { DOORS, DOOR_ORDER, REARM_R, TRIGGER_R, DOOR_R, SPAWN, VISITS, findPath, kitSpot, moveBody, resolve, type DoorDef } from '../data/hub';
 import { DOOR_CARD } from '../data/content/ui';
 import { KIT_COPY } from '../data/content/collectibles';
 import { buildWorld, type DoorHandle } from './world';
 import { drawCrumbs, drawLabels, projectTo, type Label } from './labels';
-import { makeNpcs, makeVoices, pickBark, speakersFor, stepNpcs, type Npc, type Speaker } from './npcs';
+import { HUB_SHADOW_Y, makeNpcs, makeVoices, pickBark, speakersFor, stepNpcs, type Npc, type Speaker } from './npcs';
 import { installMeta, collectKit, kitComplete, onNotice, bestGrade, KIT_ON_MAP } from './meta';
 import { screenExtraHits, bingoScreen, kitScreen, mapScreen, menuScreen, setupScreen, titleFor, titleScreen, type Screen, type SetupState } from './screens';
 
-const SPEED = 5.5; // m/s at full stick
+const SPEED = 6.9; // m/s at full stick
 const CAM_OFF = new THREE.Vector3(0, 17.5, 21.8);
 /** Walking zoom (camera distance factor) and how far ahead (north) of the player the camera looks. */
 const ZOOM = 1.22;
 const LEAD = 1.2;
 /** Dev/e2e only: `?hubslow=0.15` slows hub time so cutscenes can be captured frame by frame. */
 const TIME_SCALE = Math.max(0.02, Math.min(1, Number(new URLSearchParams(location.search).get('hubslow')) || 1));
+
+const HINT_KEY = 'natcon.hubHintSeen';
+function hintSeen(): boolean {
+  try {
+    return localStorage.getItem(HINT_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+function markHintSeen(): void {
+  try {
+    localStorage.setItem(HINT_KEY, '1');
+  } catch {
+    /* cosmetic */
+  }
+}
 
 /** Per-visit hub memory (survives scene rebuilds, never saved). */
 const visit = {
@@ -57,6 +72,7 @@ const visit = {
   heard: new Set<string>(),
   visited: new Set<string>(),
   playedAllSent: false,
+  auto: null as MinigameId | null,
   clock: 1,
   pos: null as { x: number; z: number; h: number } | null,
 };
@@ -90,7 +106,7 @@ export function startHub(app: App): void {
 
   // ---------------------------------------------------------------- player
   let faction: FactionId = save.profile.faction ?? 'unity';
-  let me: Character = makeCharacter({ kind: faction, look: save.profile.look, player: true, tag: null });
+  let me: Character = makeCharacter({ kind: faction, look: save.profile.look, player: true, tag: null, shadowY: HUB_SHADOW_Y });
   scene.add(me.root);
   const ring = new THREE.Mesh(
     new THREE.PlaneGeometry(1.5, 1.5),
@@ -106,14 +122,15 @@ export function startHub(app: App): void {
     }),
   );
   ring.rotation.x = -Math.PI / 2;
-  ring.position.y = 0.09;
+  ring.position.y = 0.125;
   ring.userData.noMask = true;
   scene.add(ring);
   const P = { x: visit.pos?.x ?? SPAWN.x, z: visit.pos?.z ?? SPAWN.z, h: visit.pos?.h ?? 0, vx: 0, vz: 0, speed: 0 };
-  const rebuildPlayer = (kind: FactionId, look = loadSave().profile.look): void => {
+  const rebuildPlayer = (kind: FactionId, look = loadSave().profile.look, lanyard = true): void => {
     scene.remove(me.root);
     me.dispose();
-    me = makeCharacter({ kind, look, player: true, tag: null });
+    // the set-up preview leaves the lanyard off so the shirt print reads
+    me = makeCharacter({ kind, look, player: lanyard, tag: null, shadowY: HUB_SHADOW_Y });
     scene.add(me.root);
   };
 
@@ -143,15 +160,22 @@ export function startHub(app: App): void {
   });
 
   // ---------------------------------------------------------------- camera
-  const camera = new THREE.PerspectiveCamera(44, 1, 1, 170);
+  const camera = new THREE.PerspectiveCamera(44, 1, 1, 110);
   const cam = { x: P.x, z: P.z - LEAD, zoom: ZOOM };
   const placeCamera = (tx: number, tz: number, zoom: number, dt: number, snap = false): void => {
-    const k = snap ? 1 : 1 - Math.exp(-dt * 6);
+    const k = snap ? 1 : 1 - Math.exp(-dt * 3);
     cam.x += (tx - cam.x) * k;
     cam.z += (tz - cam.z) * k;
-    cam.zoom += (zoom - cam.zoom) * (snap ? 1 : 1 - Math.exp(-dt * 4));
+    cam.zoom += (zoom - cam.zoom) * (snap ? 1 : 1 - Math.exp(-dt * 2));
     camera.position.set(cam.x + CAM_OFF.x * cam.zoom, CAM_OFF.y * cam.zoom, cam.z + CAM_OFF.z * cam.zoom);
     camera.lookAt(cam.x, 0, cam.z);
+    // Depth precision goes with 1 / near: keep near as far out as the zoom allows (nothing on
+    // screen is closer than about a third of the camera distance) and far just past the fog.
+    const near = Math.max(1, Math.round(cam.zoom * 8) / 2);
+    if (near !== camera.near) {
+      camera.near = near;
+      camera.updateProjectionMatrix();
+    }
   };
   placeCamera(P.x, P.z - LEAD, ZOOM, 0, true);
 
@@ -215,34 +239,23 @@ export function startHub(app: App): void {
   let disposed = false;
   let hudHits: HitSpec[] = [];
 
-  function nearestNpc(r: number): Npc | null {
-    let best: Npc | null = null;
-    let bd = r;
-    for (const n of npcs) {
-      const d = Math.hypot(n.x - P.x, n.z - P.z);
-      if (d < bd) {
-        bd = d;
-        best = n;
-      }
-    }
-    return best;
-  }
-
   function say(anchor: THREE.Object3D, text: string, key: string): void {
-    bubble = { text, anchor, until: nowS + Math.min(4.2, 2.2 + text.length * 0.045), key };
+    bubble = { text, anchor, until: nowS + Math.min(3, 1.8 + text.length * 0.03), key };
     tone({ freq: 420 + (key.length % 5) * 60, to: 520 + (key.length % 3) * 80, dur: 0.06, type: 'square', gain: 0.04 });
   }
 
+  // calm: one small toast at a time, rarely; a soft tick sound instead of fanfare
+  let lastToast = -99;
+  const calmToast = (text: string, tone2: 'good' | 'info' = 'info', force = false): void => {
+    const now = performance.now() / 1000;
+    if (!force && now - lastToast < 5) return;
+    lastToast = now;
+    app.ui.toast(text, tone2, 1.6);
+  };
+  const softTick = (): void => tone({ freq: 880, to: 990, dur: 0.05, type: 'sine', gain: 0.03 });
   const unNotice = onNotice((n) => {
-    if (n.kind === 'line') {
-      play('gavel');
-      const near = nearestNpc(9);
-      if (near) say(near.ch.anchor, 'Carried!', 'bingo-line');
-      app.ui.toast(n.text, 'good');
-    } else if (n.kind === 'full') {
-      play('crowd');
-      app.ui.toast(n.text, 'good', 3);
-    } else app.ui.toast(n.text, 'info', 1.8);
+    softTick();
+    if (n.kind === 'line' || n.kind === 'full') calmToast(n.text, 'good');
   });
 
   // ---------------------------------------------------------------- doors
@@ -277,7 +290,7 @@ export function startHub(app: App): void {
     armed.set(h.def.minigame, false);
     wipe = 1;
     h.setOpen(1);
-    placeCamera(pts.D.x, pts.D.z, 0.85, 0, true);
+    placeCamera(pts.D.x, pts.D.z, 1.05, 0, true);
   }
 
   function openingSoon(h: DoorHandle): void {
@@ -328,7 +341,7 @@ export function startHub(app: App): void {
     const st0 = setupState();
     let shownKind = st0.faction ?? faction;
     let shownLook = JSON.stringify(st0.look);
-    if (st0.faction) rebuildPlayer(st0.faction, st0.look);
+    rebuildPlayer(st0.faction ?? faction, st0.look, false);
     screen = setupScreen(
       app,
       st0,
@@ -338,7 +351,7 @@ export function startHub(app: App): void {
         if (k !== shownKind || lk !== shownLook) {
           shownKind = k;
           shownLook = lk;
-          rebuildPlayer(k, st.look);
+          rebuildPlayer(k, st.look, false);
         }
       },
       (st) => {
@@ -395,12 +408,12 @@ export function startHub(app: App): void {
       (id) => {
         screen = null;
         if (!isBuilt(id)) {
-          app.ui.toast(`${label(id)}: opening soon.`, 'info');
+          calmToast(`${label(id)}: opening soon.`, 'info', true);
           return;
         }
         visit.guide = id;
         guideT = 0;
-        app.ui.toast(`Follow the arrows to ${label(id)}.`, 'info');
+        calmToast(`Guide: ${label(id)}`, 'info', true);
       },
       () => (screen = null),
     );
@@ -440,12 +453,51 @@ export function startHub(app: App): void {
           if (tmpV.x > f.x0 && tmpV.x < f.x1 && tmpV.z > f.z0 && tmpV.z < f.z1 && tmpV.y < f.y1) hide = true;
         }
       }
+      // ... and anything covering a door that is in view
+      for (const d of DOORS) {
+        if (hide) break;
+        if (Math.abs(d.x - P.x) > 14 || d.z < P.z - 22 || d.z > P.z + 12) continue;
+        if (Math.abs(d.x - cx) > (f.x1 - f.x0) / 2 + 2 || cz < d.z - 3) continue;
+        headV.set(d.x - d.nx * 1.7, 1.8, d.z - d.nz * 1.7 + 0.2);
+        const dcam = tmpV.copy(camV).sub(headV);
+        for (let i = 2; i <= 14 && !hide; i++) {
+          const k = i * 0.045;
+          const x = headV.x + dcam.x * k;
+          const y = headV.y + dcam.y * k;
+          const z = headV.z + dcam.z * k;
+          if (x > f.x0 && x < f.x1 && z > f.z0 && z < f.z1 && y < f.y1) hide = true;
+        }
+      }
       f.set(hide);
     }
   }
 
+  /** Calm door rings: no spinning gem, no running chevrons, no pulsing; a soft static beam on the target only. */
+  function calmMarker(h: DoorHandle, target: boolean): void {
+    for (const o of h.marker.root.children) {
+      const m = o as THREE.Mesh;
+      if (!m.isMesh) continue;
+      const g = m.geometry.type;
+      if (g === 'OctahedronGeometry' || g === 'ShapeGeometry') m.visible = false;
+      else if (g === 'CylinderGeometry') {
+        m.visible = target;
+        (m.material as THREE.MeshBasicMaterial).opacity = 0.16;
+      } else if (g === 'PlaneGeometry') m.scale.setScalar(1);
+    }
+  }
+
+  /**
+   * The guide target stays fixed until that game has been played (or the player picks another on
+   * the map); only then is the nearest unplayed door chosen. Never re-picked while walking.
+   */
   function chooseAutoGuide(): MinigameId {
     const s = loadSave();
+    const cur = visit.auto;
+    if (cur && isBuilt(cur) && !(s.plays[cur] ?? 0)) return cur;
+    visit.auto = pickNearestGuide(s);
+    return visit.auto;
+  }
+  function pickNearestGuide(s: ReturnType<typeof loadSave>): MinigameId {
     const open = DOORS.filter((d) => isBuilt(d.minigame));
     const pool = open.length ? open : DOORS;
     const unplayed = pool.filter((d) => !(s.plays[d.minigame] ?? 0));
@@ -464,7 +516,7 @@ export function startHub(app: App): void {
   function barkTick(): void {
     if (bubble && nowS > bubble.until) {
       bubble = null;
-      barkCool = 2.6;
+      barkCool = 8;
     }
     if (bubble || mode !== 'walk' || app.ui.modalOpen || screen) return;
     if (barkCool > 0) return;
@@ -490,8 +542,8 @@ export function startHub(app: App): void {
       return;
     }
     const b = pickBark(best, { faction, heard: visit.heard, npcs, now: performance.now() / 1000, rng });
-    if (!b) {
-      barkCool = 1.5;
+    if (!b || b.text.length > 64) {
+      barkCool = 2;
       return;
     }
     visit.heard.add(b.id);
@@ -501,7 +553,6 @@ export function startHub(app: App): void {
   }
 
   // ---------------------------------------------------------------- HUD
-  const fmt = (n: number): string => n.toLocaleString('en-AU');
   function hudButtons(): void {
     const s = app.frame.uiSafe;
     const left = getSettings().leftHand;
@@ -515,6 +566,8 @@ export function startHub(app: App): void {
     ];
   }
 
+  const signSeen = new Map<object, number>();
+
   /** HUD areas (chips, buttons, door card, hint, stick) in tag-layer pixels: labels keep out of them. */
   function hudObstacles(): { x: number; y: number; w: number; h: number }[] {
     if (mode !== 'walk') return [];
@@ -522,7 +575,7 @@ export function startHub(app: App): void {
     const s = f.uiSafe;
     const k = app.tags.W / f.ui.W;
     const R = (x: number, y: number, w: number, h: number): { x: number; y: number; w: number; h: number } => ({ x: Math.floor(x * k), y: Math.floor(y * k), w: Math.ceil(w * k), h: Math.ceil(h * k) });
-    const out = [R(s.x, s.y, 112, 44), R(s.x + s.w - 76, s.y, 76, 26)];
+    const out = [R(s.x, s.y, 120, 20), R(s.x + s.w - 76, s.y, 76, 26)];
     out.push(R(s.x + (s.w - 176) / 2, s.y + s.h - (visit.walked ? 40 : 128), 176, visit.walked ? 40 : 128));
     const sr = STICK_RADIUS + 4;
     if (stick.active) out.push(R(stick.cx - sr, stick.cy - sr, sr * 2, sr * 2));
@@ -546,12 +599,10 @@ export function startHub(app: App): void {
     }
   }
 
-  function drawHud(c: CanvasRenderingContext2D, t: number): void {
+  function drawHud(c: CanvasRenderingContext2D, _t: number): void {
     const f = app.frame;
     const s = f.uiSafe;
     const sv = loadSave();
-    chip(c, s.x, s.y, `Numbers ${fmt(sv.numbers)}`, { fill: PAL.ui.numbers, hi: PAL.ui.numbersHi });
-    chip(c, s.x, s.y + 14, `Deposit $${session.deposit}`, { fill: session.deposit < 50 ? PAL.ui.badDark : PAL.ui.chip });
     for (const h of hudHits) app.ui.paintHit(c, h);
     // the always-on guide chip
     const gid = visit.guide ?? autoGuide;
@@ -559,22 +610,42 @@ export function startHub(app: App): void {
       const d = DOORS.find((x) => x.minigame === gid)!;
       const metres = Math.max(1, Math.round(guidePath.length * 0.5 || Math.hypot(d.x - P.x, d.z - P.z)));
       const txt = `${label(gid)} ▶ ${metres} m`;
-      chip(c, s.x, s.y + 30, txt, { fill: PAL.marker[1], hi: PAL.marker[2], fg: INK });
+      chip(c, s.x, s.y + 4, txt, { fill: PAL.marker[1], hi: PAL.marker[2], fg: INK });
       tmpV.set(d.x, 1, d.z);
       const p = projectTo(tmpV, camera, f.ui.W, f.ui.H);
-      if (p && (p[0] < s.x + 4 || p[0] > s.x + s.w - 4 || p[1] < s.y + 50 || p[1] > s.y + s.h - 4)) {
+      if (p && (p[0] < s.x + 4 || p[0] > s.x + s.w - 4 || p[1] < s.y + 30 || p[1] > s.y + s.h - 4)) {
         const cx = s.x + s.w / 2;
         const cy = s.y + s.h / 2;
         const ang = Math.atan2(p[1] - cy, p[0] - cx);
         const kx = Math.abs(Math.cos(ang)) > 1e-3 ? (s.w / 2 - 12) / Math.abs(Math.cos(ang)) : 1e9;
         const ky = Math.abs(Math.sin(ang)) > 1e-3 ? (s.h / 2 - 30) / Math.abs(Math.sin(ang)) : 1e9;
         const k = Math.min(kx, ky);
-        drawArrow(c, Math.round(cx + Math.cos(ang) * k), Math.round(cy + Math.sin(ang) * k), ang, Math.floor(t * 3) % 2);
+        drawArrow(c, Math.round(cx + Math.cos(ang) * k), Math.round(cy + Math.sin(ang) * k), ang, 0);
       }
+    }
+    // small edge pips for other doors within ~25 m that are off screen, so players discover them
+    for (const d of DOORS) {
+      if (d.minigame === gid) continue;
+      if (Math.hypot(d.x - P.x, d.z - P.z) > 25) continue;
+      tmpV.set(d.x, 2, d.z - 1.7);
+      const p = projectTo(tmpV, camera, f.ui.W, f.ui.H);
+      if (!p) continue;
+      const x0 = s.x + 3;
+      const x1 = s.x + s.w - 4;
+      const y0 = s.y + 30;
+      const y1 = s.y + s.h - 4;
+      if (p[0] >= x0 && p[0] <= x1 && p[1] >= y0 && p[1] <= y1) continue;
+      const px2 = Math.round(Math.max(x0, Math.min(x1, p[0])));
+      const py2 = Math.round(Math.max(y0, Math.min(y1, p[1])));
+      const fillC = isBuilt(d.minigame) ? PAL.marker[2] : PAL.metal[1];
+      c.fillStyle = INK;
+      for (let dy = -3; dy <= 3; dy++) c.fillRect(px2 - (3 - Math.abs(dy)), py2 + dy, (3 - Math.abs(dy)) * 2 + 1, 1);
+      c.fillStyle = fillC;
+      for (let dy = -2; dy <= 2; dy++) c.fillRect(px2 - (2 - Math.abs(dy)), py2 + dy, (2 - Math.abs(dy)) * 2 + 1, 1);
     }
     // door card near a door
     let near: DoorDef | null = null;
-    let nd = 6;
+    let nd = 4;
     for (const d of DOORS) {
       const dd = Math.hypot(d.x - P.x, d.z - P.z);
       if (dd < nd) {
@@ -582,7 +653,7 @@ export function startHub(app: App): void {
         near = d;
       }
     }
-    const hintOn = !visit.walked;
+    const hintOn = !visit.walked && !hintSeen();
     if (near && mode === 'walk') {
       const id = near.minigame;
       const built = isBuilt(id);
@@ -590,24 +661,18 @@ export function startHub(app: App): void {
       const g = bestGrade(id);
       const gl = g ? (g === 'amended' ? 'Amended' : g[0]!.toUpperCase() + g.slice(1)) : '';
       const line2 = !built ? 'Opening soon' : best !== undefined ? `Best ${best}${gl ? ` · ${gl}` : ''}` : DOOR_CARD.noBest;
-      const w = Math.min(s.w, 176);
-      const r = { x: Math.floor(s.x + (s.w - w) / 2), y: s.y + s.h - (hintOn ? 126 : 38), w, h: 34 };
-      panel(c, r, PAL.paper, { hi: PAL.path[3], lo: PAL.path[1], shadow: true });
-      fill(c, r.x + 1, r.y + 1, 4, r.h - 2, built ? PAL.marker[1] : PAL.metal[1]);
-      drawText(c, label(id), r.x + 9, r.y + 5, INK);
-      drawText(c, line2, r.x + 9, r.y + 18, PAL.metal[0]);
-      if (built) {
-        const go = 'Walk in';
-        chip(c, r.x + r.w - textWidth(go) - 14, r.y + 10, go, { fill: PAL.ui.accent, hi: PAL.marker[2], fg: INK });
-      }
-      if ((sv.plays[id] ?? 0) > 0) drawText(c, '✓', r.x + 9 + textWidth(label(id)) + 4, r.y + 5, PAL.ui.goodDark);
+      // small and quiet: one line, only right by the door
+      const txt = `${label(id)}${(sv.plays[id] ?? 0) > 0 ? ' ✓' : ''} · ${built ? (best !== undefined ? line2 : 'Walk in') : 'Opening soon'}`;
+      const w = Math.min(s.w, textWidth(txt) + 12);
+      const r = { x: Math.floor(s.x + (s.w - w) / 2), y: s.y + s.h - (hintOn ? 70 : 22), w, h: 16 };
+      panel(c, r, PAL.paper, { hi: PAL.path[3], lo: PAL.path[1] });
+      drawText(c, txt, r.x + 6, r.y + 4, INK);
     }
     // the first-walk hint, near the thumb; stays until the player has walked
     if (hintOn && mode === 'walk' && !stick.active && !app.ui.modalOpen && !screen) {
       const cx = Math.round(s.x + s.w / 2);
       const cy = s.y + s.h - 40;
-      const a = t * 2.2;
-      drawStick(c, cx, cy, Math.round(cx + Math.cos(a) * 12), Math.round(cy + Math.sin(a) * 9));
+      drawStick(c, cx, cy, cx, cy - 10);
       const msg = 'Drag anywhere to walk';
       const w = textWidth(msg) + 10;
       panel(c, { x: cx - (w >> 1), y: cy - 44, w, h: 14 }, PAL.ui.chip, { hi: PAL.ui.chipHi });
@@ -621,15 +686,12 @@ export function startHub(app: App): void {
     const f = app.frame;
     const W = f.ui.W;
     const H = f.ui.H;
-    const bands = 12;
-    const bh = Math.ceil(H / bands);
-    const st = Math.ceil(k * 8) / 8;
+    // a plain quick fade (no bars, no flashing)
+    c.save();
+    c.globalAlpha = Math.max(0, Math.min(1, k));
     c.fillStyle = INK;
-    for (let i = 0; i < bands; i++) {
-      const h = Math.ceil(bh * st);
-      c.fillRect(0, i * bh + (i % 2 === 0 ? 0 : bh - h), W, h);
-    }
-    if (st >= 1) centredText(c, 'NatCon', Math.floor(W / 2), Math.floor(H / 2) - 4, PAL.ui.chipHi);
+    c.fillRect(0, 0, W, H);
+    c.restore();
   }
 
   // ---------------------------------------------------------------- the scene
@@ -664,7 +726,10 @@ export function startHub(app: App): void {
           P.h = Math.atan2(vx, vz);
           P.speed = Math.min(1, moved / Math.max(dt, 1e-3) / SPEED);
           visit.walkedDist += moved;
-          if (visit.walkedDist > 2) visit.walked = true;
+          if (visit.walkedDist > 2 && !visit.walked) {
+            visit.walked = true;
+            markHintSeen();
+          }
         }
       }
 
@@ -672,12 +737,12 @@ export function startHub(app: App): void {
       let hidden = false;
       let camTX = P.x;
       let camTZ = P.z - LEAD;
-      let zoom = mode === 'setup' ? 0.34 : ZOOM;
+      let zoom = mode === 'setup' ? 0.42 : ZOOM;
       if (cut && (mode === 'enter' || mode === 'exit')) {
         const ct = t - cut.t0;
         const h = cut.door;
         const cu = cut;
-        zoom = cu.fade ? ZOOM : 0.85;
+        zoom = cu.fade ? ZOOM : 1.05;
         camTX = (P.x + cu.D.x) / 2;
         camTZ = (P.z + cu.D.z) / 2;
         const once = (k: string, fn: () => void): void => {
@@ -778,10 +843,9 @@ export function startHub(app: App): void {
             scene.remove(k.pick.root);
             kits.splice(i, 1);
             if (collectKit(k.def.id)) {
-              play('pickup');
-              haptic('medium');
-              app.ui.toast(`${KIT_COPY.pickupToast.replace('{name}', k.def.name)}. ${k.def.caption}`, 'good', 3);
-              if (kitComplete()) app.ui.toast(KIT_COPY.fullSetToast, 'good', 3.2);
+              softTick();
+              haptic('light');
+              calmToast(kitComplete() ? KIT_COPY.fullSetToast : KIT_COPY.pickupToast.replace('{name}', k.def.name), 'good', true);
             }
           }
         }
@@ -816,19 +880,25 @@ export function startHub(app: App): void {
       // ---- player pose
       if (mode === 'setup') P.h = 0;
       me.root.position.set(P.x, 0, P.z);
-      me.root.rotation.y = Math.round(P.h / (Math.PI / 4)) * (Math.PI / 4);
+      const showH = Math.cos(P.h) > -0.3 ? Math.atan2(Math.sin(P.h), Math.cos(P.h) + 0.55) : P.h;
+      me.root.rotation.y = Math.round(showH / (Math.PI / 4)) * (Math.PI / 4);
       me.root.visible = !hidden && mode !== 'busy';
       me.update(t, P.speed);
-      for (const n of npcs) n.ch.update(t, n.speed);
+      for (const n of npcs) n.ch.update(t + n.def.seed * 0.37, n.speed); // out of step: no group animates together
       ring.visible = me.root.visible && mode !== 'title' && mode !== 'setup';
-      ring.position.set(P.x, 0.09, P.z);
-      ring.scale.setScalar(1 + (Math.floor(t * 3) % 2) * 0.06);
+      ring.position.set(P.x, 0.125, P.z);
       if (mode === 'walk') visit.pos = { x: P.x, z: P.z, h: P.h };
 
-      // ---- door markers
+      // ---- door markers, beacons and boards
+      const doorSave = loadSave();
       for (const [id, h] of world.doors) {
         const d = Math.hypot(h.def.x - P.x, h.def.z - P.z);
+        const target = id === (visit.guide ?? autoGuide) && mode === 'walk';
         h.marker.update(t, mode === 'enter' && cut?.door === h ? 1 : armed.get(id) && d < TRIGGER_R ? 0.5 : 0);
+        calmMarker(h, target);
+        // a beacon of a door behind the player would loom over the bottom of the screen
+        h.setBeacon(h.def.z < P.z + 2);
+        h.setState(!isBuilt(id) ? 'soon' : (doorSave.plays[id] ?? 0) > 0 ? 'played' : 'open', t, target, getSettings().reduceMotion);
       }
 
       // ---- camera
@@ -839,7 +909,7 @@ export function startHub(app: App): void {
         zoom = 1.9;
       } else if (mode === 'setup') {
         camTX = P.x;
-        camTZ = P.z + (app.frame.ui.H / app.frame.ui.W > 2 ? 2.9 : 1.6);
+        camTZ = P.z + (app.frame.ui.H / app.frame.ui.W > 2 ? 2.6 : 1.7);
       }
       placeCamera(camTX, camTZ, zoom, dt);
       updateFaders();
@@ -862,7 +932,16 @@ export function startHub(app: App): void {
       if (mode !== 'setup' && mode !== 'title') {
         for (const s of world.signs) {
           s.anchor.getWorldPosition(tmpV);
-          if (Math.abs(tmpV.x - cam.x) > 22 || tmpV.z < cam.z - 40 || tmpV.z > cam.z + 14) continue;
+          // one label per door: a door's own wall sign replaces building / gate signs beside it
+          if (DOORS.some((d) => Math.abs(tmpV.x - d.x) < 6 && Math.abs(tmpV.z - (d.z - d.nz * 1.7)) < 4)) continue;
+          const near = Math.hypot(tmpV.x - P.x, tmpV.z - P.z) < 9;
+          const since = signSeen.get(s);
+          if (!near) {
+            if (since !== undefined && t - since > 4) signSeen.delete(s);
+            continue;
+          }
+          if (since === undefined) signSeen.set(s, t);
+          else if (t - since > 3) continue;
           labels.push({ kind: s.style === 'post' ? 'post' : 'sign', anchor: s.anchor, text: s.text, prio: s.style === 'post' ? 8 : 10 });
         }
         const sv = loadSave();
@@ -870,16 +949,19 @@ export function startHub(app: App): void {
           const d = Math.hypot(h.def.x - P.x, h.def.z - P.z);
           if (d > 26) continue;
           const played = (sv.plays[id] ?? 0) > 0;
-          const sub = d < 9 ? (!isBuilt(id) ? 'Opening soon' : played ? `✓ Best ${sv.best[id] ?? 0}` : 'Walk in to play') : undefined;
-          labels.push({ kind: 'door', anchor: h.tagAnchor, text: label(id), sub, prio: 50 - d * 0.1 });
+          const soon = !isBuilt(id);
+          // fixed priority (door order), so labels never swap places from frame to frame
+          const order = DOOR_ORDER.indexOf(id);
+          labels.push({ kind: 'door', anchor: h.tagAnchor, text: soon ? `${label(id)} · SOON` : played ? `${label(id)} ✓` : label(id), prio: 70 - order, dim: soon });
         }
-        const byDist = npcs.map((n) => ({ n, d: Math.hypot(n.x - P.x, n.z - P.z) })).filter((e) => e.d < 12).sort((a, b) => a.d - b.d).slice(0, 7);
-        for (const { n, d } of byDist) if (n.ch.tag) labels.push({ kind: 'name', anchor: n.ch.anchor, text: n.ch.tag.text, tag: n.ch.tag, prio: 30 - d });
+        // an NPC's name tag shows only while it is speaking
+        const speaking = bubble ? npcs.find((n) => n.ch.anchor === bubble!.anchor) : undefined;
+        if (speaking?.ch.tag) labels.push({ kind: 'name', anchor: speaking.ch.anchor, text: speaking.ch.tag.text, tag: speaking.ch.tag, prio: 20 });
         if (bubble) labels.push({ kind: 'bubble', anchor: bubble.anchor, text: bubble.text, prio: 100 });
       }
       if (mode === 'walk' && guidePath.length) {
         const crumbs: { x: number; z: number }[] = [];
-        for (let i = 3; i < guidePath.length && i < 60; i += 3) crumbs.push(guidePath[i]!);
+        for (let i = 4; i < guidePath.length && i < 60; i += 4) crumbs.push(guidePath[i]!);
         drawCrumbs(app.tags, camera, crumbs, t);
       }
       drawLabels(app.tags, camera, labels, t, mode === 'walk' || mode === 'exit' || mode === 'enter' ? { feet: me.root, head: me.anchor, hidden } : null, hudObstacles());
@@ -914,7 +996,7 @@ export function startHub(app: App): void {
   };
   app.setScene(hub);
   // toasts sit below the Numbers / Deposit / guide chips
-  app.ui.toastTop = 46;
+  app.ui.toastTop = 20;
   (window as unknown as { __natconHub?: unknown }).__natconHub = {
     state: () => ({ x: P.x, z: P.z, mode, screen: !!screen, modal: app.ui.modalOpen, walked: visit.walked, guide: visit.guide ?? autoGuide, clock }),
     tp: (x: number, z: number) => {
@@ -923,6 +1005,7 @@ export function startHub(app: App): void {
       P.z = r.z;
       placeCamera(P.x, P.z - LEAD, ZOOM, 0, true);
     },
+    door: (id: MinigameId) => DOORS.find((d) => d.minigame === id) ?? null,
   };
   // setScene clears overlays: open the title after it.
   if (mode === 'title') openTitle();

@@ -3,7 +3,7 @@
  *
  * One verb: TAP one of three big answers. A micro-puzzle pops over the person ahead in the lunch
  * queue (lanyard colour, vending change, dietary tray, finish the chant). Right: you slip past
- * them. Wrong or too slow: you are bumped back one place. Reach the bain-marie before the trays
+ * them. Wrong: you are bumped back one place (no per-puzzle timer; the trays are the clock). Reach the bain-marie before the trays
  * run out (the round clock). Idle rounds lapse.
  */
 import { STEP_HZ, gradeFor, roundTicks, type MinigameContext, type MinigameResult, type MinigameSim, type HudState } from '../../sim/minigame';
@@ -16,13 +16,11 @@ export const ROUND_SECONDS = 75;
 /** People ahead of you at the start, and behind you (so a bump is visible). */
 export const START_AHEAD = 10;
 export const BEHIND = 3;
-/** Seconds to answer a puzzle (the first two are gentler). */
-export const ANSWER_SECONDS = 6;
-export const EASY_SECONDS = 9;
+/** The first puzzles are easy lanyard colour matches. */
 export const EASY_COUNT = 2;
 /** Beat between an answer and the next puzzle (slip / bump animation). */
-export const GAP_TICKS = 40;
-export const FIRST_GAP_TICKS = 30;
+export const GAP_TICKS = 50;
+export const FIRST_GAP_TICKS = 60;
 /** Pause at the bain-marie before the round ends (arrival animation). */
 export const ARRIVE_TICKS = 70;
 /** Seconds left on arrival that still count as a hot lunch. */
@@ -44,7 +42,7 @@ export interface Rect {
 }
 
 export const BTN_W = 164;
-export const BTN_H = 32;
+export const BTN_H = 28;
 export const BTN_GAP = 6;
 export const LAYOUT = {
   buttons: [0, 1, 2].map((i): Rect => ({ x: 8, y: 288 - 6 - BTN_H - (2 - i) * (BTN_H + BTN_GAP), w: BTN_W, h: BTN_H })),
@@ -74,7 +72,6 @@ export interface Puzzle {
   options: string[];
   answer: number;
   t0: number;
-  deadline: number;
 }
 
 export type LastKind = 'slip' | 'bump' | 'slow';
@@ -110,6 +107,8 @@ export interface DiningState {
   secondsLeftOnArrival: number;
   /** True until the first right answer: the view shows the ghost-hand demo. */
   demo: boolean;
+  /** True after the first touch of any kind (the ghost hand then waits for 5 s stuck). */
+  touched: boolean;
   lowWarned: boolean;
   moments: MomentKey[];
   /** Pre-rolled quip picks (result must be pure from state). */
@@ -148,7 +147,6 @@ function deal(s: DiningState, ctx: MinigameContext): void {
   }
   const p = byId.get(s.deck[s.deckPos++] as string)!;
   const order = ctx.rng.shuffle([0, 1, 2]);
-  const secs = s.puzzlesDealt < EASY_COUNT ? EASY_SECONDS : ANSWER_SECONDS;
   s.puzzle = {
     id: p.id,
     kind: p.kind,
@@ -156,7 +154,6 @@ function deal(s: DiningState, ctx: MinigameContext): void {
     options: order.map((k) => p.options[k] as string),
     answer: order.indexOf(p.answer),
     t0: s.tick,
-    deadline: s.tick + roundTicks(secs, ctx.extraTime),
   };
   s.puzzlesDealt++;
   ctx.fx('deal', { kind: p.kind });
@@ -237,10 +234,10 @@ export const diningSim: MinigameSim<DiningState, DiningInput> = {
       line.push({ id: i + 1, kind: k, seed: rng.int(1, 99999) });
     }
     line.splice(START_AHEAD, 0, { id: 0, kind: ctx.faction, seed: 0 });
-    // Easy opener: a lanyard colour match.
+    // Easy openers (the first 10 s): two lanyard colour matches.
     const easy = PUZZLES.filter((p) => p.kind === 'lanyard' && p.prompt.startsWith('Match')).map((p) => p.id);
-    const first = ctx.rng.pick(easy);
-    const rest = ctx.rng.shuffle(PUZZLES.map((p) => p.id).filter((id) => id !== first));
+    const openers = ctx.rng.shuffle(easy).slice(0, EASY_COUNT);
+    const rest = ctx.rng.shuffle(PUZZLES.map((p) => p.id).filter((id) => !openers.includes(id)));
     return {
       tick: 0,
       end: roundTicks(ROUND_SECONDS, ctx.extraTime),
@@ -250,7 +247,7 @@ export const diningSim: MinigameSim<DiningState, DiningInput> = {
       ahead: START_AHEAD,
       bestAhead: START_AHEAD,
       puzzle: null,
-      deck: [first, ...rest],
+      deck: [...openers, ...rest],
       deckPos: 0,
       puzzlesDealt: 0,
       gap: FIRST_GAP_TICKS,
@@ -265,6 +262,7 @@ export const diningSim: MinigameSim<DiningState, DiningInput> = {
       arrivedAt: -1,
       secondsLeftOnArrival: 0,
       demo: true,
+      touched: false,
       lowWarned: false,
       moments: [],
       quipRoll: ctx.rng.int(0, 999),
@@ -280,19 +278,20 @@ export const diningSim: MinigameSim<DiningState, DiningInput> = {
     }
     if (s.tick === 20) ctx.fx('flavour');
     for (const inp of inputs) {
+      s.touched = true;
       if (!s.puzzle) {
         if (inp.t === 'down' && buttonAt(inp.x, inp.y) >= 0) ctx.fx('tap');
         continue;
       }
       const i = buttonAt(inp.x, inp.y);
       if (i >= 0 && i <= 2) answer(s, ctx, i);
+      else ctx.fx('stray'); // a miss of every button: hint, no penalty
       if (s.phase !== 'play') break;
     }
     if (s.phase !== 'play') {
       s.tick++;
       return;
     }
-    if (s.puzzle && s.tick >= s.puzzle.deadline) answer(s, ctx, -1);
     if (!s.puzzle) {
       if (s.gap > 0) s.gap--;
       if (s.gap <= 0) deal(s, ctx);
@@ -334,7 +333,7 @@ export const diningSim: MinigameSim<DiningState, DiningInput> = {
     const quip = pool[s.quipRoll % pool.length] as string;
     const stats = [
       { label: 'Places gained', value: String(Math.max(0, START_AHEAD - s.bestAhead)) },
-      { label: 'Best streak', value: String(s.bestCombo) },
+      { label: 'Right in a row', value: String(s.bestCombo) },
       { label: reached ? 'Lunch' : 'Still ahead', value: reached ? (hot ? 'Hot' : 'Lukewarm') : String(s.ahead) },
     ];
     return { score, grade, quip, stats, moments: [...s.moments] };

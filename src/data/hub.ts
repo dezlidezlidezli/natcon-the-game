@@ -9,7 +9,7 @@
  */
 import type { LocationId, MinigameId } from '../sim/ids';
 
-export const HUB_REV = 1;
+export const HUB_REV = 2;
 
 /** Player and NPC collision radius (m). */
 export const BODY_R = 0.45;
@@ -75,11 +75,12 @@ export const BUILDINGS: readonly BuildingDef[] = [
   {
     id: 'auditorium', loc: 'L11', x: -20, z: 9, w: 14, d: 10, h: 6.5, wall: 'brick', roof: 'tan', storeys: 2, sign: 'C AUDITORIUM',
     doors: [
-      { minigame: 'quorum', face: 'front', at: 0, label: 'main' },
-      { minigame: 'bizcomm', face: 'east', at: 2, label: 'side' },
+      { minigame: 'quorum', face: 'front', at: -3.5, label: 'main' },
+      // the committee's own side door: a separate porch on the same camera-facing front
+      { minigame: 'bizcomm', face: 'front', at: 4, label: 'side' },
     ],
   },
-  { id: 'library', loc: 'L8', x: -1, z: 8, w: 9, d: 8, h: 11, wall: 'brick', roof: 'tan', storeys: 4, sign: 'L LIBRARY', doors: [{ minigame: 'cog', face: 'front', at: 0, label: 'main' }] },
+  { id: 'library', loc: 'L8', x: -1, z: 8, w: 9, d: 8, h: 8.3, wall: 'brick', roof: 'tan', storeys: 3, sign: 'L LIBRARY', doors: [{ minigame: 'cog', face: 'front', at: 0, label: 'main' }] },
   { id: 'coates', loc: 'L9', x: 14, z: 7, w: 13, d: 9, h: 5, wall: 'tan', roof: 'tan', storeys: 2, sign: 'COATES · FN ROOM 3', doors: [{ minigame: 'dining', face: 'front', at: -1, label: 'main' }] },
   { id: 'bar', loc: 'L10', x: 27, z: 7, w: 7, d: 8, h: 4.5, wall: 'tan', roof: 'tan', storeys: 1, sign: 'U BAR', doors: [] },
   { id: 'business', loc: 'L14', x: -24, z: 28, w: 10, d: 7, h: 5, wall: 'concrete', roof: 'tan', storeys: 2, sign: 'B BUSINESS', doors: [] },
@@ -90,7 +91,7 @@ export const BUILDINGS: readonly BuildingDef[] = [
 export const PADDOCK = { x0: -31.2, x1: -15, z0: -14, z1: -2, gateZ0: -10, gateZ1: -6 } as const;
 
 export const LAKES: readonly Ellipse[] = [
-  { x: -2.4, z: -9.5, rx: 5.7, rz: 4.2 },
+  { x: -1.9, z: -9.5, rx: 5.0, rz: 4.2 },
   { x: 13.5, z: -9.5, rx: 6.8, rz: 4.2 },
 ];
 /** The channel joining the lakes, split by the footbridge deck. */
@@ -139,12 +140,44 @@ function buildDoors(): DoorDef[] {
       out.push({ minigame: d.minigame, loc: b.loc, x, z, exitX: x + nx * EXIT_OUT, exitZ: z + nz * EXIT_OUT, nx, nz, building: b.id, label: d.label, tagY: 4.3 });
     }
   }
-  // Outdoor: the paddock gate and the south end of the footbridge.
-  out.push({ minigame: 'chant', loc: 'L6', x: -12.6, z: -8, exitX: -12.6 + EXIT_OUT, exitZ: -8, nx: 1, nz: 0, building: '', label: 'gate', tagY: 3.6 });
-  out.push({ minigame: 'media', loc: 'L7', x: 5, z: -4.6, exitX: 5, exitZ: -4.6 + EXIT_OUT, nx: 0, nz: 1, building: '', label: 'gate', tagY: 3.3 });
+  // Outdoor, both facing the camera: the Chant-off arch beside the paddock and the footbridge gate.
+  out.push({ minigame: 'chant', loc: 'L6', x: -9.2, z: -8.7, exitX: -9.2, exitZ: -8.7 + EXIT_OUT, nx: 0, nz: 1, building: '', label: 'gate', tagY: 3.75 });
+  out.push({ minigame: 'media', loc: 'L7', x: 5, z: -4.6, exitX: 5, exitZ: -4.6 + EXIT_OUT, nx: 0, nz: 1, building: '', label: 'gate', tagY: 3.75 });
   return out;
 }
 export const DOORS: readonly DoorDef[] = buildDoors();
+
+/** The doorway itself (the wall plane, or the gate line for outdoor doors). */
+export function doorwayOf(d: DoorDef): { x: number; z: number } {
+  return { x: d.x - d.nx * MARK_OUT, z: d.z - d.nz * MARK_OUT };
+}
+
+/**
+ * The paved approach in front of a door: from the doorway out past the marker, kept clear of
+ * props, solids and NPC idle spots.
+ */
+export const APRON_HALF_W = 1.8;
+export const APRON_OUT = 2.6;
+export function apronOf(d: DoorDef): Box {
+  const w = doorwayOf(d);
+  const ex = d.x + d.nx * APRON_OUT;
+  const ez = d.z + d.nz * APRON_OUT;
+  const hx = d.nz !== 0 ? APRON_HALF_W : 0;
+  const hz = d.nx !== 0 ? APRON_HALF_W : 0;
+  return { x0: Math.min(w.x, ex) - hx, x1: Math.max(w.x, ex) + hx, z0: Math.min(w.z, ez) - hz, z1: Math.max(w.z, ez) + hz };
+}
+
+/** Rough visual height of a prop (m), for the door sight-line check. */
+export function propHeight(p: PropDef): number {
+  const H: Record<PropKind, number> = { tree: 7.5, tower: 9.4, bus: 3, shelter: 2.7, car: 1.7, lamp: 4, post: 2.4, board: 2.3, shrub: 1.1, bbq: 1.4, picnic: 0.9, bench: 0.9, bin: 1, rock: 0.7 };
+  return H[p.kind];
+}
+/** Footprint used for the sight-line check (tree crowns are much wider than trunks). */
+export function propSightShape(p: PropDef): Box | Circle | null {
+  if (p.kind === 'tree') return { x: p.x, z: p.z, r: 2.2 * (0.9 + ((p.seed ?? 1) % 5) * 0.06) };
+  if (p.kind === 'tower') return { x: p.x, z: p.z, r: 2.1 };
+  return propSolid(p);
+}
 
 /** Ground areas (drawn only; never block). */
 export interface GroundRect extends Box {
@@ -185,6 +218,7 @@ export const GROUND_RECTS: readonly GroundRect[] = [
   { kind: 'apron', x0: -5.5, z0: 12, x1: 3.5, z1: 15.6 },
   { kind: 'apron', x0: 7.5, z0: 11.5, x1: 20.5, z1: 15.6 },
   { kind: 'apron', x0: 8, z0: 30, x1: 18, z1: 31 },
+  { kind: 'apron', x0: -11, z0: -10.4, x1: -7.4, z1: -6 }, // Chant-off arch
 ];
 
 /** Diagonal lawn paths (drawn as strips). */
@@ -213,10 +247,10 @@ const T = (x: number, z: number, seed = 1): PropDef => ({ kind: 'tree', x, z, se
 export const PROPS: readonly PropDef[] = [
   // gum trees (interior)
   T(-30, -42, 3), T(-17.5, -36, 5), T(-3, -42, 7), T(-4, -29, 9), T(10.5, -36.5, 11), T(9, -25.5, 13), T(-7, -36.5, 2),
-  T(-8.5, -2.6, 15), T(9.5, -15, 17), T(19.5, -3, 19), T(27, -13, 21), T(29.5, -5, 23), T(-16.5, -16, 25), T(-1, -15.5, 27),
+  T(-5.5, -1.8, 15), T(9.5, -15, 17), T(19.5, -3, 19), T(27, -13, 21), T(29.5, -5, 23), T(-16.5, -16, 25), T(-1, -15.5, 27),
   T(-28, -11.5, 29), T(-29, -4.5, 31), T(-30, 8, 33), T(-10, 21, 35), T(-15, 25, 37), T(-17, 37.5, 39), T(-5, 37.5, 41),
-  T(11, 37.5, 43), T(29.5, 15, 45), T(-30.2, 37, 47), T(2, 37.4, 49), T(26, -17.7, 51), T(-24, -16, 53), T(30, -45, 55),
-  T(14.5, 19.5, 57), T(30, 1, 59),
+  T(17.5, 37.6, 43), T(29.5, 15, 45), T(-30.2, 37, 47), T(2, 37.4, 49), T(26, -17.7, 51), T(-24, -16, 53), T(30, -45, 55),
+  T(18.2, 22.5, 57), T(30, 1, 59),
   // shrubs (low, solid)
   { kind: 'shrub', x: -9, z: 18.8 }, { kind: 'shrub', x: 9.5, z: 18.8 }, { kind: 'shrub', x: -29, z: 14.5 },
   { kind: 'shrub', x: 25, z: 14.8 }, { kind: 'shrub', x: -16, z: -24 }, { kind: 'shrub', x: 21.5, z: -27 },
@@ -233,7 +267,7 @@ export const PROPS: readonly PropDef[] = [
   { kind: 'picnic', x: 12, z: -33.4 },
   { kind: 'picnic', x: -3, z: 27.5 },
   { kind: 'bench', x: -8.6, z: 3.2 }, { kind: 'bench', x: 9.8, z: -3.4 }, { kind: 'bench', x: -20, z: -1.2 },
-  { kind: 'bench', x: 16, z: 19.2 }, { kind: 'bench', x: -16, z: 19.2 },
+  { kind: 'bench', x: 16, z: 19.2 }, { kind: 'bench', x: -12, z: 19.4 },
   { kind: 'bin', x: -7.6, z: 14.6 }, { kind: 'bin', x: 20, z: 14.3 }, { kind: 'bin', x: 8.6, z: -21.9 }, { kind: 'bin', x: -14.5, z: 33 },
   { kind: 'board', x: 19.3, z: 33.4 },
   { kind: 'board', x: -3.5, z: -25.2 },
@@ -622,27 +656,18 @@ export interface NpcDef {
 export const NPCS: readonly NpcDef[] = [
   { id: 'n-checkin', kind: 'secretariat', x: -7.8, z: -27, loc: 'L1', roam: 0, speaker: 'checkin', pose: 'papers', seed: 3 },
   { id: 'n-driver', kind: 'delegate', x: -20.5, z: -24.6, loc: 'L1', roam: 1.5, speaker: 'driver', tag: 'DRIVER', seed: 5 },
-  { id: 'n-regional', kind: 'regional', x: -26, z: -23.6, loc: 'L1', roam: 3, seed: 7 },
   { id: 'n-security', kind: 'guard', x: 8, z: -27.5, loc: 'L4', roam: 3, seed: 9 },
-  { id: 'n-unity-cr', kind: 'unity', x: -1, z: -29, loc: 'L4', roam: 2.5, seed: 11 },
   { id: 'n-fed', kind: 'delegate', x: 14, z: -24.2, loc: 'L5', roam: 1, speaker: 'fedliving', tag: 'FEDLIVING', seed: 13 },
-  { id: 'n-observer-n', kind: 'observer', x: 24, z: -19, loc: 'L3', roam: 4, seed: 15 },
   { id: 'n-chant-u', kind: 'unity', x: -21, z: -10, loc: 'L6', roam: 2, pose: 'cheer', seed: 17 },
   { id: 'n-chant-s', kind: 'salt', x: -25, z: -5.5, loc: 'L6', roam: 2, pose: 'placard', seed: 19 },
   { id: 'n-local-p', kind: 'local', x: -11.5, z: -3.5, loc: 'L6', roam: 3, seed: 21 },
   { id: 'n-reporter', kind: 'reporter', x: 8, z: -2.6, loc: 'L7', roam: 3, seed: 23 },
-  { id: 'n-grass-l', kind: 'grassroots', x: 16, z: -1, loc: 'L7', roam: 3, seed: 25 },
-  { id: 'n-unity-a', kind: 'unity', x: -24, z: 17.5, loc: 'L11', roam: 2.5, seed: 27 },
-  { id: 'n-salt-a', kind: 'salt', x: -16, z: 17.2, loc: 'L11', roam: 2.5, pose: 'argue', seed: 29 },
-  { id: 'n-liberal', kind: 'liberal', x: -9, z: 8, loc: 'L11', roam: 2, seed: 31 },
+  { id: 'n-unity-a', kind: 'unity', x: -28, z: 17.8, loc: 'L11', roam: 2.5, seed: 27 },
+  { id: 'n-salt-a', kind: 'salt', x: -19.8, z: 17.6, loc: 'L11', roam: 2.5, pose: 'argue', seed: 29 },
   { id: 'n-left-1', kind: 'left', x: -4, z: 16.8, loc: 'L8', roam: 2.5, seed: 33 },
-  { id: 'n-observer', kind: 'observer', x: 2.5, z: 16.8, loc: 'L8', roam: 2.5, seed: 35 },
   { id: 'n-media', kind: 'media', x: 17.5, z: 16.6, loc: 'L9', roam: 3, seed: 37 },
-  { id: 'n-local-c', kind: 'local', x: 9.5, z: 16.4, loc: 'L9', roam: 2.5, seed: 39 },
   { id: 'n-grass', kind: 'grassroots', x: -4, z: 30, loc: 'L12', roam: 3, seed: 41 },
-  { id: 'n-left-2', kind: 'left', x: 1.5, z: 24.5, loc: 'L12', roam: 3, seed: 43 },
   { id: 'n-sec-hq', kind: 'secretariat', x: 10, z: 33, loc: 'L13', roam: 2, seed: 45 },
-  { id: 'n-salt-hq', kind: 'salt', x: 16.5, z: 35.5, loc: 'L13', roam: 3, seed: 47 },
   { id: 'n-local-b', kind: 'local', x: -24, z: 34.8, loc: 'L14', roam: 3, seed: 49 },
   { id: 'n-regional-bar', kind: 'regional', x: 26.5, z: 17, loc: 'L10', roam: 2.5, seed: 51 },
 ];

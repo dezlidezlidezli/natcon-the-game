@@ -25,13 +25,47 @@ export const snapUniform = { value: new THREE.Vector2(130, 281) };
  * their exact position, so those layers keep their true depth order.
  */
 export const GROUND_BAND = 0.25;
-export const SNAP_GLSL = `
+/**
+ * Snapped vertices SLIDE IN THEIR OWN FACE PLANE: the vertex moves to where the view ray through
+ * the snapped pixel meets the plane (vertex, normal). Snapping xy alone keeps the old depth, which
+ * tilts every face's depth plane by up to half a pixel of slope (several centimetres on a wall seen
+ * from above), so glass, frames, sills and signs a few centimetres proud of a wall z-fought through
+ * it as the camera moved. In-plane sliding leaves each face's depth exactly as unsnapped.
+ * Falls back to the plain snap for instanced meshes, orthographic cameras and grazing faces.
+ * `mv` names the view-space position (vec4) in the host shader.
+ */
+export const snapGlsl = (mv: string): string => `
   #ifdef USE_INSTANCING
     bool ncGround = false;
   #else
     bool ncGround = abs(normalize(mat3(modelMatrix) * normal).y) > 0.99 && abs((modelMatrix * vec4(position, 1.0)).y) < ${GROUND_BAND.toFixed(2)};
   #endif
-  if (gl_Position.w > 0.0 && !ncGround) gl_Position.xy = floor(gl_Position.xy / gl_Position.w * uSnap + 0.5) / uSnap * gl_Position.w;`;
+  if (gl_Position.w > 0.0 && !ncGround) {
+    vec2 ncS = floor(gl_Position.xy / gl_Position.w * uSnap + 0.5) / uSnap;
+    bool ncSlid = false;
+    #ifndef USE_INSTANCING
+    if (projectionMatrix[3][3] == 0.0 && dot(normal, normal) > 0.25) {
+      vec3 ncN = normalize(normalMatrix * normal);
+      // the view ray through the snapped pixel (off-centre projections included)
+      vec3 ncR = vec3((ncS.x + projectionMatrix[2][0]) / projectionMatrix[0][0], (ncS.y + projectionMatrix[2][1]) / projectionMatrix[1][1], -1.0);
+      float ncD = dot(ncR, ncN);
+      if (abs(ncD) > 0.2 * length(ncR)) {
+        float ncK = dot(${mv}.xyz, ncN) / ncD;
+        if (ncK > 0.0 && abs(ncK + ${mv}.z) < 0.6) {
+          // accept only if it really lands on the snapped pixel (guards any unusual projection)
+          vec4 ncP = projectionMatrix * vec4(ncR * ncK, 1.0);
+          if (ncP.w > 0.0 && all(lessThan(abs(ncP.xy / ncP.w - ncS) * uSnap, vec2(0.01)))) {
+            gl_Position = ncP;
+            ncSlid = true;
+          }
+        }
+      }
+    }
+    #endif
+    if (!ncSlid) gl_Position.xy = ncS * gl_Position.w;
+  }`;
+/** The snap for three's built-in materials (after `project_vertex`). */
+export const SNAP_GLSL = snapGlsl('mvPosition');
 
 export function withSnap<M extends THREE.Material>(m: M): M {
   m.onBeforeCompile = (sh) => {
@@ -66,3 +100,11 @@ export function flat(o: THREE.MeshBasicMaterialParameters): THREE.MeshBasicMater
 export const col = (c: string): THREE.MeshToonMaterial => step({ color: parseInt(c.slice(1), 16) });
 /** Lit material from a palette texture. */
 export const tex = (map: THREE.Texture): THREE.MeshToonMaterial => step({ map });
+
+/**
+ * A colour material for thin layers that sit on a wall (window frames: `layer` 1, glass on the
+ * frame: 2, anything on the glass: 3). Each layer is pulled a little towards the camera in depth
+ * (polygonOffset), on top of standing proud, so it can never lose the depth test to what is behind.
+ */
+export const proud = (c: string, layer = 1): THREE.MeshToonMaterial =>
+  step({ color: parseInt(c.slice(1), 16), polygonOffset: true, polygonOffsetFactor: -layer, polygonOffsetUnits: -4 * layer });

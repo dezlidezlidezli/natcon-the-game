@@ -152,3 +152,92 @@ describe('hub movement', () => {
     expect(isBlocked(p.x, p.z)).toBe(false);
   });
 });
+
+describe('hub doors are unmistakable', () => {
+  const inside = (x: number, z: number, s: { x0: number; z0: number; x1: number; z1: number } | { x: number; z: number; r: number }, pad = 0): boolean =>
+    'r' in s ? Math.hypot(x - s.x, z - s.z) < s.r + pad : x > s.x0 - pad && x < s.x1 + pad && z > s.z0 - pad && z < s.z1 + pad;
+  const overlaps = (a: { x0: number; z0: number; x1: number; z1: number }, s: { x0: number; z0: number; x1: number; z1: number } | { x: number; z: number; r: number }): boolean => {
+    if ('r' in s) {
+      const cx = Math.max(a.x0, Math.min(a.x1, s.x));
+      const cz = Math.max(a.z0, Math.min(a.z1, s.z));
+      return Math.hypot(cx - s.x, cz - s.z) < s.r;
+    }
+    return a.x0 < s.x1 && a.x1 > s.x0 && a.z0 < s.z1 && a.z1 > s.z0;
+  };
+
+  it('every door faces the camera (south, +z)', async () => {
+    for (const d of DOORS) expect([d.minigame, d.nx, d.nz]).toEqual([d.minigame, 0, 1]);
+  });
+
+  it('every door has a clear apron: no props, solids or NPC idle spots on its approach', async () => {
+    const { apronOf, propSolid, hedges, paddockFence, LAKES, CHANNEL } = await import('../src/data/hub');
+    for (const d of DOORS) {
+      const a = apronOf(d);
+      const inner = { x0: a.x0, z0: a.z0 + 0.05, x1: a.x1, z1: a.z1 };
+      for (const p of PROPS) {
+        const s = propSolid(p);
+        if (s) expect(overlaps(inner, s), `${d.minigame}: ${p.kind} at ${p.x},${p.z}`).toBe(false);
+      }
+      for (const b of BUILDINGS) {
+        const box = { x0: b.x - b.w / 2, z0: b.z - b.d / 2, x1: b.x + b.w / 2, z1: b.z + b.d / 2 };
+        expect(overlaps(inner, box), `${d.minigame}: building ${b.id}`).toBe(false);
+      }
+      for (const s of [...hedges(), ...paddockFence(), ...CHANNEL]) expect(overlaps(inner, s), `${d.minigame}: fence/hedge`).toBe(false);
+      for (const l of LAKES) {
+        const cx = Math.max(inner.x0, Math.min(inner.x1, l.x));
+        const cz = Math.max(inner.z0, Math.min(inner.z1, l.z));
+        expect(((cx - l.x) / l.rx) ** 2 + ((cz - l.z) / l.rz) ** 2 >= 1, `${d.minigame}: lake`).toBe(true);
+      }
+      for (const n of NPCS) expect(inside(n.x, n.z, a, 0.5), `${d.minigame}: npc ${n.id}`).toBe(false);
+    }
+  });
+
+  it('no building, tree or tall prop stands between a doorway and the camera', async () => {
+    const { doorwayOf, propSightShape, propHeight } = await import('../src/data/hub');
+    // the walking camera looks down from above-south: per metre south a sight line rises ~0.8 m
+    const rise = 17.5 / 21.8;
+    for (const d of DOORS) {
+      const w = doorwayOf(d);
+      for (const [ox, y0] of [[0, 1.2], [0, 2.4], [-0.8, 1.6], [0.8, 1.6]] as const) {
+        for (let s = 0.3; s < 40; s += 0.2) {
+          const x = w.x + ox;
+          const z = w.z + s;
+          const y = y0 + s * rise;
+          for (const b of BUILDINGS) {
+            if (b.id === d.building) continue;
+            const box = { x0: b.x - b.w / 2 - 0.2, z0: b.z - b.d / 2 - 0.2, x1: b.x + b.w / 2 + 0.2, z1: b.z + b.d / 2 + 0.2 };
+            expect(inside(x, z, box) && y < b.h + 0.6, `${d.minigame} hidden by ${b.id}`).toBe(false);
+          }
+          for (const p of PROPS) {
+            const sh = propSightShape(p);
+            if (sh && y < propHeight(p)) expect(inside(x, z, sh), `${d.minigame} hidden by ${p.kind} at ${p.x},${p.z}`).toBe(false);
+          }
+        }
+      }
+    }
+  });
+});
+
+describe('hub collision at fences', () => {
+  it('never stalls against the paddock fence corners: if the step ahead is open, the body moves', async () => {
+    const { moveBody, isBlocked, PADDOCK } = await import('../src/data/hub');
+    const P = PADDOCK;
+    const corners = [[P.x1, P.z0], [P.x1, P.z1], [P.x0, P.z1], [P.x1, P.gateZ0], [P.x1, P.gateZ1]];
+    for (const [cx, cz] of corners) {
+      for (let a = 0; a < 16; a++) {
+        for (const r of [0.6, 0.8, 1.2]) {
+          const x = cx! + Math.cos(a) * r;
+          const z = cz! + Math.sin(a) * r;
+          if (isBlocked(x, z)) continue;
+          for (let k = 0; k < 8; k++) {
+            const dx = Math.cos((k * Math.PI) / 4) * 0.3;
+            const dz = Math.sin((k * Math.PI) / 4) * 0.3;
+            if (isBlocked(x + dx, z + dz) || isBlocked(x + dx / 2, z + dz / 2)) continue;
+            const p = moveBody(x, z, dx, dz);
+            expect(Math.hypot(p.x - x, p.z - z), `${x.toFixed(2)},${z.toFixed(2)} dir ${k}`).toBeGreaterThan(0.15);
+          }
+        }
+      }
+    }
+  });
+});

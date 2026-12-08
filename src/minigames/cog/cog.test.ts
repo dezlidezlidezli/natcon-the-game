@@ -20,11 +20,11 @@ describe('cog sim', () => {
     expect(a.fx).toEqual(b.fx);
   });
 
-  it('idling lapses at 75 s with no score', () => {
+  it('idling lapses at the 60 s backstop with no score', () => {
     const run = runHeadless(cogSim, { seed: 4, bot: bots.idle });
     expect(run.result.grade).toBe('lapsed');
     expect(run.result.score).toBe(0);
-    expect(run.seconds).toBeCloseTo(75, 0);
+    expect(run.seconds).toBeCloseTo(60, 0);
   });
 
   it('the win bot reaches carried or better on many seeds and every faction', () => {
@@ -32,25 +32,51 @@ describe('cog sim', () => {
       const faction = FACTION_IDS[seed % FACTION_IDS.length]!;
       const run = runHeadless(cogSim, { seed, faction, bot: bots.win });
       expect(['carried', 'unanimous'], `seed ${seed}: ${run.result.score}`).toContain(run.result.grade);
-      expect(run.state.cogs).toBeGreaterThanOrEqual(3);
+      expect(run.state.cogs).toBe(GOAL);
       expect(run.result.moments).toContain('cog:signed-cog');
+      // The round ends on the goal, not the clock: short, finishable (guide 0a rule 9).
+      expect(run.seconds, `seed ${seed}`).toBeLessThan(35);
     }
   });
 
-  it('a strong round reaches the goal counter', () => {
-    const best = Math.max(...[1, 2, 3, 4, 5].map((seed) => runHeadless(cogSim, { seed, bot: bots.win }).state.cogs));
-    expect(best).toBeGreaterThanOrEqual(GOAL);
+  it('a quick clean round is unanimous, and the round has at most 12 correct drags', () => {
+    for (const seed of [1, 2, 3, 4, 5]) {
+      const run = runHeadless(cogSim, { seed, bot: bots.win });
+      expect(run.result.grade).toBe('unanimous');
+      expect(run.state.correct).toBeLessThanOrEqual(12);
+    }
+  });
+
+  it('the third delegate changes motion once on cog 3, and a wanted sheet follows', () => {
+    for (let seed = 1; seed <= 10; seed++) {
+      const ctx = createContext(seed, 'unity');
+      const s = cogSim.init(ctx);
+      const rng = createRng(seed);
+      let tick = 0;
+      let flips = 0;
+      let wasFlipped = false;
+      while (!cogSim.done(s)) {
+        cogSim.step(s, bots.win(s, rng, tick++), ctx);
+        if (s.flipped && !wasFlipped) {
+          flips++;
+          expect(s.cogs).toBe(GOAL - 1);
+          if (s.phase === 'play') expect(s.tray.some((sh) => sh !== null && wanted(s, sh))).toBe(true);
+        }
+        wasFlipped = s.flipped;
+      }
+      expect(flips).toBe(1);
+    }
   });
 
   it('the fail bot ends, lapsed, with wrong sheets counted', () => {
     const run = runHeadless(cogSim, { seed: 3, bot: bots.fail });
     expect(run.result.grade).toBe('lapsed');
     expect(run.state.wrong).toBeGreaterThan(0);
-    expect(run.seconds).toBeCloseTo(75, 0);
+    expect(run.seconds).toBeCloseTo(60, 0);
   });
 
   it('extra time stretches the clock by half', () => {
-    expect(runHeadless(cogSim, { seed: 5, extraTime: true }).seconds).toBeCloseTo(112.5, 0);
+    expect(runHeadless(cogSim, { seed: 5, extraTime: true }).seconds).toBeCloseTo(90, 0);
   });
 
   it('survives random input on many seeds', () => {
@@ -88,6 +114,9 @@ describe('cog sim', () => {
       return n % 3 === 0 ? bots.win(s, rng, 0) : bots.fail(s, rng, 0);
     };
     grades.add(runHeadless(cogSim, { seed: 9, bot: clumsy }).result.grade);
+    // A slow player: one right sheet every 9 s signs two cogs before the backstop.
+    const slow: typeof bots.win = (s, rng, tick) => (tick % 540 === 539 ? bots.win(s, rng, 0) : []);
+    grades.add(runHeadless(cogSim, { seed: 9, bot: slow }).result.grade);
     expect([...grades].sort()).toEqual(['amended', 'carried', 'lapsed', 'unanimous']);
   });
 
@@ -126,7 +155,7 @@ describe('cog sim', () => {
     }
   });
 
-  it('carried grades need at least 3 cogs', () => {
+  it('a passing grade needs at least 2 cogs', () => {
     for (let seed = 100; seed < 130; seed++) {
       const run = runHeadless(cogSim, { seed, bot: bots.chaos });
       if (run.state.cogs < GRADE_COGS[0]) expect(run.result.grade).toBe('lapsed');

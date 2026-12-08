@@ -29,6 +29,8 @@ export interface Label {
   tag?: TagSpec;
   /** Higher draws first and wins space. */
   prio: number;
+  /** Door tags: greyed for "Opening soon" doors. */
+  dim?: boolean;
 }
 
 const v = new THREE.Vector3();
@@ -49,7 +51,7 @@ export function drawLabels(
   layer: PixelLayer,
   camera: THREE.Camera,
   labels: Label[],
-  t: number,
+  _t: number,
   player: { feet: THREE.Object3D; head: THREE.Object3D; hidden: boolean } | null,
   extraObstacles: Rect[] = [],
 ): void {
@@ -101,9 +103,10 @@ export function drawLabels(
     const y = r.y;
     switch (l.kind) {
       case 'door':
-        pixelPanel(ctx, x, y, w, h, PAL.marker[2], PAL.marker[3], PAL.marker[0]);
+        if (l.dim) pixelPanel(ctx, x, y, w, h, PAL.metal[1], PAL.metal[2], PAL.metal[0]);
+        else pixelPanel(ctx, x, y, w, h, PAL.marker[2], PAL.marker[3], PAL.marker[0]);
         drawText(ctx, l.text, x + 3, y + 2, INK);
-        if (l.sub) drawText(ctx, l.sub, x + 3, y + 12, PAL.ui.accentDark);
+        if (l.sub) drawText(ctx, l.sub, x + 3, y + 12, l.dim ? PAL.metal[0] : PAL.ui.accentDark);
         break;
       case 'sign':
         pixelPanel(ctx, x, y, w, h, PAL.wood[0], PAL.wood[1], null);
@@ -128,7 +131,7 @@ export function drawLabels(
   }
   if (arrow) {
     const [ax, ay] = arrow;
-    const bob = Math.floor(t * 3) % 2;
+    const bob = 0; // calm: static
     const rows = ['#######', '.#####.', '..###..', '...#...'];
     ctx.fillStyle = INK;
     for (let r = 0; r < 4; r++) for (let k = 0; k < 7; k++) if (rows[r]?.[k] === '#') ctx.fillRect(ax - 3 + k, ay - 8 + r + bob - 1, 1, 1);
@@ -146,7 +149,9 @@ export function drawCrumbs(layer: PixelLayer, camera: THREE.Camera, pts: readonl
     tmp.set(q.x, 0.05, q.z);
     const p = projectTo(tmp, camera, layer.W, layer.H);
     if (!p) return;
-    const big = i % 3 === phase;
+    const big = false; // calm: small static dots
+    void phase;
+    void i;
     const r = big ? 2 : 1;
     ctx.fillStyle = INK;
     for (let dy = -r - 1; dy <= r + 1; dy++) {

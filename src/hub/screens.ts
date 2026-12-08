@@ -20,6 +20,7 @@ import { GRADE_LABELS } from '../sim/minigame';
 import type { FactionId, MinigameId } from '../sim/ids';
 import type { Look } from '../sim/save';
 import { loadSave } from '../view/store';
+import { session } from '../view/session';
 import { createRng } from '../sim/rng';
 import { bestGrade, currentCard, KIT_ON_MAP } from './meta';
 import { isTicked } from './bingo';
@@ -87,8 +88,11 @@ export function titleScreen(app: App, onPlay: () => void): Screen {
       centredText(ctx, titleName, cx, card0.y + 18, INK, { scale: 4 });
       centredText(ctx, 'THE GAME', cx, card0.y + 52, PAL.ui.accentDark, { scale: 2 });
       // subtitle under the card
-      const sub = wrapText(TITLE_SCREEN.subtitle, s.w - 16);
-      sub.forEach((l, i) => centredText(ctx, l, cx, card0.y + ch + 8 + i * LINE_H, PAL.paper, { outline: INK }));
+      // the tagline sits on a small panel so it never floats over the road
+      const sub = wrapText(TITLE_SCREEN.subtitle, s.w - 24);
+      const sw = Math.max(...sub.map((l) => textWidth(l))) + 10;
+      panel(ctx, { x: cx - (sw >> 1), y: card0.y + ch + 4, w: sw, h: sub.length * LINE_H + 7 }, PAL.ui.chip, { hi: PAL.ui.chipHi });
+      sub.forEach((l, i) => centredText(ctx, l, cx, card0.y + ch + 8 + i * LINE_H, PAL.paper));
       const pressed = Math.floor(t * 1.5) % 2 === 0;
       bigFace(ctx, play, '▶ Play', 'primary');
       if (pressed) fill(ctx, play.x + 3, play.y + play.h + 3, play.w - 6, 1, PAL.marker[2]);
@@ -315,7 +319,8 @@ export function menuScreen(app: App, a: MenuActions): Screen {
       card(ctx, r);
       fill(ctx, r.x + 1, r.y + 1, r.w - 2, 22, PAL.ui.chip);
       drawText(ctx, 'MENU', r.x + 8, r.y + 8, PAL.marker[2]);
-      drawText(ctx, PAUSE_MENU.subtitle, r.x + 8, r.y + 27, PAL.metal[0]);
+      // Numbers and Deposit live here, not on the walking screen (calm)
+      drawText(ctx, `Numbers ${loadSave().numbers.toLocaleString('en-AU')} · Deposit $${session.deposit}`, r.x + 8, r.y + 27, PAL.metal[0]);
     },
     hits: (f) => {
       const r = rectFor(f);
@@ -352,7 +357,7 @@ export function mapScreen(app: App, current: MinigameId | null, onPick: (id: Min
       const r = rectFor(f);
       card(ctx, r);
       fill(ctx, r.x + 1, r.y + 1, r.w - 2, 22, PAL.ui.chip);
-      drawText(ctx, 'WHERE TO?', r.x + 8, r.y + 8, PAL.marker[2]);
+      drawText(ctx, 'GAMES', r.x + 8, r.y + 8, PAL.marker[2]);
       drawText(ctx, 'Tap one. Follow the arrow.', r.x + 8, r.y + 25, PAL.metal[0]);
     },
     hits: (f) => {
@@ -361,7 +366,7 @@ export function mapScreen(app: App, current: MinigameId | null, onPick: (id: Min
         id: `map-${id}`,
         rect: { x: r.x + 6, y: r.y + 36 + i * (rowH + 2), w: r.w - 12, h: rowH },
         label: METAS.get(id)?.title ?? id,
-        variant: id === current ? 'primary' : 'secondary',
+        variant: 'secondary',
         onPress: () => {
           sc?.close();
           onPick(id);
@@ -375,7 +380,12 @@ export function mapScreen(app: App, current: MinigameId | null, onPick: (id: Min
       const save = loadSave();
       DOOR_ORDER.forEach((id, i) => {
         const row = { x: r.x + 6, y: r.y + 36 + i * (rowH + 2), w: r.w - 12, h: rowH };
-        button(ctx, row, '', id === current ? 'primary' : 'secondary');
+        // every row on a light face (dark text stays readable); the current target gets a marker stripe
+        button(ctx, row, '', 'secondary');
+        if (id === current) {
+          fill(ctx, row.x + 2, row.y + 2, 3, row.h - 5, PAL.marker[1]);
+          fill(ctx, row.x + 2, row.y + row.h - 4, row.w - 4, 1, PAL.marker[1]);
+        }
         const title = METAS.get(id)?.title ?? titleFor(id);
         const played = (save.plays[id] ?? 0) > 0;
         const ty = row.y + Math.floor((row.h - 7) / 2);

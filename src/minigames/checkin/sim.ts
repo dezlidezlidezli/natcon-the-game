@@ -48,9 +48,11 @@ export const FLICK_SPEED = 240;
 /** Layout (stage px). Exported so the view draws exactly what the sim hit-tests. */
 export const LAYOUT = {
   /** The instruction banner across the top of the stage. */
-  banner: { x: 0, y: 0, w: 180, h: 27 } as Rect,
-  /** Drop zone on the check-in desk (the 3D desk is pinned under it by the view). */
+  banner: { x: 0, y: 0, w: 180, h: 20 } as Rect,
+  /** The tray on the check-in desk (the 3D desk is pinned under it by the view). */
   desk: { x: 6, y: 64, w: 120, h: 46 } as Rect,
+  /** The generous drop zone around the tray: a release anywhere in here is an offer. */
+  drop: { x: 0, y: 30, w: 150, h: 88 } as Rect,
   /** The open bag's interior: items live here; dropping outside it flings clutter away. */
   bag: { x: 6, y: 120, w: 168, h: 166 } as Rect,
   /** Four bottom slots (2 x 2) for the notes and cards. */
@@ -128,14 +130,16 @@ export interface CheckinState {
   grabDy: number;
   progress: number;
   points: number;
-  combo: number;
-  bestCombo: number;
   mistakes: number;
   flung: number;
-  /** Moves made (any drag that did something): ends the ghost-hand demo. */
+  /** Moves made (any drag that did something). */
   actions: number;
-  /** Tick of the last useful move: the ghost-hand demo returns 4 s after it. */
+  /** Finger presses so far: the ghost hand shows only before the first one. */
+  touches: number;
+  /** Tick of the last useful move: the hint returns 5 s after it. */
   lastProgress: number;
+  /** What lay on top of the $50 when the bag opened (for the result line). */
+  fiftyUnder: ItemKind | null;
   paid: 'none' | '50' | '3x20';
   /** Last volunteer reaction for the view. */
   react: { kind: 'none' | 'good' | 'bad' | 'joke'; tick: number };
@@ -158,7 +162,6 @@ export const INSTRUCTION: Record<Request, { lead: string; big: string }> = {
   code: { lead: 'Dig out the signed', big: 'CODE' },
 };
 
-const STATUS: Record<Request, string> = { fifty: 'Dig out the $50', id: 'Dig out your ID', code: 'Dig out the Code' };
 
 /** Why the volunteer slid it back (three words at most). */
 export const REJECT: Partial<Record<ItemKind, string>> = {
@@ -244,6 +247,7 @@ function loadDig(s: CheckinState, ctx: MinigameContext): void {
     y = Math.max(b.y + 4, Math.min(b.y + b.h - CLUTTER_H - 2, y));
     s.items.push(makeItem(s, k, x, y));
   });
+  if (req === 'fifty') s.fiftyUnder = itemAt(s, centre(notes[0] as Item), 0)?.kind ?? null;
   s.reqTick = 0;
   s.held = -1;
 }
@@ -270,12 +274,12 @@ export function initCheckin(ctx: MinigameContext): CheckinState {
     grabDy: 0,
     progress: 0,
     points: 0,
-    combo: 0,
-    bestCombo: 0,
     mistakes: 0,
     flung: 0,
     actions: 0,
+    touches: 0,
     lastProgress: 0,
+    fiftyUnder: null,
     paid: 'none',
     react: { kind: 'none', tick: 0 },
     msg: '',
@@ -358,9 +362,20 @@ export function nextTouch(s: Readonly<CheckinState>): Item | undefined {
   return digFor(s, target(s));
 }
 
-/** True while the ghost-hand demo should play: before the first move, and 4 s after the last. */
+/** Seconds without a useful move before the hint comes back (Calm rule 1). */
+export const STUCK_SECONDS = 5;
+
+const stuck = (s: Readonly<CheckinState>): boolean => s.tick - s.lastProgress > STUCK_SECONDS * STEP_HZ;
+
+/** The ghost-hand demo: once, before the first touch; back only after 5 s stuck. */
 export function showDemo(s: Readonly<CheckinState>): boolean {
-  return s.phase === 'dig' && s.beat === 0 && s.held < 0 && (s.actions === 0 || s.tick - s.lastProgress > 4 * STEP_HZ);
+  return s.phase === 'dig' && s.beat === 0 && s.held < 0 && !s.ptr.down && (s.touches === 0 || stuck(s));
+}
+
+/** The slow outline on the next thing to touch: until the first hand-over, then only when stuck.
+ * Never at the same time as the ghost hand (one cue at a time). */
+export function showHint(s: Readonly<CheckinState>): boolean {
+  return s.phase === 'dig' && s.beat === 0 && s.held < 0 && !showDemo(s) && (s.progress === 0 || stuck(s));
 }
 
 export function isCorrect(s: Readonly<CheckinState>, it: Item): boolean {
@@ -405,10 +420,8 @@ function offer(s: CheckinState, it: Item, ctx: MinigameContext): void {
     s.lastProgress = s.tick;
   };
   if (it.kind === CORRECT[req]) {
-    const pts = 150 + 30 * s.combo;
+    const pts = 150;
     s.points += pts;
-    s.combo++;
-    s.bestCombo = Math.max(s.bestCombo, s.combo);
     if (req === 'fifty') {
       s.paid = '50';
       moment(s, ctx, 'found-fifty');
@@ -424,7 +437,6 @@ function offer(s: CheckinState, it: Item, ctx: MinigameContext): void {
   }
   if (it.kind === 'n20x3') {
     // Still accepted, as a joke: no score, a $10 dock and the joke grade (PROPOSAL M5).
-    s.combo = 0;
     s.paid = '3x20';
     s.docks.push({ amount: 10, reason: 'Three twenties, held sixty' });
     moment(s, ctx, 'three-twenties');
@@ -441,7 +453,6 @@ function offer(s: CheckinState, it: Item, ctx: MinigameContext): void {
   if (it.kind === 'sleeve') moment(s, ctx, 'fiddled-sleeve');
   it.rejected = true;
   s.mistakes++;
-  s.combo = 0;
   s.points -= 30;
   const penalty = s.tick < GRACE_SECONDS * STEP_HZ ? 0 : PENALTY_SECONDS;
   s.penaltyTicks += penalty * STEP_HZ;
@@ -460,6 +471,17 @@ function releaseSpeed(s: CheckinState): number {
   }
   const dt = Math.max(1, last[0] - first[0]) / STEP_HZ;
   return Math.hypot(last[1] - first[1], last[2] - first[2]) / dt;
+}
+
+/** A fast release heading mostly up, toward the desk. */
+function flickedUp(s: CheckinState): boolean {
+  const tr = s.trail;
+  const last = tr[tr.length - 1];
+  const first = tr[Math.max(0, tr.length - 4)];
+  if (!last || !first || releaseSpeed(s) < FLICK_SPEED) return false;
+  const vx = last[1] - first[1];
+  const vy = last[2] - first[2];
+  return vy < 0 && -vy > Math.abs(vx);
 }
 
 function fling(s: CheckinState, it: Item, ctx: MinigameContext): void {
@@ -492,9 +514,12 @@ function heldItem(s: CheckinState): Item | undefined {
 
 function onDown(s: CheckinState, p: Pt, ctx: MinigameContext): void {
   if (s.phase !== 'dig' || s.beat > 0) return;
-  const it = itemAt(s, p);
+  // An exact hit wins; the 2 px slop only helps a near miss.
+  const it = itemAt(s, p, 0) ?? itemAt(s, p);
   if (!it) return;
   s.held = it.id;
+  // A press counts as trying: the stuck hint waits at least a second more before it returns.
+  s.lastProgress = Math.max(s.lastProgress, s.tick - (STUCK_SECONDS - 1) * STEP_HZ);
   it.state = 'held';
   it.hx = it.x;
   it.hy = it.y;
@@ -524,12 +549,14 @@ function onUp(s: CheckinState, p: Pt, ctx: MinigameContext): void {
     say(s, isCorrect(s, it) ? 'Drag it to the desk!' : 'Drag it aside.', 'info');
     return;
   }
-  // Only a note or card released clearly on the desk tray is an offer. Clutter is never offered:
-  // dragged or flicked out of the bag (any edge, the desk included) it is just tossed aside.
-  if (!isClutter(it.kind) && inRect(c, LAYOUT.desk, 0)) {
+  // Anything released in the generous zone round the desk tray is an offer (clutter is refused
+  // there, with a word). A note or card flicked up toward the desk is an offer too.
+  const drop = LAYOUT.drop;
+  if (inRect(p, drop, 0) || inRect(c, drop, 0) || (!isClutter(it.kind) && flickedUp(s))) {
     offer(s, it, ctx);
     return;
   }
+  // Clutter dragged out of any other edge, or flicked, is just tossed aside.
   const outside = !inRect(p, bag, -4) || !inRect(c, bag, 0);
   if (outside || (releaseSpeed(s) >= FLICK_SPEED && isClutter(it.kind))) {
     if (isCorrect(s, it)) {
@@ -560,6 +587,7 @@ export function stepCheckin(s: CheckinState, inputs: readonly CheckinInput[], ct
     const p = { x: inp.x, y: inp.y };
     if (inp.t === 'down') {
       s.ptr = { down: true, x: p.x, y: p.y, x0: p.x, y0: p.y, t0: s.tick, moved: 0 };
+      s.touches++;
       s.trail = [[s.tick, p.x, p.y]];
       onDown(s, p, ctx);
     } else if (inp.t === 'move') {
@@ -596,7 +624,7 @@ export function stepCheckin(s: CheckinState, inputs: readonly CheckinInput[], ct
         s.phase = 'outro';
         s.phaseTick = 0;
         s.held = -1;
-        say(s, 'Lanyard, key AND towel.', 'good', 3);
+        s.msgTicks = 0;
         ctx.fx('score');
       }
     }
@@ -636,7 +664,20 @@ const fmt = (sec: number): string => `${Math.floor(sec / 60)}:${String(Math.floo
 /** Win lines from the content pool (the shade wait is gone, so lines about it are skipped). */
 const WIN_QUIPS = MINIGAMES.checkin.win.filter((q) => !/shade/i.test(q));
 
-export const GRADE_AT = [300, 600, 750] as const;
+/** What each piece of clutter is called in the result line. */
+const CLUTTER_NAME: Partial<Record<ItemKind, string>> = {
+  socks: 'socks', charger: 'charger', snack: 'muesli bar', bottle: 'water bottle', sunnies: 'sunnies', policy: 'Policy Book', phone: 'phone',
+};
+
+/** A win line; the one about where the fifty hid names what really lay on top of it. */
+function winQuip(s: Readonly<CheckinState>): string {
+  const q = WIN_QUIPS[s.quip % WIN_QUIPS.length] as string;
+  if (!/under the Policy Book/.test(q)) return q;
+  const name = s.fiftyUnder ? CLUTTER_NAME[s.fiftyUnder] : undefined;
+  return name ? `Found the fifty under the ${name}. Classic hiding spot.` : 'Handed over the fifty. It was even a real one.';
+}
+
+export const GRADE_AT = [300, 550, 680] as const;
 
 export function resultCheckin(s: Readonly<CheckinState>): MinigameResult {
   const score = liveScore(s);
@@ -661,14 +702,13 @@ export function resultCheckin(s: Readonly<CheckinState>): MinigameResult {
   const quip =
     grade === 'amended'
       ? 'Checked in, eventually. The queue remembers your face.'
-      : (WIN_QUIPS[s.quip % WIN_QUIPS.length] as string);
+      : winQuip(s);
   return { ...base, grade, quip };
 }
 
 export function hudCheckin(s: Readonly<CheckinState>): HudState {
-  const req = currentRequest(s);
-  const status = req ? STATUS[req] : s.phase === 'outro' ? 'Key AND towel' : 'Checked in';
-  return { timeLeft: timeLeftTicks(s) / STEP_HZ, score: liveScore(s), status };
+  // No status line: the pinned instruction already says it (Calm rule 2: no duplicates).
+  return { timeLeft: timeLeftTicks(s) / STEP_HZ, score: liveScore(s) };
 }
 
 export const checkinSim: MinigameSim<CheckinState, CheckinInput> = {

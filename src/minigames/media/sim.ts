@@ -53,7 +53,9 @@ export const NEAR_R = 1.2;
 /** Seconds of exposure that fill the Quote meter. */
 export const EXPOSE_SECONDS = 3;
 /** Turn rates (rad/s): idle sweep and tracking a delegate they have spotted. */
-export const SWEEP_TURN = 1.4;
+export const SWEEP_TURN = 0.9;
+/** After quoting you, a reporter writes it down for this long (cone off). */
+export const WRITE_UP_SECONDS = 3;
 export const TRACK_TURN = 2.6;
 /** Meter drain per second once hidden for HIDE_GRACE seconds. */
 export const DECAY = 0.25;
@@ -98,6 +100,8 @@ export interface Reporter {
   seeing: boolean;
   passed: boolean;
   spotted: number;
+  /** Ticks left writing up a quote (cone off). */
+  writing: number;
   /** Turns to follow a delegate once spotted (the first reporter does not: a gentle start). */
   tracks: boolean;
 }
@@ -224,7 +228,8 @@ function updateReporter(s: Readonly<MediaState>, r: Reporter, tick: number): voi
   const cyc = r.watchTicks + r.scribbleTicks;
   const c = (tick + r.offset) % cyc;
   // A reporter who has spotted you keeps watching; they only scribble once you are gone.
-  r.scribbling = c >= r.watchTicks && !r.seeing;
+  if (r.writing > 0) r.writing--;
+  r.scribbling = r.writing > 0 || (c >= r.watchTicks && !r.seeing);
   if (r.scribbling) return;
   if (r.seeing && r.tracks) {
     r.facing = turnTo(r.facing, Math.atan2(s.x - r.x, s.z - r.z), TRACK_TURN * STEP_DT);
@@ -312,22 +317,23 @@ function build(ctx: MinigameContext): MediaState {
       seeing: false,
       passed: false,
       spotted: 0,
+      writing: 0,
       tracks: i > 0,
     });
   };
   // R1: lake path, slow and forgiving.
-  add(side1 * 3.1, -17.5 + j(0.6), -side1 * 0.55, 0.45, 0.8, 3.0, 1.9);
+  add(side1 * 3.1, -17.5 + j(0.6), -side1 * 0.55, 0.45, 0.5, 3.0, 1.9);
   // R2: lakeside, before the bridge, looking across the path.
-  add(-3.5, -27.5 + j(0.5), 1.25, 0.55, 1.0, 2.8, 1.8);
+  add(-3.5, -27.5 + j(0.5), 1.25, 0.55, 0.6, 2.8, 1.8);
   // R3: the far end of the footbridge, watching the deck.
   {
     const x = side2 * 2.9;
     const z = -45.3;
     const toBridge = Math.atan2(0 - x, -36 - z);
-    add(x, z, toBridge + side2 * 0.55, 0.7, 1.1, 2.7, 2.0);
+    add(x, z, toBridge + side2 * 0.55, 0.7, 0.65, 2.7, 2.0);
   }
   // R4: the forecourt by the doors.
-  add(-side3 * 3.2, -56.5 + j(0.4), side3 * 0.35, 0.6, 0.9, 3.0, 1.7);
+  add(-side3 * 3.2, -56.5 + j(0.4), side3 * 0.35, 0.6, 0.55, 3.0, 1.7);
 
   const faction = ctx.faction;
   const fac = FACTIONS.find((f) => f.id === faction);
@@ -408,10 +414,12 @@ function quoted(s: MediaState, ctx: MinigameContext): void {
   }
   s.prevX = s.x;
   s.prevZ = s.z;
-  for (const r of s.reporters) r.seeing = false;
+  for (const r of s.reporters) {
+    if (r.seeing) r.writing = Math.round(WRITE_UP_SECONDS * STEP_HZ);
+    r.seeing = false;
+  }
   addMoment(s, ctx, 'quoted');
   ctx.fx('quoted', { n: s.quotes });
-  ctx.fx('nocomment');
   ctx.fx('whoosh');
 }
 
@@ -442,6 +450,11 @@ function step(s: MediaState, inputs: readonly MediaInput[], ctx: MinigameContext
     if (walkable(nx, s.z)) s.x = nx;
     const nz = s.z + vz * SPEED * STEP_DT;
     if (walkable(s.x, nz)) s.z = nz;
+    else if (Math.abs(s.x) < 3 && nz < LAKE.near + 0.2 && s.z > LAKE.far) {
+      // The bridge approach funnels: pushing into the rail slides you onto the deck.
+      const nx2 = s.x - Math.sign(s.x) * Math.min(Math.abs(s.x), Math.abs(vz) * SPEED * STEP_DT);
+      if (walkable(nx2, s.z)) s.x = nx2;
+    }
     s.heading = Math.atan2(vx, vz);
   }
   // Reporters are soft obstacles: nudge the player out of their personal space.
@@ -501,7 +514,6 @@ function step(s: MediaState, inputs: readonly MediaInput[], ctx: MinigameContext
     s.meter = Math.min(1, s.meter + STEP_DT / EXPOSE_SECONDS);
     s.hiddenTicks = 0;
     s.seenTicks++;
-    if (s.seenTicks % 15 === 0) ctx.fx('tick');
   } else {
     s.hiddenTicks++;
     if (s.hiddenTicks > HIDE_GRACE * STEP_HZ) s.meter = Math.max(0, s.meter - DECAY * STEP_DT);
@@ -531,8 +543,8 @@ function result(s: Readonly<MediaState>): MinigameResult {
   const secs = Math.ceil(ticksLeft(s) / STEP_HZ);
   const stats = [
     { label: won ? 'Time left' : 'Distance', value: won ? `0:${String(secs).padStart(2, '0')}` : `${Math.round(progress(s) * ROUTE_LEN)} of ${ROUTE_LEN.toFixed(0)} m` },
-    { label: MEDIA_LINES.meterLabel, value: `${Math.round(s.meter * 100)}%` },
-    { label: 'Times quoted', value: String(s.quotes) },
+    { label: 'Times spotted', value: String(s.spots) },
+    { label: 'Knock-backs', value: String(s.quotes) },
   ];
   let quip = won && s.quotes === 0 ? s.quipWin : s.quipLose;
   if (won && s.quotes === 0 && s.meter <= 0.001) quip = 'Reached the No Camera Zone. Quote meter: pristine.';

@@ -13,7 +13,7 @@
  */
 import * as THREE from 'three';
 import { INK } from './palette';
-import { SNAP_GLSL, snapUniform } from './materials';
+import { snapGlsl, snapUniform } from './materials';
 import type { Frame, Grid } from '../frame';
 
 THREE.ColorManagement.enabled = false; // palette colours are used exactly as authored
@@ -155,7 +155,7 @@ export class LowResPipeline {
       m = new THREE.ShaderMaterial({
         side,
         uniforms: { uSnap: snapUniform, uId: { value: id }, uPrio: { value: prio } },
-        vertexShader: `uniform vec2 uSnap; varying float vD; void main(){ vec4 mv = modelViewMatrix*vec4(position,1.); vD = -mv.z; gl_Position = projectionMatrix*mv; ${SNAP_GLSL} }`,
+        vertexShader: `uniform vec2 uSnap; varying float vD; void main(){ vec4 mv = modelViewMatrix*vec4(position,1.); vD = -mv.z; gl_Position = projectionMatrix*mv; ${snapGlsl('mv')} }`,
         fragmentShader: 'uniform float uId, uPrio; varying float vD; void main(){ gl_FragColor = vec4(uId, vD/200., uPrio, 1.); }',
       });
       this.maskMats.set(k, m);

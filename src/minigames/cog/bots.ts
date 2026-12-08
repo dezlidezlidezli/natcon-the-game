@@ -19,18 +19,10 @@ function drag(a: Pt, b: Pt, n = 5): CogInput[] {
 }
 const cog: Pt = { x: LAYOUT.cog.x, y: LAYOUT.cog.y };
 
-/** Plays well: merges duplicates first, then drags wanted sheets into the cog. */
+/** Plays well: reads the placards and drags the sheet a delegate is holding up into the cog. */
 export const win: B = (s, _rng, tick) => {
   if (tick % PACE !== 0 || s.phase !== 'play') return [];
-  for (let i = 0; i < 3; i++) {
-    const a = s.tray[i];
-    if (!a) continue;
-    for (let j = 0; j < 3; j++) {
-      const b = s.tray[j];
-      if (j !== i && b && b.motion === a.motion) return drag(centre(LAYOUT.tray[i]!), centre(LAYOUT.tray[j]!));
-    }
-  }
-  const i = s.tray.findIndex((sh) => sh !== null && wanted(s, sh));
+  const i = s.tray.findIndex((sh) => sh !== null && s.seats.some((st) => !st.filled && st.motion === sh.motion));
   return i >= 0 ? drag(centre(LAYOUT.tray[i]!), cog) : [];
 };
 

@@ -14,7 +14,7 @@ import type { MinigameId } from '../sim/ids';
 import { INK, PAL, hex } from '../view/render/palette';
 import { LowResPipeline, OUTLINE } from '../view/render/pipeline';
 import { TEX, GROUND, animateWater, bench, blobShadow as baseShadow, doorMarker, noticeboard, propId, type DoorMarker } from '../view/render/props';
-import { col, flat, step } from '../view/render/materials';
+import { col, flat, proud, step } from '../view/render/materials';
 import { boxWorldUV, decalTex, px, rect, worldTex } from '../view/render/textures';
 
 export interface DoorHandle {
@@ -22,9 +22,18 @@ export interface DoorHandle {
   marker: DoorMarker;
   /** 0 closed .. 1 open. */
   setOpen(k: number): void;
-  /** Tag anchor above the door. */
+  /** Tag anchor on the door's name board. */
   tagAnchor: THREE.Object3D;
+  /**
+   * Beacon, board and padlock look: open (unplayed), played, or soon (closed, grey). Only the
+   * guide target is bright, and only it pulses (slowly, never with reduce-motion).
+   */
+  setState(state: DoorState, t: number, target: boolean, still: boolean): void;
+  /** Show or hide the tall beacon (hidden for doors behind the player, near the camera). */
+  setBeacon(on: boolean): void;
 }
+
+export type DoorState = 'open' | 'played' | 'soon';
 
 export interface Fader {
   /** World AABB of the occluding volume. */
@@ -224,11 +233,19 @@ function makeFader(root: THREE.Object3D, box: { x0: number; x1: number; y1: numb
   root.traverse((o) => {
     if ((o as THREE.Mesh).isMesh && !o.userData.noMask) meshes.push(o);
   });
+  let streak = 0;
   const f: Fader = {
     ...box,
     faded: false,
     set(on) {
-      if (on === f.faded) return;
+      // hysteresis: never flip on a single frame (a tree at the edge of the sight line used to
+      // strobe between solid and checkerboard); fade after 4 agreeing frames, restore after 12
+      if (on === f.faded) {
+        streak = 0;
+        return;
+      }
+      if (++streak < (on ? 4 : 12)) return;
+      streak = 0;
       f.faded = on;
       // screen-door checkerboard: stays in the opaque pass, so no sorting tears between faces
       fade.value = on ? 1 : 0;
@@ -312,8 +329,8 @@ function buildBuilding(b: BuildingDef): BuiltBuilding {
   addBox(g, b.w, b.h, b.d, [wall, wall, roof, wall, wall, wall], 0, b.h / 2, 0);
   addBox(g, b.w + 0.4, 0.55, b.d + 0.4, conc, 0, b.h + 0.02, 0);
   addBox(g, b.w - 0.6, 0.1, b.d - 0.6, roof, 0, b.h + 0.32, 0);
-  const glass = col(PAL.glass[1]);
-  const frame = col(PAL.concrete[3]);
+  const glass = proud(PAL.glass[1], 2);
+  const frame = proud(PAL.concrete[3], 1);
   // window bands, front and east/west faces; skip where a door is
   const doorXs = b.doors.filter((d) => d.face === 'front').map((d) => d.at);
   for (let i = 0; i < b.storeys; i++) {
@@ -331,12 +348,13 @@ function buildBuilding(b: BuildingDef): BuiltBuilding {
     for (const [a, c] of segs) {
       const w = c - a;
       addBox(g, w, 1.05, 0.16, frame, (a + c) / 2, y, b.d / 2 + 0.02);
-      addBox(g, w - 0.3, 0.75, 0.2, glass, (a + c) / 2, y, b.d / 2 + 0.03);
+      // each layer stands at least 0.06 m proud of the one behind it (clipping rule 7)
+      addBox(g, w - 0.3, 0.75, 0.2, glass, (a + c) / 2, y, b.d / 2 + 0.07);
     }
     for (const sx of [-1, 1]) {
       if (sx === 1 && b.doors.some((d) => d.face === 'east') && i === 0) continue;
       addBox(g, 0.16, 1.05, b.d - 1.2, frame, sx * (b.w / 2 + 0.02), y, 0);
-      addBox(g, 0.2, 0.75, b.d - 1.5, glass, sx * (b.w / 2 + 0.03), y, 0);
+      addBox(g, 0.2, 0.75, b.d - 1.5, glass, sx * (b.w / 2 + 0.07), y, 0);
     }
   }
   const doors: BuiltBuilding['doors'] = [];
@@ -357,8 +375,13 @@ function buildBuilding(b: BuildingDef): BuiltBuilding {
     const rt = addBox(dg, 1.15, 2.55, 0.08, leafM, 0.575, 1.28, 0.22);
     addBox(lf, 0.08, 2.5, 0.1, frame, 0.53, 0, 0.01);
     addBox(rt, 0.08, 2.5, 0.1, frame, -0.53, 0, 0.01);
+    if (d.label === 'side') {
+      // a separate little porch so the side door reads as its own entrance
+      addBox(dg, 3.6, 0.18, 1.6, col(PAL.flyer[2]), 0, 3.35, 0.8);
+      for (const sx of [-1.6, 1.6]) addBox(dg, 0.16, 3.35, 0.16, frame, sx, 1.68, 1.5);
+    }
     const tagAnchor = new THREE.Object3D();
-    tagAnchor.position.set(0, 4.3, 0.4);
+    tagAnchor.position.set(0, d.label === 'side' ? 3.95 : 3.55, 0.4);
     dg.add(tagAnchor);
     doors.push({
       spec: d,
@@ -372,20 +395,109 @@ function buildBuilding(b: BuildingDef): BuiltBuilding {
   }
   let signAnchor: THREE.Object3D | null = null;
   if (b.sign) {
-    const front = b.doors.find((d) => d.face === 'front');
-    const sx = front ? front.at : 0;
-    addBox(g, Math.min(b.w - 1, 0.7 + b.sign.length * 0.42), 1.0, 0.16, col(PAL.wood[0]), sx, b.h - 0.75, b.d / 2 + 0.1);
+    // the building's own name sits on the roof fascia; the wall above each door carries the
+    // minigame's name board instead (see doorDressing)
     signAnchor = new THREE.Object3D();
-    signAnchor.position.set(sx, b.h - 0.75, b.d / 2 + 0.2);
+    signAnchor.position.set(b.doors.length ? -b.w / 2 + Math.min(b.w / 2, 0.8 + b.sign.length * 0.2) : 0, b.h + 0.3, b.d / 2 + 0.3);
     g.add(signAnchor);
   }
   // A big screen through the auditorium window (H10).
   if (b.id === 'auditorium') {
-    addBox(g, 2.6, 1.2, 0.22, flat({ color: hex(PAL.you[1]) }), -4.5, 1.6, b.d / 2 + 0.05);
-    addBox(g, 1.2, 0.5, 0.24, flat({ color: hex(PAL.marker[1]) }), -4.9, 1.7, b.d / 2 + 0.06);
+    addBox(g, 2.6, 1.2, 0.22, flat({ color: hex(PAL.you[1]) }), -4.5, 1.6, b.d / 2 + 0.13);
+    addBox(g, 1.2, 0.5, 0.24, flat({ color: hex(PAL.marker[1]) }), -4.9, 1.7, b.d / 2 + 0.19);
   }
   LowResPipeline.mark(g, propId(), OUTLINE.prop);
   return { root: g, doors, signAnchor };
+}
+
+// ------------------------------------------------------------------ door beacons and boards
+
+const grey = (st: DoorState): boolean => st === 'soon';
+
+/**
+ * What makes a door unmistakable from anywhere on screen: a name board on the wall above the
+ * doorway, a glowing column rising from the lintel to well above the roof with a floating arrow
+ * on top, and (for "Opening soon" doors) grey everything and a padlock.
+ */
+function doorDressing(d: DoorDef, roofH: number, marker: DoorMarker): { root: THREE.Group; setState(s: DoorState, t: number, target: boolean, still: boolean): void; setBeacon(on: boolean): void } {
+  const root = new THREE.Group();
+  const wx = d.x - d.nx * 1.7;
+  const wz = d.z - d.nz * 1.7;
+  root.position.set(wx, 0, wz);
+  const boardM = flat({ color: hex(PAL.marker[2]) });
+  const boardEdge = flat({ color: hex(PAL.marker[0]) });
+  const glowM = flat({ color: hex(PAL.marker[2]) });
+  const arrowM = flat({ color: hex(PAL.marker[2]) });
+  const boardY = d.label === 'side' ? 3.95 : d.building ? 3.55 : 3.75;
+  // name board (the 2D tag with the name is drawn on it)
+  addBox(root, 3.4, 1.0, 0.12, boardEdge, 0, boardY, 0.3);
+  addBox(root, 3.2, 0.82, 0.14, boardM, 0, boardY, 0.36);
+  // beacon column: from just above the board to well above the roof
+  const top = Math.max(roofH, 4) + 3.2;
+  const colH = top - (boardY + 0.6);
+  const column = addBox(root, 0.16, colH, 0.16, glowM, 0, boardY + 0.6 + colH / 2, 0.5);
+  column.userData.noMask = true;
+  // floating arrow pointing down at the door
+  const arrow = new THREE.Group();
+  arrow.position.set(0, top + 0.9, 0.5);
+  root.add(arrow);
+  const s = new THREE.Shape();
+  s.moveTo(-0.6, 0.35);
+  s.lineTo(-0.22, 0.35);
+  s.lineTo(-0.22, 0.9);
+  s.lineTo(0.22, 0.9);
+  s.lineTo(0.22, 0.35);
+  s.lineTo(0.6, 0.35);
+  s.lineTo(0, -0.35);
+  s.lineTo(-0.6, 0.35);
+  const arrowGeo = new THREE.ExtrudeGeometry(s, { depth: 0.2, bevelEnabled: false });
+  arrowGeo.translate(0, 0, -0.1);
+  const arrowMesh = new THREE.Mesh(arrowGeo, arrowM);
+  arrow.add(arrowMesh);
+  LowResPipeline.mark(arrow, propId(), OUTLINE.prop);
+  // padlock over the doorway (soon only)
+  const lock = new THREE.Group();
+  lock.position.set(0, 1.5, 0.45);
+  addBox(lock, 0.9, 0.75, 0.2, col(PAL.metal[0]), 0, 0, 0);
+  addBox(lock, 0.14, 0.55, 0.14, col(PAL.metal[2]), -0.3, 0.6, 0);
+  addBox(lock, 0.14, 0.55, 0.14, col(PAL.metal[2]), 0.3, 0.6, 0);
+  addBox(lock, 0.74, 0.14, 0.14, col(PAL.metal[2]), 0, 0.85, 0);
+  addBox(lock, 0.14, 0.26, 0.22, col(INK), 0, -0.05, 0.02);
+  LowResPipeline.mark(lock, propId(), OUTLINE.prop);
+  root.add(lock);
+  // calm colours: doors are found by their tall static markers; only the guide target is bright
+  const BRIGHT = [hex(PAL.marker[2]), hex(PAL.marker[3])];
+  const SOFT = hex(PAL.path[3]);
+  const GREY = hex(PAL.metal[1]);
+  arrow.position.y = top + 0.6;
+  let key = '';
+  let beaconOn = true;
+  return {
+    root,
+    setBeacon(on) {
+      beaconOn = on;
+      column.visible = on && key.split('|')[0] !== 'soon';
+      arrow.visible = column.visible;
+    },
+    setState(st, t, target, still) {
+      const k = `${st}|${target}`;
+      if (k !== key) {
+        key = k;
+        const grey = st === 'soon';
+        boardM.color.setHex(grey ? GREY : target ? BRIGHT[0]! : SOFT);
+        boardEdge.color.setHex(grey ? hex(PAL.metal[0]) : hex(PAL.wood[0]));
+        arrowM.color.setHex(grey ? GREY : target ? BRIGHT[0]! : st === 'played' ? hex(PAL.leaf[2]) : SOFT);
+        glowM.color.setHex(grey ? GREY : target ? BRIGHT[0]! : SOFT);
+        lock.visible = grey;
+        marker.root.visible = !grey;
+        // closed doors: no glow at all, just the grey board with SOON and a padlock
+        column.visible = !grey && beaconOn;
+        arrow.visible = !grey && beaconOn;
+      }
+      // the one slow pulse on screen (about once a second)
+      if (target && !grey(st) && !still) glowM.color.setHex(Math.floor(t * 2) % 2 ? BRIGHT[1]! : BRIGHT[0]!);
+    },
+  };
 }
 
 // ------------------------------------------------------------------ props
@@ -704,14 +816,26 @@ export function buildWorld(): World {
 
   // ---- hedge on all four sides, bush beyond
   const hedgeM = step({ map: TX.hedge() });
+  const hedgeTop = col(PAL.leaf[1]);
+  {
+    // dense undergrowth beyond the hedge (north, east, west): outside reads as bush, never as ground
+    const under = step({ color: hex(PAL.leafDark[1]) });
+    for (const [x0, z0, x1, z1] of [
+      [B.x0 - 50, B.z0 - 50, B.x1 + 50, B.z0],
+      [B.x0 - 50, B.z0, B.x0, B.z1],
+      [B.x1, B.z0, B.x1 + 50, B.z1],
+    ] as const) scene.add(ground(under, x0, z0, x1, z1, 0.01));
+  }
   for (const [x0, z0, x1, z1] of [
     [B.x0, B.z0, B.x1, B.z0 + HEDGE_T],
     [B.x0, B.z1 - HEDGE_T, B.x1, B.z1],
     [B.x0, B.z0, B.x0 + HEDGE_T, B.z1],
     [B.x1 - HEDGE_T, B.z0, B.x1, B.z1],
   ] as const) {
-    const h = z1 === B.z1 ? 1.0 : 1.5;
-    const m = addBox(scene, x1 - x0, h, z1 - z0, hedgeM, (x0 + x1) / 2, h / 2, (z0 + z1) / 2);
+    // a hedge with real height and a lighter clipped top, so every edge reads as a wall, not ground
+    // (low on the camera side so it never hides the player)
+    const h = z1 === B.z1 ? 1.1 : z0 === B.z0 && z1 === B.z0 + HEDGE_T ? 3.2 : 2.6;
+    const m = addBox(scene, x1 - x0, h, z1 - z0, [hedgeM, hedgeM, hedgeTop, hedgeM, hedgeM, hedgeM], (x0 + x1) / 2, h / 2, (z0 + z1) / 2);
     LowResPipeline.mark(m, propId(), OUTLINE.prop);
   }
   {
@@ -725,7 +849,7 @@ export function buildWorld(): World {
       [B.x0 - 30, B.z0 - 16, B.x1 + 30, B.z0 - 0.5, 1],
       [B.x0 - 16, B.z0, B.x0 - 0.5, B.z1 + 6, 0.8],
       [B.x1 + 0.5, B.z0, B.x1 + 16, B.z1 + 6, 0.8],
-      [B.x0 - 16, B.z1 + 0.6, B.x1 + 16, B.z1 + 6, 0.25],
+      [B.x0 - 16, B.z1 + 1.2, B.x1 + 16, B.z1 + 6, 0.12], // camera side: low scrub, never a wall of dark blobs
     ];
     for (const [x0, z0, x1, z1, tall] of sides) {
       const leaves: THREE.BufferGeometry[] = [];
@@ -801,13 +925,14 @@ export function buildWorld(): World {
     g.rotation.y = Math.atan2(d.nx, d.nz);
     scene.add(g);
     const wood = col(PAL.wood[2]);
-    if (d.minigame === 'media') {
+    {
+      // an arch facing the camera: two posts and a beam with the place's name
       for (const sx of [-1.3, 1.3]) addBox(g, 0.22, 3.0, 0.22, wood, sx, 1.5, 0);
       addBox(g, 3.0, 0.5, 0.2, col(PAL.wood[0]), 0, 2.9, 0);
       const a = new THREE.Object3D();
       a.position.set(0, 2.9, 0.2);
       g.add(a);
-      signs.push({ anchor: a, text: 'FOOTBRIDGE', style: 'building' });
+      signs.push({ anchor: a, text: d.minigame === 'media' ? 'FOOTBRIDGE' : 'PADDOCK', style: 'building' });
     }
     const lM = col(PAL.wood[3]);
     const pivotL = new THREE.Group();
@@ -824,12 +949,6 @@ export function buildWorld(): World {
     const tagAnchor = new THREE.Object3D();
     tagAnchor.position.set(0, d.tagY, 0.3);
     g.add(tagAnchor);
-    if (d.minigame === 'chant') {
-      const a = new THREE.Object3D();
-      a.position.set(0, 3.1, 0.2);
-      g.add(a);
-      signs.push({ anchor: a, text: 'PADDOCK', style: 'building' });
-    }
     return {
       tagAnchor,
       setOpen(k) {
@@ -849,7 +968,10 @@ export function buildWorld(): World {
       const bb = built.get(d.building)!;
       h = bb.doors.find((x) => x.spec.minigame === d.minigame)!;
     } else h = outdoorGate(d);
-    doors.set(d.minigame, { def: d, marker, setOpen: h.setOpen, tagAnchor: h.tagAnchor });
+    const roofH = d.building ? BUILDINGS.find((b) => b.id === d.building)!.h : 3.2;
+    const dress = doorDressing(d, roofH, marker);
+    scene.add(dress.root);
+    doors.set(d.minigame, { def: d, marker, setOpen: h.setOpen, tagAnchor: h.tagAnchor, setState: dress.setState, setBeacon: dress.setBeacon });
   }
 
   // ---- props and trees
@@ -903,10 +1025,9 @@ export function buildWorld(): World {
       for (const f of animated) f(t);
       for (const k of kits) {
         const item = k.root.userData.item as THREE.Object3D;
-        item.position.y = 0.9 + Math.round(Math.sin(t * 2.4 + k.x) * 3) * 0.05;
-        item.rotation.y = Math.floor(t * 4) * (Math.PI / 8);
-        const ring = k.root.userData.ring as THREE.Object3D;
-        ring.scale.setScalar(1 + (Math.floor(t * 3) % 2) * 0.1);
+        // calm: collectibles sit still and turn very slowly
+        item.position.y = 0.9;
+        item.rotation.y = Math.floor(t * 0.5) * (Math.PI / 8);
       }
     },
     dispose() {

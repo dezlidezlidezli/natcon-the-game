@@ -6,14 +6,13 @@
  */
 import * as THREE from 'three';
 import { STEP_HZ } from '../../sim/minigame';
-import { tone } from '../../audio/index';
 import {
-  INK, PAL, drawText, fill, panel, textWidth, wrapText, sprite, drawSprite,
+  INK, PAL, drawText, fill, panel, textWidth, wrapText, fitText, sprite, drawSprite,
   type Ctx, type MinigameView, type ViewHost,
 } from '../../view/kit';
 import {
   LowResPipeline, OUTLINE, TEX, blobShadow, box, col, flat, groundPlane, makeCharacter, propId, signBoard, step, tex, worldTex, rect, px, youRing,
-  KIND_TAGS, type Character,
+  placeLabel, type Character, type TagRect,
 } from '../../view/render';
 import { MINIGAMES } from '../../data/content/minigames';
 import { LAYOUT, START_AHEAD, TRAYS, traysLeft, type DiningInput, type DiningState, type Person } from './sim';
@@ -27,7 +26,7 @@ const COUNTER_Z = -1.5;
 const slotX = (k: number, seed: number): number => (k % 2 ? 0.38 : -0.38) + ((seed % 7) - 3) * 0.03;
 const slotZ = (k: number): number => k * SLOT;
 /** Stage y the camera's look point lands on (between you and the person ahead). */
-const LOOK_STAGE_Y = 130;
+const LOOK_STAGE_Y = 165;
 const CAM_OFF = new THREE.Vector3(0, 15, 16);
 
 const WHY: Record<string, string> = {
@@ -75,6 +74,7 @@ interface Actor {
   side: number;
   face: number;
   mouth: string;
+  posed?: boolean;
 }
 
 /** Concatenate indexed geometries (position, normal, uv), already in place. */
@@ -174,10 +174,10 @@ export function createDiningView(host: ViewHost): MinigameView<DiningState, Dini
   // Floor: parquet for the room, a carpet runner down the queue lane.
   const carpet = keep(
     worldTex(16, 16, (g) => {
-      rect(g, 0, 0, 16, 16, PAL.regional[1]);
-      rect(g, 0, 0, 16, 1, PAL.regional[0]);
-      rect(g, 0, 8, 16, 1, PAL.regional[0]);
-      for (const [x, y] of [[3, 4], [11, 12], [7, 2], [14, 7]] as const) px(g, x, y, PAL.regional[2]);
+      rect(g, 0, 0, 16, 16, PAL.concrete[1]);
+      rect(g, 0, 0, 16, 1, PAL.concrete[0]);
+      rect(g, 0, 8, 16, 1, PAL.concrete[0]);
+      for (const [x, y] of [[3, 4], [11, 12], [7, 2], [14, 7]] as const) px(g, x, y, PAL.concrete[2]);
     }),
   );
   const floor = groundPlane(60, 80, tex(TEX.wood()), 0);
@@ -189,7 +189,7 @@ export function createDiningView(host: ViewHost): MinigameView<DiningState, Dini
 
   // Stanchions with rope both sides of the lane.
   const post = col(PAL.metal[2]);
-  const rope = col(PAL.ui.cupRed);
+  const rope = col(PAL.metal[0]);
   const stanchions = new THREE.Group();
   for (const sx of [-1.55, 1.55]) {
     for (let z = 0; z <= 30; z += 3) {
@@ -216,7 +216,7 @@ export function createDiningView(host: ViewHost): MinigameView<DiningState, Dini
   box(6.4, 0.08, 0.1, col(PAL.metal[0]), 0, 1.45, 0.55, counter); // sneeze guard rail
   counter.position.z = COUNTER_Z;
   scene.add(mergeStatic(counter, propId(), OUTLINE.prop));
-  const FOOD = [PAL.flyer[1], PAL.leaf[2], PAL.brick[3], PAL.flyer[5], PAL.flyer[1], PAL.leaf[3], PAL.brick[3], PAL.flyer[5]];
+  const FOOD = [PAL.grass[2], PAL.leaf[2], PAL.brick[3], PAL.path[2], PAL.grass[2], PAL.leaf[2], PAL.brick[3], PAL.path[2]];
   const trays: THREE.Mesh[] = [];
   for (let i = 0; i < TRAYS; i++) {
     const tr = box(0.7, 0.26, 0.9, col(FOOD[i] as string), -2.75 + i * 0.786, 1.15, COUNTER_Z);
@@ -240,7 +240,7 @@ export function createDiningView(host: ViewHost): MinigameView<DiningState, Dini
   // Round tables either side (fill the room).
   const tableTop = col(PAL.paper);
   const tableLeg = col(PAL.metal[0]);
-  const chair = col(PAL.unity[0]);
+  const chair = col(PAL.wood[1]);
   const room = new THREE.Group();
   const shadows = new THREE.Group();
   for (let i = 0; i < 6; i++) {
@@ -314,7 +314,7 @@ export function createDiningView(host: ViewHost): MinigameView<DiningState, Dini
     const bump = s.last && s.last.kind !== 'slip' && s.tick - s.last.tick < 40;
     for (let k = 0; k < s.line.length; k++) {
       const p = s.line[k] as Person;
-      const visible = k >= you - 6 && k <= you + 2;
+      const visible = k >= you - 4 && k <= you + 1; // at most 7 people on screen
       const existing = actors.get(p.id);
       if (!visible && !existing) continue;
       const a = actorFor(p, k);
@@ -352,7 +352,11 @@ export function createDiningView(host: ViewHost): MinigameView<DiningState, Dini
         a.ch.setMouth(mouth as 'smile' | 'flat' | 'shout' | 'o');
       }
       if (p.id === 0 && s.phase === 'arrive') a.ch.pose = 'cheer';
-      a.ch.update(t, moving ? 1 : 0);
+      // Still by default: only movers, you and the person quizzing you animate.
+      if (moving || p.id === 0 || k === you - 1 || !a.posed) {
+        a.ch.update(moving || s.phase === 'arrive' ? t : 0, moving ? 1 : 0);
+        a.posed = true;
+      }
     }
     // The person ahead wears the lanyard the puzzle is about.
     const aheadP = s.line[you - 1];
@@ -367,16 +371,16 @@ export function createDiningView(host: ViewHost): MinigameView<DiningState, Dini
     const me = actors.get(0);
     if (me) {
       ring.position.set(me.ch.root.position.x, ring.position.y, me.ch.root.position.z);
-      ring.scale.setScalar(1 + (Math.floor(t * 3) % 2) * 0.06);
-      camZ += (me.z - camZ) * Math.min(1, dt * 5);
+      ring.scale.setScalar(1);
+      camZ += (me.z - camZ) * Math.min(1, dt * 2.5);
     }
     // Trays empty as the clock runs; steam rises in steps while it's hot.
     const left = traysLeft(s);
     trays.forEach((tr, i) => (tr.visible = i < left));
     const hot = s.tick < s.end * 0.67 || s.arrivedAt >= 0;
     steam.forEach((m, i) => {
-      const ph = (Math.floor(t * 4) + i * 3) % 6;
-      m.visible = hot && i * 1.6 < left * 1.1;
+      const ph = (Math.floor(t) + i * 3) % 6;
+      m.visible = !host.settings.reduceMotion && hot && i % 2 === 0 && i * 1.6 < left * 1.1;
       m.position.y = 1.35 + ph * 0.18;
       m.position.x = -2.4 + i * 1.2 + (ph % 2) * 0.08;
     });
@@ -394,21 +398,19 @@ export function createDiningView(host: ViewHost): MinigameView<DiningState, Dini
 
   // ---------------------------------------------------------------- 2D
 
-  function nameTag(ctx: Ctx, text: string, bg: string, fg: string, x: number, y: number): void {
-    const w = textWidth(text) + 6;
-    const bx = Math.max(2, Math.min(178 - w, x - (w >> 1)));
-    panel(ctx, { x: bx, y, w, h: 11 }, bg);
-    drawText(ctx, text, bx + 3, y + 2, fg);
+  function nameTag(ctx: Ctx, text: string, bg: string, fg: string, r: TagRect): void {
+    panel(ctx, { x: r.x, y: r.y, w: r.w, h: r.h }, bg);
+    drawText(ctx, text, r.x + 3, r.y + 2, fg);
   }
 
-  function bubble(ctx: Ctx, s: Readonly<DiningState>, head: { x: number; y: number }): void {
-    const p = s.puzzle!;
-    const maxW = 156;
-    const lines = wrapText(p.prompt, maxW - 12);
+  function bubbleSize(s: Readonly<DiningState>): { lines: string[]; w: number; h: number } {
+    const lines = wrapText(s.puzzle!.prompt, 144);
     const w = Math.max(96, Math.max(...lines.map((l) => textWidth(l))) + 14);
-    const h = lines.length * 11 + 15;
-    const bx = Math.max(4, Math.min(176 - w, head.x - (w >> 1)));
-    const by = Math.max(54, head.y - h - 8);
+    return { lines, w, h: lines.length * 11 + 15 };
+  }
+
+  function bubble(ctx: Ctx, s: Readonly<DiningState>, head: { x: number; y: number }, r: TagRect, lines: string[]): void {
+    const { x: bx, y: by, w, h } = r;
     panel(ctx, { x: bx, y: by, w, h }, PAL.paper, { hi: PAL.path[3], lo: PAL.path[1], shadow: true });
     // tail
     const tx = Math.max(bx + 6, Math.min(bx + w - 7, head.x));
@@ -426,13 +428,7 @@ export function createDiningView(host: ViewHost): MinigameView<DiningState, Dini
     fill(ctx, tx + 1, by + h + 2, 1, 1, INK);
     fill(ctx, tx, by + h + 3, 1, 1, INK);
     lines.forEach((l, i) => drawText(ctx, l, bx + ((w - textWidth(l)) >> 1), by + 4 + i * 11, INK));
-    // answer timer: a bar that drains (stepped), red in the last two seconds
-    const total = p.deadline - p.t0;
-    const left = Math.max(0, p.deadline - s.tick);
-    const bw = w - 12;
-    const fw = Math.ceil((bw * left) / total / 2) * 2;
-    fill(ctx, bx + 6, by + h - 7, bw, 3, PAL.path[1]);
-    fill(ctx, bx + 6, by + h - 7, Math.min(bw, fw), 3, left < 2 * STEP_HZ ? PAL.ui.bad : PAL.ui.good);
+    void s;
   }
 
   function buttons(ctx: Ctx, s: Readonly<DiningState>, t: number): void {
@@ -440,11 +436,12 @@ export function createDiningView(host: ViewHost): MinigameView<DiningState, Dini
     const last = s.last;
     const showLast = !p && last && s.tick - last.tick < 40;
     const opts = p ? p.options : showLast ? last.options : null;
-    const blink = host.settings.reduceMotion ? true : Math.floor(t * 4) % 2 === 0;
-    LAYOUT.buttons.forEach((r, i) => {
+    void t;
+    LAYOUT.buttons.forEach((r0, i) => {
+      let r = r0;
       if (!opts) {
         panel(ctx, r, PAL.path[1], { hi: PAL.path[2], lo: PAL.path[0] });
-        drawText(ctx, '...', r.x + ((r.w - textWidth('...')) >> 1), r.y + 13, PAL.path[0]);
+        drawText(ctx, '...', r.x + ((r.w - textWidth('...')) >> 1), r.y + 11, PAL.path[0]);
         return;
       }
       let face: string = PAL.paper;
@@ -465,34 +462,43 @@ export function createDiningView(host: ViewHost): MinigameView<DiningState, Dini
       }
       // pulsing marker outline on live answers
       if (p) {
-        const c = blink ? PAL.marker[1] : PAL.marker[0];
+        const c = PAL.marker[1];
         fill(ctx, r.x - 2, r.y - 1, r.w + 4, r.h + 3, c);
         fill(ctx, r.x - 1, r.y - 2, r.w + 2, r.h + 5, c);
       }
       const y = r.y + (pressed ? 1 : 0);
+      const wiggle = showLast && last && i === last.picked && i !== last.answer && !host.settings.reduceMotion && s.tick - last.tick < 14 ? ((s.tick >> 2) % 2 ? 1 : -1) : 0;
+      r = { ...r, x: r.x + wiggle };
       if (!pressed) fill(ctx, r.x + 1, r.y + r.h, r.w - 2, 2, INK);
       panel(ctx, { x: r.x, y, w: r.w, h: r.h }, face, { hi: showLast ? undefined : PAL.path[3], lo: showLast ? undefined : PAL.path[1] });
-      const label = opts[i] as string;
+      const label = fitText(opts[i] as string, r.w - 24);
       const sw = SWATCH[label];
       const scale = textWidth(label) * 2 <= r.w - (sw ? 44 : 20) ? 2 : 1;
       const tw = textWidth(label) * scale + (sw ? 20 : 0);
       let x = r.x + ((r.w - tw) >> 1);
       if (sw) {
-        panel(ctx, { x, y: y + 9, w: 14, h: 14 }, sw);
+        panel(ctx, { x, y: y + 7, w: 14, h: 14 }, sw);
         x += 20;
       }
       drawText(ctx, label, x, y + ((r.h - 7 * scale) >> 1), fg, { scale });
-      if (showLast && last && i === last.answer) drawText(ctx, '✓', r.x + r.w - 14, y + 12, PAL.paper);
-      if (showLast && last && i === last.picked && i !== last.answer) drawText(ctx, '✗', r.x + r.w - 14, y + 12, PAL.paper);
+      if (showLast && last && i === last.answer) drawText(ctx, '✓', r.x + r.w - 14, y + 10, PAL.paper);
+      if (showLast && last && i === last.picked && i !== last.answer) drawText(ctx, '✗', r.x + r.w - 14, y + 10, PAL.paper);
     });
+  }
+
+  /** The one attention cue: before the first touch, or after 5 s stuck on a puzzle. */
+  function stuckCue(s: Readonly<DiningState>): boolean {
+    const p = s.puzzle;
+    if (!p) return false;
+    return !s.touched || s.tick - p.t0 >= 5 * STEP_HZ;
   }
 
   function ghostHand(ctx: Ctx, s: Readonly<DiningState>, t: number): void {
     const p = s.puzzle;
-    if (!p || (!s.demo && s.tick - p.t0 < 4 * STEP_HZ)) return;
+    if (!p || !stuckCue(s)) return;
     const target = LAYOUT.buttons[p.answer]!;
-    const ph = (t % 1.5) / 1.5;
-    const tx = target.x + target.w - 40;
+    const ph = host.settings.reduceMotion ? 0.7 : (t % 2) / 2;
+    const tx = target.x + target.w - 22;
     const ty = target.y + 14;
     const sx = 150;
     const sy = 150;
@@ -504,38 +510,26 @@ export function createDiningView(host: ViewHost): MinigameView<DiningState, Dini
       y = sy + (ty - sy) * k;
     }
     const press = ph > 0.55 && ph < 0.8;
-    if (press) {
-      fill(ctx, tx + 2, ty - 3, 9, 1, PAL.marker[2]);
-      fill(ctx, tx - 2, ty + 1, 1, 6, PAL.marker[2]);
-      fill(ctx, tx + 14, ty + 1, 1, 6, PAL.marker[2]);
-    }
     drawSprite(ctx, HAND, Math.round(x), Math.round(y + (press ? 2 : 0)), { scale: 2 });
   }
 
-  /** The pinned one-line guide (rule 8a): always on, for the whole round. */
+  /** The pinned one-line guide (rule 8a): small, static, on for the whole round. */
   function guideStrip(ctx: Ctx): void {
-    const txt = 'Tap the right answer!';
-    panel(ctx, { x: 4, y: 2, w: 172, h: 17 }, PAL.paper, { hi: PAL.path[3], lo: PAL.path[1], shadow: true });
-    // small picture: an answer button with a tick
-    panel(ctx, { x: 8, y: 5, w: 22, h: 11 }, PAL.ui.good);
-    drawText(ctx, '✓', 16, 7, PAL.paper);
-    drawText(ctx, txt, 36, 7, INK);
+    const txt = 'Tap the answer!';
+    panel(ctx, { x: 4, y: 2, w: 98, h: 18 }, PAL.paper, { hi: PAL.path[3], lo: PAL.path[1] });
+    drawText(ctx, fitText(txt, 90), 9, 7, INK);
   }
 
+  /** The one progress counter: people still ahead of you. */
   function counterPanel(ctx: Ctx, s: Readonly<DiningState>): void {
     const n = String(s.ahead);
-    const bumped = s.last && s.last.kind !== 'slip' && s.tick - s.last.tick < 30;
-    const w = textWidth(n) * 3 + textWidth('AHEAD') + 16;
-    panel(ctx, { x: 4, y: 23, w, h: 27 }, bumped ? PAL.ui.badDark : PAL.ui.chip, { hi: PAL.ui.chipHi, shadow: true });
-    drawText(ctx, n, 9, 26, PAL.marker[2], { scale: 3 });
-    drawText(ctx, 'AHEAD', 12 + textWidth(n) * 3, 33, PAL.paper);
-    if (s.combo >= 2) {
-      const txt = `STREAK x${s.combo}`;
-      const cw = textWidth(txt) + 10;
-      const pop = s.last && s.last.kind === 'slip' && s.tick - s.last.tick < 12 ? 1 : 0;
-      panel(ctx, { x: 176 - cw, y: 25 - pop, w: cw, h: 15 }, PAL.ui.accent, { hi: PAL.marker[2], lo: PAL.ui.accentDark, shadow: true });
-      drawText(ctx, txt, 181 - cw, 29 - pop, INK);
-    }
+    const w = 72;
+    panel(ctx, { x: 104, y: 2, w, h: 18 }, PAL.ui.chip, { hi: PAL.ui.chipHi });
+    const nw = textWidth(n) * 2;
+    const total = nw + 4 + textWidth('AHEAD');
+    const x0 = 104 + ((w - total) >> 1);
+    drawText(ctx, n, x0, 4, PAL.marker[2], { scale: 2 });
+    drawText(ctx, 'AHEAD', x0 + nw + 4, 8, PAL.paper);
   }
 
   return {
@@ -549,39 +543,40 @@ export function createDiningView(host: ViewHost): MinigameView<DiningState, Dini
       lastT = t;
       update3d(s, t, dt);
       const ctx = host.ctx;
-      // Name tag on the person ahead, YOU arrow, then the puzzle bubble.
+      // Labels never cover labels: the pinned guide and counters own their slots, then the
+      // puzzle bubble, the tag of the person ahead and the YOU tag are placed around them.
+      const placed: TagRect[] = [{ x: 4, y: 2, w: 172, h: 19 }];
+      const bounds: TagRect = { x: 2, y: 0, w: 176, h: LAYOUT.buttons[0]!.y - 4 };
       const me = actors.get(0);
       if (me) {
         const pt = toStage(me.ch.anchor);
         if (pt) {
           youStage = pt;
-          const bob = Math.floor(t * 3) % 2;
-          const arrow = ['#######', '.#####.', '..###..', '...#...'];
-          for (let r = 0; r < 4; r++) {
-            for (let k = 0; k < 7; k++) {
-              if (arrow[r]?.[k] !== '#') continue;
-              const inner = r < 3 && k > r && k < 6 - r;
-              fill(ctx, pt.x - 3 + k, pt.y - 4 + r + bob, 1, 1, inner ? PAL.you[2] : INK);
-            }
+          const label = 'YOU';
+          const w = textWidth(label) + 6;
+          const r = placeLabel(pt.x - (w >> 1), pt.y - 14, w, 11, placed, bounds);
+          if (r) {
+            placed.push(r);
+            nameTag(ctx, label, PAL.you[0], PAL.paper, r);
+            const bob = 0;
+            fill(ctx, r.x + (w >> 1) - 2, r.y + 11 + bob, 5, 1, INK);
+            fill(ctx, r.x + (w >> 1) - 1, r.y + 12 + bob, 3, 1, PAL.you[2]);
+            fill(ctx, r.x + (w >> 1), r.y + 13 + bob, 1, 1, INK);
           }
         }
       }
       const ahead = s.line[s.ahead - 1];
-      if (ahead && s.phase === 'play') {
+      if (ahead && s.phase === 'play' && s.puzzle) {
         const a = actors.get(ahead.id);
         const head = a ? toStage(a.ch.anchor) : null;
         if (head) {
-          const tag = KIND_TAGS[ahead.kind];
-          if (tag && s.puzzle) nameTag(ctx, tag.text, tag.bg, tag.fg, head.x, head.y - 9);
-          if (s.puzzle) bubble(ctx, s, { x: head.x, y: head.y - 10 });
+          const b = bubbleSize(s);
+          const bR = placeLabel(head.x - (b.w >> 1), head.y - b.h - 8, b.w, b.h, placed, bounds);
+          if (bR) {
+            placed.push(bR);
+            bubble(ctx, s, { x: head.x, y: head.y }, bR, b.lines);
+          }
         }
-      }
-      if (s.phase === 'arrive') {
-        const k = Math.min(1, (s.tick - s.arrivedAt) / 20);
-        const txt = 'LUNCH!';
-        const sc = 3;
-        const w = textWidth(txt) * sc;
-        drawText(ctx, txt, 90 - (w >> 1), 66 - Math.round(k * 6), PAL.marker[2], { scale: sc, outline: INK });
       }
       guideStrip(ctx);
       counterPanel(ctx, s);
@@ -591,17 +586,18 @@ export function createDiningView(host: ViewHost): MinigameView<DiningState, Dini
 
     fx(name, data, s) {
       const k = host.kit;
-      const at = { x: Math.max(40, Math.min(140, youStage.x)), y: Math.max(60, Math.min(160, youStage.y + 40)) };
+      const at = { x: Math.max(44, Math.min(136, youStage.x + 30)), y: Math.max(70, Math.min(166, youStage.y + 34)) };
       if (name === 'good') {
         const pts = Number(data?.points ?? 0);
         k.popup(at.x, at.y, pts > 0 ? `+${pts}` : 'Back in!', 'good');
         k.haptic('light');
-        if ((data?.combo as number) >= 3) tone({ freq: 660 + Math.min(6, Number(data?.combo)) * 60, dur: 0.07, type: 'square', gain: 0.12, at: 0.08 });
       } else if (name === 'bad') {
         k.popup(at.x, at.y, WHY[String(data?.why)] ?? 'Bumped back!', 'bad');
-        k.shake(2);
+        k.haptic('medium');
+      } else if (name === 'stray') {
+        k.popup(90, LAYOUT.buttons[0]!.y - 8, 'Tap an answer', 'info');
       } else if (name === 'deal') {
-        tone({ freq: 520, to: 780, dur: 0.08, type: 'triangle', gain: 0.12 });
+        // quiet: a new puzzle arrives without a sound
       } else if (name === 'flavour') {
         // faction flavour is cosmetic: one dry line at the start
         const line = FLAVOUR[s.faction];

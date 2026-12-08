@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { contractProblems, createContext, runHeadless } from '../../sim/headless';
 import { FACTION_IDS } from '../../sim/ids';
-import { quorumSim, votesIn } from './sim';
+import { PEOPLE, peopleIn, quorumSim } from './sim';
 import { bots } from './bots';
 import { meta } from './meta';
 
@@ -16,16 +16,17 @@ describe('quorum sim', () => {
     expect(JSON.stringify(a.state)).toBe(JSON.stringify(b.state));
   });
 
-  it('an idle round lapses at the bell', () => {
+  it('an idle round lapses at the bell with score 0', () => {
     for (const seed of [1, 2, 3]) {
       const run = runHeadless(quorumSim, { seed });
       expect(run.result.grade).toBe('lapsed');
+      expect(run.result.score).toBe(0);
       expect(run.seconds).toBeCloseTo(75, 0);
       expect(run.state.exits).toBe(0);
     }
   });
 
-  it('the win bot pulls quorum for every faction', () => {
+  it('the win bot gets the room under half for every faction', () => {
     for (const faction of FACTION_IDS) {
       const run = runHeadless(quorumSim, { seed: 7, faction, bot: bots.win });
       expect(run.state.won).toBe(true);
@@ -35,35 +36,43 @@ describe('quorum sim', () => {
   });
 
   it('the win bot reaches carried or better on many seeds', () => {
-    const grades: Record<string, number> = {};
-    const secs: number[] = [];
     for (let seed = 1; seed <= 40; seed++) {
       const run = runHeadless(quorumSim, { seed, bot: bots.win });
-      grades[run.result.grade] = (grades[run.result.grade] ?? 0) + 1;
-      secs.push(run.seconds);
       expect(['unanimous', 'carried'], `seed ${seed}`).toContain(run.result.grade);
-      expect(votesIn(run.state) * 2 < run.state.totalVotes).toBe(true);
+      expect(peopleIn(run.state) * 2).toBeLessThan(PEOPLE);
     }
-    // eslint-disable-next-line no-console
-    console.log('win grades', grades, 'avg s', (secs.reduce((a, b) => a + b, 0) / secs.length).toFixed(1), 'max', Math.max(...secs).toFixed(1));
   });
 
-  it('a naive player (stick held up) gets delegates out within 10 s', () => {
+  it('a naive player (nearest delegate, then the doors) gets under half within 45 s', () => {
     for (let seed = 1; seed <= 20; seed++) {
-      const ctx = createContext(seed, 'unity');
-      const st = quorumSim.init(ctx);
-      const rng = createContext(seed + 1, 'unity').rng;
-      const before = votesIn(st);
-      for (let tick = 0; tick < 600 && !quorumSim.done(st); tick++) quorumSim.step(st, bots.naive(st, rng, tick), ctx);
-      expect(st.exits, `seed ${seed}`).toBeGreaterThanOrEqual(2);
-      expect(votesIn(st)).toBeLessThan(before);
+      const run = runHeadless(quorumSim, { seed, bot: bots.naive });
+      expect(run.state.won, `seed ${seed}`).toBe(true);
+      expect(run.seconds, `seed ${seed}`).toBeLessThanOrEqual(45);
+    }
+  });
+
+  it('the HUD score is the result score, and counts add up', () => {
+    for (const bot of [bots.win, bots.naive, bots.chaos, bots.fail]) {
+      for (let seed = 1; seed <= 10; seed++) {
+        const run = runHeadless(quorumSim, { seed, bot });
+        expect(quorumSim.hud(run.state).score).toBe(run.result.score);
+        expect(run.state.returns).toBeLessThanOrEqual(2);
+        expect(PEOPLE - peopleIn(run.state)).toBe(run.state.exits - run.state.returns);
+      }
+    }
+  });
+
+  it('nobody wanders back in the first 20 s', () => {
+    for (let seed = 1; seed <= 10; seed++) {
+      const run = runHeadless(quorumSim, { seed, bot: bots.win });
+      expect(run.fx.filter(([tick, n]) => n === 'back' && tick < 20 * 60)).toEqual([]);
     }
   });
 
   it('the fail bot ends lapsed', () => {
     const run = runHeadless(quorumSim, { seed: 3, bot: bots.fail });
     expect(run.result.grade).toBe('lapsed');
-    expect(run.state.won).toBe(false);
+    expect(run.result.score).toBe(0);
   });
 
   it('extra time stretches the clock by half', () => {
@@ -90,21 +99,15 @@ describe('quorum sim', () => {
         }
       }
     }
-    for (const k of ['quorum:inquorate', 'quorum:proxy-walkout', 'quorum:stood-outside']) expect(seen).toContain(k);
+    for (const k of ['quorum:inquorate', 'quorum:stood-outside']) expect(seen).toContain(k);
   });
 
-  it("a gauge level at the bell gives Schrodinger's quorum", () => {
+  it("exactly half at the bell gives Schrodinger's quorum", () => {
     const ctx = createContext(4, 'unity');
     const st = quorumSim.init(ctx);
     st.tick = st.end - 1;
-    // Exactly enough out to sit on the line: 5 of 10 votes in (no proxies out).
-    let n = 0;
-    for (const d of st.dels) {
-      if (!d.proxy && n < 5) {
-        d.st = 'out';
-        n++;
-      }
-    }
+    st.nextReturn = st.end + 100;
+    for (const d of st.dels.slice(0, 5)) d.st = 'out';
     quorumSim.step(st, [], ctx);
     const r = quorumSim.result(st);
     expect(r.gradeLabel).toBe("Schrodinger's quorum");

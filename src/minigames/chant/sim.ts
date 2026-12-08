@@ -21,18 +21,28 @@ export const ROUND_SECONDS = 60;
 export const LEAD_IN = 100;
 /** Beats per bar. */
 export const BAR_BEATS = 4;
-/** Timing windows in ticks either side of the beat. */
-export const PERFECT_WIN = 5;
-export const GOOD_WIN = 11;
-/** Volume per hit (before combo and bonus). */
-export const VOL_PERFECT = 10;
-export const VOL_GOOD = 6;
-/** The rival bloc's volume for each of your beats that passes (hit or not). */
-export const VOL_RIVAL = 9;
-export const VOL_STRAY = 3;
-export const BONUS_MULT = 3;
-/** Grade bands on score (= volume share x 1000): majority carries. */
-export const GRADES: readonly [number, number, number] = [300, 500, 660];
+/** Timing windows in ticks either side of the beat (generous). */
+export const PERFECT_WIN = 8;
+export const GOOD_WIN = 18;
+/** A tap only counts if the previous tap was at least this long before (mashing does nothing). */
+export const MASH_GAP = 12;
+/** Warm-up: misses cost nothing and the rival does not pull. */
+export const WARMUP = 6 * 60;
+/**
+ * The tug: the bar (your share) eases toward a target on each word. A perfect hit pulls toward
+ * 95%, a good one toward 85%, a miss toward 15%; the rival pulls slowly and steadily. Floored at
+ * 15% and capped at 95%, so a few hits always recover visibly.
+ */
+export const BAR_MIN = 0.15;
+export const BAR_MAX = 0.95;
+export const EASE = 0.12;
+export const BONUS_EASE = 0.3;
+export const T_PERFECT = 0.95;
+export const T_GOOD = 0.85;
+export const T_MISS = 0.15;
+export const RIVAL_PULL = 0.00009; // per tick
+/** Grade bands on score (bar share x 1000, half the round average and half the final). */
+export const GRADES: readonly [number, number, number] = [380, 600, 780];
 
 export type ChantId = (typeof CHANT_LINES)[number]['id'];
 
@@ -116,8 +126,11 @@ export interface ChantState {
   notes: Note[];
   /** Index of the first unjudged note. */
   next: number;
-  mine: number;
-  rival: number;
+  /** Your share of the noise, BAR_MIN..BAR_MAX. */
+  pos: number;
+  posSum: number;
+  posN: number;
+  lastTap: number;
   combo: number;
   bestCombo: number;
   perfect: number;
@@ -139,14 +152,20 @@ export interface ChantInput {
   t: 'tap';
 }
 
-export const comboMult = (combo: number): number => (combo >= 16 ? 2 : combo >= 8 ? 1.5 : 1);
+export const share = (s: Readonly<ChantState>): number => s.pos;
 
-export function share(s: Readonly<ChantState>): number {
-  const total = s.mine + s.rival;
-  return total > 0 ? s.mine / total : 0;
+/** The live bar as a score (HUD). */
+export const liveScore = (s: Readonly<ChantState>): number => Math.round(1000 * s.pos);
+
+/** Final score: half the round's average share, half where it ends. */
+export function finalScore(s: Readonly<ChantState>): number {
+  const avg = s.posN > 0 ? s.posSum / s.posN : s.pos;
+  return Math.round(1000 * (0.5 * avg + 0.5 * s.pos));
 }
 
-export const liveScore = (s: Readonly<ChantState>): number => Math.round(1000 * share(s));
+function ease(s: ChantState, target: number, k: number): void {
+  s.pos = Math.min(BAR_MAX, Math.max(BAR_MIN, s.pos + k * (target - s.pos)));
+}
 
 /** The bar containing tick t (or the last one). */
 export function barAt(s: Readonly<ChantState>, t: number): number {
@@ -168,18 +187,17 @@ function build(s: ChantState, rng: Rng, extraTime: boolean): void {
   const slow = extraTime ? 1.25 : 1;
   // Six seven: two or three bonus bars, well apart, never in the easy opening.
   const bonusBars = new Set<number>();
-  let b = rng.int(6, 8);
-  for (let k = 0; k < 3; k++) {
+  let b = rng.int(4, 5);
+  for (let k = 0; k < 2; k++) {
     bonusBars.add(b);
-    b += rng.int(5, 7);
+    b += rng.int(3, 4);
   }
   let t = LEAD_IN;
   let pair = 0;
   let mine: ChantId = mineQ.shift() as ChantId;
   let rival: ChantId = rivalQ.shift() as ChantId;
   for (let i = 0; t < s.end; i++) {
-    const secs = t / 60 / slow;
-    const tpb = Math.round((i < 4 ? 40 : secs < 38 ? 36 : 32) * slow);
+    const tpb = Math.round((i < 3 ? 84 : 72) * slow);
     const bonus = bonusBars.has(i);
     if (!bonus) {
       if (pair === 2) {
@@ -214,7 +232,6 @@ function addMoment(s: ChantState, ctx: MinigameContext, slug: string): void {
 
 function settle(s: ChantState, n: Note, ctx: MinigameContext): void {
   const bar = s.bars[n.bar] as Bar;
-  s.rival += VOL_RIVAL;
   if (n.res === 1 || n.res === 2) bar.hits++;
   const lastOfBar = s.notes.indexOf(n) === bar.first + bar.count - 1;
   if (lastOfBar && bar.hits === bar.count && bar.count > 0) {
@@ -225,15 +242,13 @@ function settle(s: ChantState, n: Note, ctx: MinigameContext): void {
 }
 
 function tap(s: ChantState, ctx: MinigameContext): void {
+  const mashing = s.tick - s.lastTap < MASH_GAP;
+  s.lastTap = s.tick;
   const n = s.notes[s.next];
   const dt = n ? Math.abs(n.tick - s.tick) : Infinity;
-  if (!n || dt > GOOD_WIN) {
+  // Taps away from a word (or mashing) simply do nothing.
+  if (!n || dt > GOOD_WIN || mashing) {
     s.strays++;
-    s.mine = Math.max(0, s.mine - VOL_STRAY);
-    s.combo = Math.floor(s.combo / 2);
-    s.judge = 'stray';
-    s.judgeTick = s.tick;
-    ctx.fx('bad', { stray: 1 });
     return;
   }
   const perfect = dt <= PERFECT_WIN;
@@ -245,14 +260,14 @@ function tap(s: ChantState, ctx: MinigameContext): void {
   if (perfect) s.perfect++;
   else s.good++;
   if (n.bonus) s.bonusHits++;
-  const gain = Math.round((perfect ? VOL_PERFECT : VOL_GOOD) * comboMult(s.combo) * (n.bonus ? BONUS_MULT : 1));
-  s.mine += gain;
+  const before = s.pos;
+  ease(s, perfect ? T_PERFECT : T_GOOD, n.bonus ? BONUS_EASE : EASE);
+  const gain = Math.max(0, Math.round((s.pos - before) * 100));
   s.lastGain = gain;
   s.lastHitTick = s.tick;
   s.judge = perfect ? 'perfect' : 'good';
   s.judgeTick = s.tick;
   ctx.fx(perfect ? 'good' : 'tap', { gain, bonus: n.bonus });
-  if (s.combo === 8 || s.combo === 16) ctx.fx('score', { combo: s.combo });
   settle(s, n, ctx);
 }
 
@@ -268,8 +283,10 @@ export const chantSim: MinigameSim<ChantState, ChantInput> = {
       bars: [],
       notes: [],
       next: 0,
-      mine: 0,
-      rival: 0,
+      pos: 0.5,
+      posSum: 0,
+      posN: 0,
+      lastTap: -999,
       combo: 0,
       bestCombo: 0,
       perfect: 0,
@@ -299,10 +316,16 @@ export const chantSim: MinigameSim<ChantState, ChantInput> = {
       s.next++;
       s.missed++;
       s.combo = 0;
+      if (s.tick >= WARMUP) ease(s, T_MISS, EASE);
       s.judge = 'miss';
       s.judgeTick = s.tick;
       ctx.fx('miss');
       settle(s, n, ctx);
+    }
+    if (s.tick >= WARMUP) {
+      s.pos = Math.max(BAR_MIN, s.pos - RIVAL_PULL);
+      s.posSum += s.pos;
+      s.posN++;
     }
     // The beat itself: a thump on every beat (rests included), so the rhythm is audible.
     const bar = s.bars[barAt(s, s.tick)];
@@ -315,7 +338,7 @@ export const chantSim: MinigameSim<ChantState, ChantInput> = {
     s.tick++;
     if (s.tick >= s.end) {
       s.finished = true;
-      ctx.fx(liveScore(s) >= GRADES[1] ? 'win' : 'lose');
+      ctx.fx(finalScore(s) >= GRADES[1] ? 'win' : 'lose');
     }
   },
 
@@ -328,7 +351,7 @@ export const chantSim: MinigameSim<ChantState, ChantInput> = {
   done: (s) => s.finished,
 
   result(s): MinigameResult {
-    const score = liveScore(s);
+    const score = finalScore(s);
     const grade = gradeFor(score, GRADES);
     const copy = MINIGAMES.chant;
     const short = (q: string): boolean => q.split(/\s+/).length <= 12;
@@ -348,9 +371,9 @@ export const chantSim: MinigameSim<ChantState, ChantInput> = {
       grade,
       quip,
       stats: [
-        { label: CHANT_LINES_UI.volumeLabel, value: `${score === 0 ? 0 : Math.round(score / 10)}%` },
+        { label: CHANT_LINES_UI.volumeLabel, value: `${Math.round(s.pos * 100)}%` },
         { label: 'On the beat', value: `${s.perfect + s.good} / ${total}` },
-        { label: 'Best combo', value: String(s.bestCombo) },
+        { label: 'Best run', value: String(s.bestCombo) },
       ],
       moments: [...s.moments],
     };

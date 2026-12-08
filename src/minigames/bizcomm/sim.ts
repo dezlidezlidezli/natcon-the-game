@@ -1,18 +1,18 @@
 /**
- * M2 Business committee: the pure sim.
+ * M2 Business committee: the pure sim (calm redesign).
  *
- * One verb: DRAG. Motions slide up the committee table toward the Chair, one lane, never
- * overlapping, at most three at once. Drag the other side's sheets (✗) OFF THE TABLE while the
- * Chair is reading: anywhere off the table tears them up. Dropping one on yourself eats it (bonus,
- * fills the Stomach; when full it is torn instead). Your chair and the shredder are decoration:
- * a drop there is a tear with a different reaction. Your own sheets (★) can't be picked up.
- * Dropping back on the table returns the sheet to its slot. Holding a sheet is always safe.
- * Hands off while the Chair looks up or watches: a drop then is a catch; three end the round.
- * Late in the round an en bloc bundle arrives: each drag peels one page off it.
+ * One action, one place: drag the other side's sheets (✗) into the BIN while the Chair reads.
+ * Dropping a sheet sideways off the table also bins it (forgiving). Your own sheets (★) can't be
+ * picked up. Sheets come up one lane toward the Chair and never overlap: one at a time for the
+ * first 15 s, at most two after that.
+ * When the Chair looks up, everything waits: grabbing then is refused ("Wait..."). For the first
+ * 15 s that is free; after that it costs one of three strikes (points only; the round always runs
+ * to time). A sheet dropped while the Chair looks up just goes back to its place.
+ * After every fifth binned sheet the player eats one as a reaction (no input).
  *
  * Only Procedural motions (BIZCOMM_TITLE_POOL) are ever shown by title.
  */
-import { BIZCOMM_LINES, BIZCOMM_TITLE_POOL, MINIGAMES } from '../../data/content/minigames';
+import { BIZCOMM_TITLE_POOL, MINIGAMES } from '../../data/content/minigames';
 import type { FactionId, MomentKey } from '../../sim/ids';
 import { FACTION_IDS } from '../../sim/ids';
 import { STEP_HZ, gradeFor, roundTicks, type MinigameContext, type MinigameSim } from '../../sim/minigame';
@@ -24,39 +24,32 @@ export interface Rect {
   h: number;
 }
 
-export type Method = 'eat' | 'sit' | 'shred' | 'tear';
-export type SheetKind = 'theirs' | 'ours' | 'bloc' | 'page';
+export type SheetKind = 'theirs' | 'ours';
 
 export interface Sheet {
   id: number;
   kind: SheetKind;
   /** Short procedural title (two words at most). */
   title: string;
-  /** Motion number on the order paper. */
   num: number;
   faction: FactionId;
-  /** Centre, stage px. */
+  /** Centre, stage px (the drag position while held). */
   x: number;
   y: number;
-  w: number;
-  h: number;
   /** Its place in the lane (keeps moving while held, so sheets never overlap). */
   slotY: number;
-  /** Bloc only: pages left (each drag peels one). */
-  pages: number;
+  w: number;
+  h: number;
   held: boolean;
 }
 
 export interface Held {
   id: number;
-  /** Pointer offset from the sheet centre. */
   dx: number;
   dy: number;
-  /** Where it was picked up (put back here). */
-  baseY: number;
 }
 
-export type ChairPhase = 'read' | 'warn' | 'look';
+export type ChairPhase = 'read' | 'look';
 
 export interface BizcommInput {
   t: 'down' | 'move' | 'up';
@@ -66,13 +59,13 @@ export interface BizcommInput {
 
 export interface Spawn {
   at: number;
-  kind: 'theirs' | 'ours' | 'bloc';
+  kind: SheetKind;
 }
 
 export interface BizcommState {
   tick: number;
   end: number;
-  /** Time factor (1.5 with extra time): stretches every duration and slows every sheet. */
+  /** Time factor (1.5 with extra time). */
   k: number;
   faction: FactionId;
   sheets: Sheet[];
@@ -80,80 +73,61 @@ export interface BizcommState {
   ptr: { x: number; y: number; down: boolean };
   spawns: Spawn[];
   nextSpawn: number;
-  lastSpawnAt: number;
   nextId: number;
   titles: string[];
   titleIdx: number;
   chair: ChairPhase;
   chairTicks: number;
-  /** Total ticks of the current chair phase (for the view's eye animation). */
-  chairLen: number;
-  stomach: number;
-  stomachTicks: number;
   score: number;
-  combo: number;
-  bestCombo: number;
-  stopped: number;
+  binned: number;
   totalTheirs: number;
   through: number;
   heard: number;
-  ownLost: number;
-  catches: number;
-  methods: Record<Method, number>;
-  bloc: { spawned: boolean; pages: number; eaten: number; cleared: boolean; lost: boolean };
-  /** First correct stop happened (ends the ghost-hand demo). */
-  firstStop: boolean;
-  /** Tick of the last correct stop (the ghost hand returns 4 s after it). */
-  lastStopTick: number;
+  strikes: number;
+  /** Free "Wait..." refusals in the grace period. */
+  waits: number;
+  eaten: number;
+  /** Tick of the last bin (the demo returns after 5 s stuck). */
+  lastBinTick: number;
+  firstBin: boolean;
+  /** Any input yet (the opening demo hides after the first input). */
+  touched: boolean;
   moments: MomentKey[];
-  /** Last thing that happened, for the view's caption (ticks left to show). */
-  msg: string;
-  msgTone: 'good' | 'bad' | 'info';
-  msgTicks: number;
   finished: boolean;
 }
 
 // ------------------------------------------------------------------ layout (stage px)
 
 export const LANE_X = 90;
-export const TABLE: Rect = { x: 50, y: 92, w: 80, h: 230 };
+export const TABLE: Rect = { x: 50, y: 78, w: 80, h: 240 };
 /** A sheet whose centre passes this line has reached the Chair. */
-export const END_Y = 128;
-export const SPAWN_Y = 262;
-export const SHEET = { w: 62, h: 42 } as const;
-export const BLOC = { w: 70, h: 50, pages: 5 } as const;
-export const TARGETS: Record<Exclude<Method, 'tear'>, Rect> = {
-  eat: { x: 2, y: 132, w: 46, h: 60 },
-  sit: { x: 2, y: 232, w: 46, h: 48 },
-  shred: { x: 132, y: 232, w: 46, h: 48 },
-};
-
-const STOMACH_MAX = 3;
-const POINTS: Record<Method, number> = { eat: 30, sit: 15, shred: 15, tear: 15 };
-export const MAX_ON_TABLE = 3;
+export const END_Y = 114;
+export const SPAWN_Y = 212;
+export const SHEET = { w: 60, h: 36 } as const;
+/** The one destination: a big bin at the bottom centre, in the thumb zone. */
+export const BIN: Rect = { x: 56, y: 236, w: 68, h: 50 };
 export const ROUND_SECONDS = 75;
-export const MAX_CATCHES = 3;
+export const MAX_STRIKES = 3;
+export const GRACE_SECONDS = 15;
+const BIN_POINTS = 20;
+const STRIKE_POINTS = 20;
+/** [amended, carried, unanimous] */
+export const GRADES: readonly [number, number, number] = [60, 140, 200];
 
 const inRect = (r: Rect, x: number, y: number, pad = 0): boolean =>
   x >= r.x - pad && x < r.x + r.w + pad && y >= r.y - pad && y < r.y + r.h + pad;
 
 export const sheetRect = (sh: Sheet): Rect => ({ x: sh.x - sh.w / 2, y: sh.y - sh.h / 2, w: sh.w, h: sh.h });
 
-/** Where a drop at (x, y) would go (before busy-target fallbacks). */
-export function dropZone(x: number, y: number): Method | 'table' {
-  for (const m of ['eat', 'sit', 'shred'] as const) if (inRect(TARGETS[m], x, y, 4)) return m;
-  if (inRect(TABLE, x, y)) return 'table';
-  return 'tear';
-}
-
-/** The method a drop at (x, y) resolves to right now (busy targets fall back to tearing). */
-export function resolveMethod(s: Readonly<BizcommState>, zone: Method, page: boolean): { method: Method; why: string } {
-  if (zone === 'eat' && !page && s.stomach >= STOMACH_MAX) return { method: 'tear', why: 'Too full! Torn' };
-  return { method: zone, why: '' };
+/** Where a drop at (x, y) goes: the bin (or sideways off the table), or back to its place. */
+export function dropZone(x: number, y: number): 'bin' | 'back' {
+  if (inRect(BIN, x, y, 6)) return 'bin';
+  if (x < TABLE.x - 2 || x > TABLE.x + TABLE.w + 2) return 'bin';
+  return 'back';
 }
 
 const sec = (s: { k: number }, n: number): number => Math.round(n * s.k * STEP_HZ);
-/** Sheet speed, px per tick (8 s from spawn to the Chair, the same for every sheet). */
+/** px per tick: 8 s from spawn to the Chair. */
 const speed = (s: { k: number }): number => (SPAWN_Y - END_Y) / (8 * STEP_HZ * s.k);
 
 export function heldSheet(s: Readonly<BizcommState>): Sheet | null {
@@ -162,12 +136,9 @@ export function heldSheet(s: Readonly<BizcommState>): Sheet | null {
 }
 
 export const timeLeftTicks = (s: Readonly<BizcommState>): number => Math.max(0, s.end - s.tick);
-
-function say(s: BizcommState, msg: string, tone: 'good' | 'bad' | 'info', secs = 1.6): void {
-  s.msg = msg;
-  s.msgTone = tone;
-  s.msgTicks = Math.round(secs * STEP_HZ);
-}
+export const inGrace = (s: Readonly<BizcommState>): boolean => s.tick < sec(s, GRACE_SECONDS);
+/** Most sheets allowed on the table right now. */
+export const maxOnTable = (s: Readonly<BizcommState>): number => (inGrace(s) ? 1 : 2);
 
 function moment(s: BizcommState, ctx: MinigameContext, slug: string): void {
   const key = `bizcomm:${slug}` as MomentKey;
@@ -176,30 +147,19 @@ function moment(s: BizcommState, ctx: MinigameContext, slug: string): void {
   ctx.fx('moment', { key });
 }
 
-const METHOD_MOMENT: Record<Method, string> = {
-  eat: 'ate-motion',
-  sit: 'sat-on-motion',
-  shred: 'shredded-motion',
-  tear: 'tore-motion',
-};
-
 // ------------------------------------------------------------------ init
 
 function buildSpawns(ctx: MinigameContext): Spawn[] {
   const rng = ctx.rng.fork('spawns');
-  const out: Spawn[] = [];
-  // Easy start: two of theirs, well apart, while the Chair reads.
-  out.push({ at: 0.6, kind: 'theirs' }, { at: 5.6, kind: 'theirs' });
-  let t = 5.6;
+  const out: Spawn[] = [{ at: 0.6, kind: 'theirs' }];
+  let t = 0.6;
   let lastOurs = false;
-  while (t < 41) {
-    t += rng.range(4.6, 5.4);
-    const ours: boolean = t > 10 && !lastOurs && rng.chance(0.3);
+  while (t < 56) {
+    t += rng.range(4.4, 5.4);
+    const ours: boolean = t > GRACE_SECONDS && !lastOurs && rng.chance(0.25);
     out.push({ at: t, kind: ours ? 'ours' : 'theirs' });
     lastOurs = ours;
   }
-  out.push({ at: 46.5, kind: 'bloc' });
-  out.push({ at: 52, kind: 'theirs' }, { at: 57, kind: rng.chance(0.5) ? 'ours' : 'theirs' }, { at: 62, kind: 'theirs' });
   return out;
 }
 
@@ -207,10 +167,9 @@ export const bizcommSim: MinigameSim<BizcommState, BizcommInput> = {
   init(ctx) {
     const k = ctx.extraTime ? 1.5 : 1;
     const spawns = buildSpawns(ctx).map((sp) => ({ ...sp, at: Math.round(sp.at * k * STEP_HZ) }));
-    // Never show orange juice (owner note); every title is a Procedural (destructible) motion.
+    // Never orange juice (owner note); every title is a Procedural (destructible) motion.
     const pool = BIZCOMM_TITLE_POOL.filter((m) => m.destructible && !/orange/i.test(m.title) && m.short.split(' ').length <= 2).map((m) => m.short);
     const titles = ctx.rng.fork('titles').shuffle(pool);
-    const totalTheirs = spawns.reduce((n, sp) => n + (sp.kind === 'theirs' ? 1 : sp.kind === 'bloc' ? BLOC.pages : 0), 0);
     return {
       tick: 0,
       end: roundTicks(ROUND_SECONDS, ctx.extraTime),
@@ -221,32 +180,23 @@ export const bizcommSim: MinigameSim<BizcommState, BizcommInput> = {
       ptr: { x: 90, y: 200, down: false },
       spawns,
       nextSpawn: 0,
-      lastSpawnAt: spawns[spawns.length - 1]?.at ?? 0,
       nextId: 1,
       titles,
       titleIdx: 0,
       chair: 'read',
-      chairTicks: Math.round(7 * k * STEP_HZ),
-      chairLen: Math.round(7 * k * STEP_HZ),
-      stomach: 0,
-      stomachTicks: 0,
+      chairTicks: Math.round(8 * k * STEP_HZ),
       score: 0,
-      combo: 0,
-      bestCombo: 0,
-      stopped: 0,
-      totalTheirs,
+      binned: 0,
+      totalTheirs: spawns.filter((sp) => sp.kind === 'theirs').length,
       through: 0,
       heard: 0,
-      ownLost: 0,
-      catches: 0,
-      methods: { eat: 0, sit: 0, shred: 0, tear: 0 },
-      bloc: { spawned: false, pages: 0, eaten: 0, cleared: false, lost: false },
-      firstStop: false,
-      lastStopTick: 0,
+      strikes: 0,
+      waits: 0,
+      eaten: 0,
+      lastBinTick: 0,
+      firstBin: false,
+      touched: false,
       moments: [],
-      msg: '',
-      msgTone: 'info',
-      msgTicks: 0,
       finished: false,
     };
   },
@@ -255,15 +205,8 @@ export const bizcommSim: MinigameSim<BizcommState, BizcommInput> = {
     if (s.finished) return;
     for (const i of inputs) handle(s, i, ctx);
     s.tick++;
-    spawn(s, ctx);
+    spawn(s);
     chairStep(s, ctx);
-    if (s.stomach > 0 && ++s.stomachTicks >= sec(s, 7)) {
-      s.stomach--;
-      s.stomachTicks = 0;
-    }
-    if (s.msgTicks > 0) s.msgTicks--;
-    // Slide everything not held up toward the Chair.
-    // Every slot moves at the same speed, so sheets never overlap; a held sheet's slot waits at the end.
     for (const sh of s.sheets) {
       sh.slotY -= speed(s);
       if (sh.held) {
@@ -274,99 +217,73 @@ export const bizcommSim: MinigameSim<BizcommState, BizcommInput> = {
       if (sh.y <= END_Y) reached(s, sh, ctx);
     }
     s.sheets = s.sheets.filter((sh) => sh.y > END_Y || sh.held);
-    if (s.tick >= s.end || s.catches >= MAX_CATCHES) finish(s, ctx);
+    if (s.tick >= s.end) finish(s, ctx);
   },
 
   hud(s) {
-    return {
-      timeLeft: timeLeftTicks(s) / STEP_HZ,
-      score: Math.max(0, Math.round(s.score)),
-      meter: { label: 'Stomach', value: s.stomach / STOMACH_MAX, tone: s.stomach >= STOMACH_MAX ? 'bad' : 'neutral' },
-    };
+    return { timeLeft: timeLeftTicks(s) / STEP_HZ, score: Math.max(0, Math.round(s.score)) };
   },
 
   done: (s) => s.finished,
 
   result(s) {
     const score = Math.max(0, Math.round(s.score));
-    const outOfOrder = s.catches >= MAX_CATCHES;
-    const grade = outOfOrder ? 'lapsed' : gradeFor(score, GRADES);
+    const grade = gradeFor(score, GRADES);
     const copy = MINIGAMES.bizcomm;
     let quip: string;
-    if (outOfOrder) quip = copy.lose[0];
-    else if (grade === 'lapsed') quip = s.ownLost > 0 ? copy.lose[2] : copy.lose[6];
-    else if (s.bloc.cleared && s.bloc.eaten === BLOC.pages) quip = copy.win[2];
-    else if (grade === 'unanimous' && s.catches === 0) quip = copy.win[3];
-    else if (s.methods.shred > s.methods.eat && s.methods.shred >= s.methods.sit) quip = copy.win[6];
-    else if (s.methods.eat >= 4) quip = copy.win[7];
-    else quip = copy.win[4];
+    if (grade === 'lapsed') quip = s.strikes >= MAX_STRIKES ? copy.lose[3] : copy.lose[6];
+    else if (grade === 'unanimous' && s.strikes === 0) quip = copy.win[3];
+    else if (grade === 'amended') quip = copy.win[4];
+    else quip = copy.win[1];
     return {
       score,
       grade,
-      gradeLabel: outOfOrder ? copy.jokeGrade : undefined,
+      gradeLabel: s.strikes >= MAX_STRIKES && grade === 'lapsed' ? copy.jokeGrade : undefined,
       quip,
       stats: [
-        { label: 'Motions stopped', value: `${s.stopped} / ${s.totalTheirs}` },
+        { label: 'Motions binned', value: `${s.binned} / ${s.totalTheirs}` },
         { label: 'Got through', value: String(s.through) },
-        { label: 'Caught by Chair', value: `${s.catches} / ${MAX_CATCHES}` },
+        { label: 'Strikes', value: `${s.strikes} / ${MAX_STRIKES}` },
       ],
       moments: [...s.moments],
     };
   },
 };
 
-/** [amended, carried, unanimous] */
-export const GRADES: readonly [number, number, number] = [220, 480, 720];
-
 // ------------------------------------------------------------------ step helpers
 
-function spawn(s: BizcommState, ctx: MinigameContext): void {
-  while (s.nextSpawn < s.spawns.length && (s.spawns[s.nextSpawn] as Spawn).at <= s.tick) {
-    // Never more than three on the table, and never on top of the last one.
-    const lanes = s.sheets.filter((x) => x.kind !== 'page');
-    if (lanes.length >= MAX_ON_TABLE) return;
-    if (lanes.some((x) => x.slotY > SPAWN_Y - SHEET.h - BLOC.h / 2 - 8)) return;
-    const sp = s.spawns[s.nextSpawn++] as Spawn;
-    const others = FACTION_IDS.filter((f) => f !== s.faction);
-    const title = s.titles[s.titleIdx++ % s.titles.length] as string;
-    const bloc = sp.kind === 'bloc';
-    s.sheets.push({
-      id: s.nextId++,
-      kind: sp.kind,
-      title: bloc ? 'EN BLOC' : title,
-      num: 100 + ((s.nextId * 97 + s.tick) % 318),
-      faction: sp.kind === 'ours' ? s.faction : (others[(s.nextId * 5 + s.tick) % others.length] as FactionId),
-      x: LANE_X,
-      y: SPAWN_Y + (bloc ? 4 : 0),
-      slotY: SPAWN_Y + (bloc ? 4 : 0),
-      w: bloc ? BLOC.w : SHEET.w,
-      h: bloc ? BLOC.h : SHEET.h,
-      pages: bloc ? BLOC.pages : 0,
-      held: false,
-    });
-    if (bloc) {
-      s.bloc.spawned = true;
-      s.bloc.pages = BLOC.pages;
-      say(s, BIZCOMM_LINES.enBlocBundle, 'info', 2.2);
-      ctx.fx('crowd');
-    }
-  }
+function spawn(s: BizcommState): void {
+  if (s.nextSpawn >= s.spawns.length) return;
+  const sp = s.spawns[s.nextSpawn] as Spawn;
+  if (sp.at > s.tick) return;
+  if (s.sheets.length >= maxOnTable(s)) return;
+  if (s.sheets.some((x) => x.slotY > SPAWN_Y - SHEET.h - 10)) return;
+  s.nextSpawn++;
+  const others = FACTION_IDS.filter((f) => f !== s.faction);
+  s.sheets.push({
+    id: s.nextId++,
+    kind: sp.kind,
+    title: s.titles[s.titleIdx++ % s.titles.length] as string,
+    num: 100 + ((s.nextId * 97 + s.tick) % 318),
+    faction: sp.kind === 'ours' ? s.faction : (others[(s.nextId * 5 + s.tick) % others.length] as FactionId),
+    x: LANE_X,
+    y: SPAWN_Y,
+    slotY: SPAWN_Y,
+    w: SHEET.w,
+    h: SHEET.h,
+    held: false,
+  });
 }
 
 function chairStep(s: BizcommState, ctx: MinigameContext): void {
   if (--s.chairTicks > 0) return;
-  const rng = ctx.rng;
   if (s.chair === 'read') {
-    s.chair = 'warn';
-    s.chairLen = s.chairTicks = sec(s, 1.1);
-    ctx.fx('warn');
-  } else if (s.chair === 'warn') {
     s.chair = 'look';
-    s.chairLen = s.chairTicks = sec(s, rng.range(1.8, 2.6));
+    s.chairTicks = sec(s, ctx.rng.range(2.4, 3.2));
     ctx.fx('look');
   } else {
     s.chair = 'read';
-    s.chairLen = s.chairTicks = sec(s, rng.range(3.6, 5.4));
+    s.chairTicks = sec(s, ctx.rng.range(4.5, 6.5));
     ctx.fx('read');
   }
 }
@@ -374,28 +291,16 @@ function chairStep(s: BizcommState, ctx: MinigameContext): void {
 function reached(s: BizcommState, sh: Sheet, ctx: MinigameContext): void {
   if (sh.kind === 'ours') {
     s.heard++;
-    ctx.fx('heard', { x: sh.x, y: END_Y + 26, text: 'Ours: heard!' });
+    ctx.fx('heard', { x: sh.x, y: END_Y + 20 });
     return;
   }
-  const n = sh.kind === 'bloc' ? sh.pages : 1;
-  if (sh.kind === 'bloc') {
-    s.bloc.lost = true;
-    s.bloc.pages = 0;
-  }
-  s.through += n;
-  s.combo = 0;
-  ctx.fx('through', { x: sh.x, y: END_Y + 26, text: sh.kind === 'bloc' ? 'Carried en bloc' : 'Got through' });
+  s.through++;
+  ctx.fx('through', { x: sh.x, y: END_Y + 20 });
 }
 
 function topSheetAt(s: Readonly<BizcommState>, x: number, y: number): Sheet | null {
-  // Highest on screen (closest to the Chair) wins when two overlap.
-  let best: Sheet | null = null;
-  for (const sh of s.sheets) {
-    if (sh.held) continue;
-    if (!inRect(sheetRect(sh), x, y, 6)) continue;
-    if (!best || sh.y < best.y) best = sh;
-  }
-  return best;
+  for (const sh of s.sheets) if (!sh.held && inRect(sheetRect(sh), x, y, 6)) return sh;
+  return null;
 }
 
 function handle(s: BizcommState, i: BizcommInput, ctx: MinigameContext): void {
@@ -404,25 +309,29 @@ function handle(s: BizcommState, i: BizcommInput, ctx: MinigameContext): void {
   s.ptr.y = i.y;
   if (i.t === 'down') {
     s.ptr.down = true;
+    s.touched = true;
     if (s.held) return;
     const sh = topSheetAt(s, i.x, i.y);
     if (!sh) return;
     if (sh.kind === 'ours') {
-      ctx.fx('refuse', { x: sh.x, y: sh.y - sh.h / 2 - 4, id: sh.id, text: "That's ours" });
+      ctx.fx('refuse', { x: sh.x, y: sh.y - sh.h / 2 - 2, id: sh.id, text: "That's ours" });
       return;
     }
-    if (sh.kind === 'bloc') {
-      // Peel one page off the bundle.
-      sh.pages--;
-      s.bloc.pages = sh.pages;
-      const page: Sheet = { id: s.nextId++, kind: 'page', title: 'EN BLOC', num: sh.num + sh.pages, faction: sh.faction, x: sh.x, y: sh.y, slotY: sh.slotY, w: SHEET.w - 8, h: SHEET.h - 6, pages: 0, held: true };
-      s.sheets.push(page);
-      s.held = { id: page.id, dx: 0, dy: 0, baseY: sh.y };
-      if (sh.pages <= 0) s.sheets = s.sheets.filter((x) => x !== sh);
-    } else {
-      sh.held = true;
-      s.held = { id: sh.id, dx: i.x - sh.x, dy: i.y - sh.y, baseY: sh.y };
+    if (s.chair !== 'read') {
+      // Hands off while the Chair looks up: free in the first 15 s, then a strike (points only).
+      if (inGrace(s) || s.strikes >= MAX_STRIKES) {
+        s.waits++;
+        ctx.fx('refuse', { x: sh.x, y: sh.y - sh.h / 2 - 2, id: sh.id, text: 'Wait...' });
+      } else {
+        s.strikes++;
+        s.score -= STRIKE_POINTS;
+        moment(s, ctx, 'caught');
+        ctx.fx('strike', { x: sh.x, y: sh.y - sh.h / 2 - 2, id: sh.id, strikes: s.strikes, text: 'Wait! Strike' });
+      }
+      return;
     }
+    sh.held = true;
+    s.held = { id: sh.id, dx: i.x - sh.x, dy: i.y - sh.y };
     ctx.fx('pickup');
     return;
   }
@@ -434,93 +343,36 @@ function handle(s: BizcommState, i: BizcommInput, ctx: MinigameContext): void {
     }
     return;
   }
-  // up
   s.ptr.down = false;
   if (!sh || !s.held) {
     s.held = null;
     return;
   }
-  drop(s, sh, i.x, i.y, ctx);
-}
-
-function putBack(s: BizcommState, sh: Sheet, ctx: MinigameContext): void {
   s.held = null;
-  if (sh.kind === 'page') {
-    const bloc = s.sheets.find((x) => x.kind === 'bloc');
-    if (bloc) {
-      bloc.pages++;
-      s.bloc.pages = bloc.pages;
-      s.sheets = s.sheets.filter((x) => x !== sh);
-      ctx.fx('tap');
-      return;
-    }
+  if (dropZone(i.x, i.y) === 'back' || s.chair !== 'read') {
+    // Back to its place in the lane (no penalty).
+    sh.held = false;
+    sh.x = LANE_X;
+    sh.y = sh.slotY;
+    if (s.chair !== 'read') ctx.fx('refuse', { x: sh.x, y: sh.y - sh.h / 2 - 2, id: sh.id, text: 'Wait...' });
+    return;
   }
-  sh.held = false;
-  sh.x = LANE_X;
-  sh.y = sh.slotY;
-  ctx.fx('tap');
-}
-
-function remove(s: BizcommState, sh: Sheet): void {
-  s.held = null;
   s.sheets = s.sheets.filter((x) => x !== sh);
-}
-
-function drop(s: BizcommState, sh: Sheet, x: number, y: number, ctx: MinigameContext): void {
-  const zone = dropZone(x, y);
-  if (zone === 'table') return putBack(s, sh, ctx);
-  const page = sh.kind === 'page';
-  const { method, why } = resolveMethod(s, zone, page);
-  // The Chair notices anything while looking, and a loud tear while stirring.
-  if (s.chair !== 'read') {
-    s.catches++;
-    s.score -= 30;
-    s.combo = 0;
-    const line = BIZCOMM_LINES.catches[(s.catches - 1 + (method === 'tear' ? 2 : method === 'sit' ? 1 : method === 'shred' ? 3 : 0)) % BIZCOMM_LINES.catches.length] as string;
-    say(s, line, 'bad', 2.4);
-    ctx.fx('caught', { x, y, catches: s.catches, line });
-    ctx.fx('gavel');
-    moment(s, ctx, 'caught');
-    putBack(s, sh, ctx);
-    return;
+  s.binned++;
+  s.score += BIN_POINTS;
+  s.firstBin = true;
+  s.lastBinTick = s.tick;
+  moment(s, ctx, 'tore-motion');
+  ctx.fx('binned', { x: i.x, y: i.y });
+  if (s.binned % 5 === 0) {
+    s.eaten++;
+    moment(s, ctx, 'ate-motion');
+    ctx.fx('ate');
   }
-  remove(s, sh);
-  s.methods[method]++;
-  moment(s, ctx, METHOD_MOMENT[method]);
-  if (method === 'eat' && !page) s.stomach++;
-  if (method === 'eat') s.stomachTicks = 0;
-  if (sh.kind === 'ours') {
-    s.ownLost++;
-    s.score -= 20;
-    s.combo = 0;
-    say(s, 'That was our motion!', 'bad');
-    ctx.fx('bad', { x, y, text: 'Ours! -20', method });
-    return;
-  }
-  s.stopped++;
-  s.combo++;
-  s.bestCombo = Math.max(s.bestCombo, s.combo);
-  const pts = POINTS[method] + (page ? -10 : 0) + 5 * Math.min(s.combo - 1, 6);
-  s.score += pts;
-  s.firstStop = true;
-  s.lastStopTick = s.tick;
-  if (page) {
-    if (method === 'eat') s.bloc.eaten++;
-    if (s.bloc.pages <= 0 && !s.sheets.some((x) => x.kind === 'bloc' || x.kind === 'page') && !s.bloc.lost) {
-      s.bloc.cleared = true;
-      s.score += 50;
-      say(s, s.bloc.eaten === BLOC.pages ? 'Ate the whole bloc. Mm. Fibre.' : 'En bloc bundle: gone.', 'good', 2);
-      if (s.bloc.eaten === BLOC.pages) moment(s, ctx, 'ate-en-bloc');
-    }
-  }
-  if (why) say(s, why, 'info', 1.2);
-  ctx.fx('good', { x, y, pts, method, combo: s.combo, text: why ? why.split('!')[0] + '!' : '' });
 }
 
 function finish(s: BizcommState, ctx: MinigameContext): void {
   s.finished = true;
   s.held = null;
-  const score = Math.max(0, Math.round(s.score));
-  const lapsed = s.catches >= MAX_CATCHES || gradeFor(score, GRADES) === 'lapsed';
-  ctx.fx(lapsed ? 'lose' : 'win');
+  ctx.fx(gradeFor(Math.max(0, Math.round(s.score)), GRADES) === 'lapsed' ? 'lose' : 'win');
 }

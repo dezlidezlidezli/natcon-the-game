@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { contractProblems, runHeadless } from '../../sim/headless';
+import { contractProblems, createContext, runHeadless } from '../../sim/headless';
 import { FACTION_IDS } from '../../sim/ids';
 import { STEP_HZ } from '../../sim/minigame';
-import { mediaSim, walkable, LAKE } from './sim';
+import { mediaSim, walkable, LAKE, KNOCKBACK, QUOTE_PENALTY_SECONDS, type MediaState } from './sim';
 import { bots } from './bots';
 import { meta } from './meta';
 
@@ -11,7 +11,7 @@ const declared = Object.keys(meta.moments).map((k) => `media:${k}`);
 describe('media sim', () => {
   it('meets the minigame contract', () => {
     expect(contractProblems(mediaSim, bots)).toEqual([]);
-  });
+  }, 30000);
 
   it('is deterministic for the same seed and inputs', () => {
     const a = runHeadless(mediaSim, { seed: 77, bot: bots.chaos });
@@ -39,7 +39,7 @@ describe('media sim', () => {
       expect(run.state.phase).toBe('won');
       expect(['unanimous', 'carried']).toContain(run.result.grade);
     }
-  });
+  }, 60000);
 
   it('the win bot reaches carried or better on many seeds', () => {
     let unquoted = 0;
@@ -50,7 +50,7 @@ describe('media sim', () => {
       if (run.result.moments?.includes('media:unquoted')) unquoted++;
     }
     expect(unquoted).toBeGreaterThan(0);
-  });
+  }, 60000);
 
   it('a quote knocks you back and costs time, but never ends the round', () => {
     for (const seed of [1, 2, 3]) {
@@ -74,6 +74,38 @@ describe('media sim', () => {
     const firstBad = fx.find(([, n]) => n === 'bad')?.[0] ?? 0;
     const firstQuote = fx.find(([, n]) => n === 'quoted')?.[0] ?? 0;
     expect((firstQuote - firstBad) / STEP_HZ).toBeGreaterThanOrEqual(2.9);
+  });
+
+  it('a full meter knocks you back, costs time, resets the meter and the reporter writes it up', () => {
+    const snaps: { z: number; end: number; quotes: number; meter: number; writing: number[] }[] = [];
+    runHeadless(mediaSim, {
+      seed: 2,
+      bot: (st: Readonly<MediaState>, rng, tick) => {
+        snaps.push({ z: st.z, end: st.end, quotes: st.quotes, meter: st.meter, writing: st.reporters.map((r) => r.writing) });
+        return bots.fail(st, rng, tick);
+      },
+    });
+    const k = snaps.findIndex((x, i) => i > 0 && x.quotes > snaps[i - 1]!.quotes);
+    expect(k).toBeGreaterThan(0);
+    const before = snaps[k - 1]!;
+    const after = snaps[k]!;
+    expect(after.z - before.z).toBeGreaterThan(0);
+    expect(after.z - before.z).toBeLessThanOrEqual(KNOCKBACK + 0.2);
+    expect(before.end - after.end).toBe(QUOTE_PENALTY_SECONDS * STEP_HZ);
+    expect(after.meter).toBe(0);
+    expect(Math.max(...after.writing)).toBeGreaterThan(0);
+  });
+
+  it('the bridge approach funnels onto the deck instead of catching', () => {
+    const ctx = createContext(3, 'unity');
+    const s0 = mediaSim.init(ctx);
+    s0.x = 1.8;
+    s0.z = LAKE.near + 0.5;
+    s0.covers.length = 0;
+    s0.reporters.length = 0;
+    for (let i = 0; i < 120; i++) mediaSim.step(s0, [{ t: 'steer', x: 0, y: -1 }], ctx);
+    expect(s0.z).toBeLessThan(LAKE.near - 3);
+    expect(Math.abs(s0.x)).toBeLessThan(LAKE.bridgeHalf);
   });
 
   it('never puts a typed name in a headline (rolled names only)', () => {

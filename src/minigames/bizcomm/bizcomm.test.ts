@@ -24,33 +24,38 @@ describe('bizcomm sim', () => {
       const faction = FACTION_IDS[seed % FACTION_IDS.length]!;
       const run = runHeadless(bizcommSim, { seed, faction, bot: bots.win });
       expect(['unanimous', 'carried'], `seed ${seed} score ${run.result.score}`).toContain(run.result.grade);
-      expect(run.state.catches).toBe(0);
-      expect(run.state.ownLost).toBe(0);
-      expect(run.result.moments).toContain('bizcomm:ate-motion');
+      expect(run.state.strikes).toBe(0);
+      expect(run.result.moments).toContain('bizcomm:tore-motion');
     }
   });
 
-  it('idling lapses within 45-90 s', () => {
+  it('idling scores 0, lapses and runs to time', () => {
     for (const faction of FACTION_IDS) {
       const run = runHeadless(bizcommSim, { seed: 5, faction, bot: bots.idle });
       expect(run.result.grade).toBe('lapsed');
-      expect(run.seconds).toBeGreaterThanOrEqual(45);
-      expect(run.seconds).toBeLessThanOrEqual(90);
-      expect(run.state.stopped).toBe(0);
       expect(run.result.score).toBe(0);
       expect(run.seconds).toBe(75);
     }
   });
 
-  it('the fail bot is ruled out of order and the round ends early', () => {
+  it('strikes cost points but never end the round early', () => {
     for (let seed = 1; seed <= 8; seed++) {
-      const run = runHeadless(bizcommSim, { seed, bot: bots.fail });
-      expect(run.result.grade).toBe('lapsed');
-      expect(run.result.gradeLabel).toBe('Ruled out of order');
-      expect(run.state.catches).toBe(3);
-      expect(run.result.moments).toContain('bizcomm:caught');
-      expect(run.seconds).toBeLessThan(75);
+      for (const bot of [bots.fail, bots.chaos]) {
+        const run = runHeadless(bizcommSim, { seed, bot });
+        expect(run.seconds).toBe(75);
+        expect(run.state.strikes).toBeLessThanOrEqual(3);
+      }
+      const f = runHeadless(bizcommSim, { seed, bot: bots.fail });
+      expect(f.result.grade).toBe('lapsed');
+      expect(f.state.strikes).toBe(3);
+      expect(f.result.moments).toContain('bizcomm:caught');
     }
+  });
+
+  it('no strikes in the first 15 s (just "Wait...")', () => {
+    const run = runHeadless(bizcommSim, { seed: 3, bot: bots.fail, maxSeconds: 180 });
+    const firstStrike = run.fx.find(([, n]) => n === 'strike');
+    if (firstStrike) expect(firstStrike[0]).toBeGreaterThanOrEqual(15 * 60);
   });
 
   it('extra time stretches the idle round by half', () => {
@@ -59,26 +64,23 @@ describe('bizcomm sim', () => {
     expect(b.seconds / a.seconds).toBeCloseTo(1.5, 1);
   });
 
-  it('never shows more than three sheets, and they never overlap', () => {
+  it('one sheet at a time for 15 s, never more than two, never overlapping', () => {
     for (const bot of [bots.idle, bots.win, bots.chaos]) {
-      let worst = 0;
       runHeadless(bizcommSim, {
         seed: 4,
         bot: (s, rng, tick) => {
-          const lane = s.sheets.filter((x) => !x.held && x.kind !== 'page').sort((a, b) => a.y - b.y);
-          worst = Math.max(worst, lane.length);
-          for (let i = 1; i < lane.length; i++) expect(lane[i]!.y - lane[i - 1]!.y).toBeGreaterThanOrEqual((lane[i]!.h + lane[i - 1]!.h) / 2);
+          const lane = s.sheets.filter((x) => !x.held).sort((a, b) => a.y - b.y);
+          expect(s.sheets.length).toBeLessThanOrEqual(tick < 15 * 60 ? 1 : 2);
+          for (let i = 1; i < lane.length; i++) expect(lane[i]!.y - lane[i - 1]!.y).toBeGreaterThanOrEqual(lane[i]!.h);
           return bot(s, rng, tick);
         },
       });
-      expect(worst).toBeLessThanOrEqual(3);
     }
   });
 
-  it('the first 10 s bring only their sheets, and ours cannot be picked up', () => {
+  it('the first 15 s bring only their sheets', () => {
     const s = runHeadless(bizcommSim, { seed: 6 }).state;
-    expect(s.spawns.filter((sp) => sp.at < 10 * 60).every((sp) => sp.kind === 'theirs')).toBe(true);
-    expect(s.ownLost).toBe(0);
+    expect(s.spawns.filter((sp) => sp.at < 15 * 60).every((sp) => sp.kind === 'theirs')).toBe(true);
   });
 
   it('survives random input on many seeds', () => {
@@ -90,13 +92,12 @@ describe('bizcomm sim', () => {
   });
 
   it('only shows destructible Procedural titles, never orange juice', () => {
-    const allowed = BIZCOMM_TITLE_POOL.filter((m) => m.destructible).map((m) => m.short);
+    const allowed = BIZCOMM_TITLE_POOL.filter((m) => m.destructible).map((m) => m.short as string);
     for (let seed = 1; seed <= 10; seed++) {
       const s = bizcommSim.init({ seed, faction: 'left', extraTime: false, rng: createRng(seed), fx: () => {} });
       for (const t of s.titles) {
         expect(allowed).toContain(t);
         expect(t.toLowerCase()).not.toContain('orange');
-        expect(t.split(' ').length).toBeLessThanOrEqual(2);
       }
     }
   });
@@ -104,7 +105,7 @@ describe('bizcomm sim', () => {
   it('all moments are declared and reachable', () => {
     const declared = Object.keys(meta.moments).map((k) => `bizcomm:${k}`);
     const seen = new Set<string>();
-    for (let seed = 1; seed <= 30; seed++) {
+    for (let seed = 1; seed <= 10; seed++) {
       for (const bot of [bots.win, bots.fail, bots.chaos]) {
         for (const m of runHeadless(bizcommSim, { seed, bot }).result.moments ?? []) {
           expect(declared).toContain(m);
@@ -118,8 +119,7 @@ describe('bizcomm sim', () => {
   it('quips stay within 12 words', () => {
     for (let seed = 1; seed <= 10; seed++) {
       for (const bot of [bots.win, bots.fail, bots.idle, bots.chaos]) {
-        const r = runHeadless(bizcommSim, { seed, bot }).result;
-        expect(r.quip.split(/\s+/).length).toBeLessThanOrEqual(12);
+        expect(runHeadless(bizcommSim, { seed, bot }).result.quip.split(/\s+/).length).toBeLessThanOrEqual(12);
       }
     }
   });

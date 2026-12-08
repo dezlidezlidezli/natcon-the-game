@@ -4,7 +4,7 @@
  * One verb: drag. Three delegates sit at the Library cog table, each holding up the motion they
  * want. The photocopier spits sheets into a tray of three. Drag a wanted sheet into the cog; when
  * all three are in, everyone signs and the next cog sits down. Unwanted sheets get recycled on
- * their own. Drop a sheet on its photocopied twin to merge the duplicate.
+ * their own.
  *
  * Only procedural motions (COG_MOTION_POOL) are ever shown by title (DECISIONS.md).
  * Coordinates are stage pixels (STAGE_W x STAGE_H, origin top-left).
@@ -47,19 +47,25 @@ export const COLOURS = 7;
 
 // ---------------------------------------------------------------- tuning
 
-export const ROUND_SECONDS = 75;
-/** Cogs to sign for the top grade; the goal counter shows this. */
-export const GOAL = 8;
-export const EASY_SECONDS = 10;
-export const SIGN_TICKS = 66;
+/** Backstop only: a round normally ends when the third cog is signed (guide 0a rule 9). */
+export const ROUND_SECONDS = 60;
+/** Cogs to sign; the round ends the moment the last one is signed. The counter shows this. */
+export const GOAL = 3;
+/** The next three delegates are seated this soon after a signing. */
+export const SIGN_TICKS = 48;
+/** The closing beat after the last cog: everyone signs, one cheer, then the result card. */
+export const FINAL_TICKS = 84;
+/** A clean round: all three cogs, at most this many wrong sheets, within this many seconds. */
+export const CLEAN_WRONG = 2;
+export const CLEAN_SECONDS = 40;
 /** Every sheet (wanted or decoy) lives the same time, so the life bar is no tell. */
 const SHEET_LIFE = 7 * STEP_HZ;
 const SHEET_LIFE_FIRST = 10 * STEP_HZ;
 /** An emptied slot refills in place after this delay. */
-const REFILL_TICKS = 36;
+const REFILL_TICKS = 24;
 const EXIT_TICKS = 14;
 
-export const PTS = { drop: 10, combo: 5, comboMax: 4, cog: 40, merge: 20, wrong: -10 } as const;
+export const PTS = { drop: 20, cog: 40, wrong: -10 } as const;
 
 /** Layout (stage px). Exported so the view draws exactly what the sim hit-tests. */
 export const LAYOUT = {
@@ -77,14 +83,12 @@ export const LAYOUT = {
   seats: [30, 90, 150],
   /** The copier tray: three sheet slots. */
   tray: [
-    { x: 3, y: 206, w: 54, h: 54 },
-    { x: 63, y: 206, w: 54, h: 54 },
-    { x: 123, y: 206, w: 54, h: 54 },
+    { x: 3, y: 196, w: 54, h: 54 },
+    { x: 63, y: 196, w: 54, h: 54 },
+    { x: 123, y: 196, w: 54, h: 54 },
   ] as Rect[],
   /** Popups land here: over the front of the table, clear of faces and tags. */
-  pop: { y: 192 },
-  /** Sheets appear from the copier at the right edge. */
-  copier: { x: 176, y: 214 },
+  pop: { y: 188 },
   /** Lift the dragged sheet above the thumb. */
   liftY: 14,
 };
@@ -108,8 +112,8 @@ export interface Seat {
   motion: number;
   colour: number;
   filled: boolean;
-  /** Wandered off to the urn (gets forged at signing). */
-  away: boolean;
+  /** Tick this delegate wandered off and came back holding a new motion (cog 3's gag), or -1. */
+  flipTick: number;
   /** Tick the sheet went in (for the view's hop). */
   filledTick: number;
 }
@@ -138,18 +142,15 @@ export interface CogState {
   seats: Seat[];
   /** Cogs signed so far. */
   cogs: number;
-  /** Which cog (0-based) has a wanderer, or -1. */
-  wanderCog: number;
+  /** The wanderer has already changed their motion on this cog. */
+  flipped: boolean;
   /** Per slot: tick at which an empty slot is dealt again (-1 = not scheduled). */
   refillAt: number[];
-  grab: { slot: number; x: number; y: number; dx: number; dy: number } | null;
+  grab: { slot: number; x: number; y: number; x0: number; y0: number; dx: number; dy: number } | null;
   ptr: { x: number; y: number };
   score: number;
-  combo: number;
-  bestCombo: number;
   correct: number;
   wrong: number;
-  merges: number;
   forged: number;
   lastActionTick: number;
   /** Tick of the last correct drop (the ghost hand returns 4 s after it). */
@@ -200,7 +201,7 @@ function seatCog(s: CogState): void {
     motion: motions[i] as number,
     colour: colours[i] as number,
     filled: false,
-    away: false,
+    flipTick: -1,
     filledTick: -1000,
   }));
 }
@@ -219,16 +220,13 @@ export function initCog(ctx: MinigameContext): CogState {
     tray: [null, null, null],
     seats: [],
     cogs: 0,
-    wanderCog: rng.int(1, 3),
+    flipped: false,
     refillAt: [-1, -1, -1],
     grab: null,
     ptr: { x: 90, y: 200 },
     score: 0,
-    combo: 0,
-    bestCombo: 0,
     correct: 0,
     wrong: 0,
-    merges: 0,
     forged: 0,
     lastActionTick: 0,
     lastGoodTick: 0,
@@ -309,8 +307,6 @@ function pickWanted(s: CogState): number {
  */
 function pickDecoy(s: CogState): { motion: number; dup: boolean } {
   const tray = s.tray.filter((x): x is Sheet => x !== null);
-  const decoysInTray = tray.filter((t) => !wanted(s, t) && !t.dup && !tray.some((u) => u !== t && u.motion === t.motion));
-  if (decoysInTray.length > 0 && rnd(s) < 0.1) return { motion: (decoysInTray[rint(s, 0, decoysInTray.length - 1)] as Sheet).motion, dup: true };
   const taken = new Set([...s.seats.map((st) => st.motion), ...tray.map((t) => t.motion)]);
   const free = COG_MOTIONS.map((_, i) => i).filter((i) => !taken.has(i));
   const open = s.seats.filter((st) => !st.filled);
@@ -379,25 +375,16 @@ function release(s: CogState, ctx: MinigameContext, p: Pt): void {
   s.lastActionTick = s.tick;
   const at = { x: p.x + g.dx, y: p.y + g.dy };
   const centre = { x: at.x + LAYOUT.tray[g.slot]!.w / 2, y: at.y + LAYOUT.tray[g.slot]!.h / 2 };
-  // 1. onto its twin: merge the duplicate.
-  const over = slotAt(s, p, g.slot);
-  const overC = over < 0 ? slotAt(s, centre, g.slot) : over;
-  const twin = overC >= 0 ? s.tray[overC] : null;
-  if (twin && twin.motion === sh.motion) {
-    s.tray[g.slot] = null;
-    ghost(s, sh, g.slot, 'merge', centre);
-    twin.age = 0;
-    s.merges++;
-    addScore(s, PTS.merge);
-    ctx.fx('good', { x: Math.round(centre.x), y: Math.round(centre.y), pts: PTS.merge, merge: true });
-    moment(s, ctx, 'merged-duplicate');
-    if (s.merges === 1) ctx.fx('say', { text: COG_LINES.mergeBonus });
-    return;
-  }
   // 2. into the cog, or onto the delegate who wants it (forgiving).
   const onSeat = p.y < LAYOUT.cog.y - LAYOUT.cog.r - 4 ? Math.min(2, Math.max(0, Math.floor(p.x / 60))) : -1;
   const seatHit = onSeat >= 0 && s.seats[onSeat]?.motion === sh.motion && !s.seats[onSeat]?.filled;
-  if (inCog(p) || inCog(centre) || seatHit) {
+  // A quick flick counts too: a drag of 20+ px from the card that heads at the cog.
+  const fx0 = p.x - g.x0;
+  const fy0 = p.y - g.y0;
+  const tx = LAYOUT.cog.x - g.x0;
+  const ty = LAYOUT.cog.y - g.y0;
+  const flick = Math.hypot(fx0, fy0) >= 20 && (fx0 * tx + fy0 * ty) / (Math.hypot(fx0, fy0) * Math.hypot(tx, ty)) > 0.85;
+  if (inCog(p) || inCog(centre) || seatHit || flick) {
     if (s.phase !== 'play') return; // signing: the sheet just goes back
     const seat = seatFor(s, sh.motion);
     if (seat >= 0) {
@@ -406,27 +393,22 @@ function release(s: CogState, ctx: MinigameContext, p: Pt): void {
       st.filledTick = s.tick;
       s.tray[g.slot] = null;
       ghost(s, sh, g.slot, 'cog', centre);
-      const pts = PTS.drop + PTS.combo * Math.min(s.combo, PTS.comboMax);
-      s.combo++;
-      s.bestCombo = Math.max(s.bestCombo, s.combo);
+      const pts = PTS.drop;
       s.correct++;
       s.lastGoodTick = s.tick;
       addScore(s, pts);
-      ctx.fx('good', { x: LAYOUT.cog.x, y: LAYOUT.pop.y, pts, combo: s.combo, seat });
-      // Faction flavour of the round: a delegate wanders off once their motion is in.
-      if (s.cogs === s.wanderCog && !s.seats.some((x) => x.away) && s.seats.filter((x) => x.filled).length === 1) {
-        st.away = true;
-        const pr = LAYOUT.placards[seat] as Rect;
-        ctx.fx('say', { text: COG_LINES.forgePrompt, away: true, x: pr.x + pr.w / 2, y: pr.y + pr.h + 30 });
-      }
+      const last = s.seats.every((x) => x.filled);
+      ctx.fx('good', { x: LAYOUT.cog.x, y: LAYOUT.pop.y, pts, seat, last });
       if (s.seats.every((x) => x.filled)) signCog(s, ctx);
+      // Cog 3's gag: after the first sheet, one delegate wanders off and comes back with a new motion.
+      else if (s.cogs === GOAL - 1 && !s.flipped) flip(s, ctx);
       return;
     }
-    const already = s.seats.some((x) => x.motion === sh.motion);
-    s.combo = 0;
     s.wrong++;
     addScore(s, PTS.wrong);
-    ctx.fx('bad', { x: LAYOUT.cog.x, y: LAYOUT.pop.y, why: already ? 'Already in' : 'Nobody wants it', pts: PTS.wrong });
+    s.nudge = { slot: g.slot, tick: s.tick };
+    const wr = LAYOUT.tray[g.slot] as Rect;
+    ctx.fx('bad', { x: wr.x + wr.w / 2, y: wr.y - 4, why: 'Not wanted', pts: PTS.wrong });
     return;
   }
   // 3. a tap, or a drop anywhere else: it stays in its slot and wiggles.
@@ -435,14 +417,38 @@ function release(s: CogState, ctx: MinigameContext, p: Pt): void {
   ctx.fx('drop', { slot: g.slot, x: r.x + r.w / 2, y: r.y - 4 });
 }
 
+/** One waiting delegate changes their motion once (a new colour too), announced by one bubble. */
+function flip(s: CogState, ctx: MinigameContext): void {
+  s.flipped = true;
+  const open = s.seats.map((st, i) => (st.filled ? -1 : i)).filter((i) => i >= 0);
+  if (open.length === 0) return;
+  const i = open[rint(s, 0, open.length - 1)] as number;
+  const st = s.seats[i] as Seat;
+  const inTray = new Set(s.tray.filter((x): x is Sheet => x !== null).map((t) => t.motion));
+  const others = s.seats.filter((x) => x !== st);
+  const pool = COG_MOTIONS.map((_, m) => m).filter(
+    (m) => m !== st.motion && !inTray.has(m) && !others.some((x) => x.motion === m || x.colour === s.motionColour[m]),
+  );
+  if (pool.length === 0) return;
+  st.motion = pool[rint(s, 0, pool.length - 1)] as number;
+  st.colour = s.motionColour[st.motion] as number;
+  st.flipTick = s.tick;
+  ctx.fx('say', { text: 'New motion!', seat: i });
+  // Keep one wanted sheet in reach: swap a decoy (not the one in hand) for the new motion.
+  if (!s.tray.some((x) => x !== null && wanted(s, x))) {
+    const decoys = [0, 1, 2].filter((k) => s.tray[k] && s.grab?.slot !== k);
+    if (decoys.length) deal(s, ctx, decoys[rint(s, 0, decoys.length - 1)] as number, st.motion, false);
+  }
+}
+
 function signCog(s: CogState, ctx: MinigameContext): void {
   s.cogs++;
   addScore(s, PTS.cog);
   s.phase = 'signing';
   s.phaseTick = 0;
-  ctx.fx('score', { cogs: s.cogs });
+  ctx.fx('score', { cogs: s.cogs, last: s.cogs >= GOAL });
   moment(s, ctx, 'signed-cog');
-  if (s.seats.some((x) => x.away)) {
+  if (s.seats.some((x) => x.flipTick >= 0)) {
     s.forged++;
     moment(s, ctx, 'forged-signature');
     ctx.fx('forged');
@@ -464,7 +470,7 @@ function handle(s: CogState, i: CogInput, ctx: MinigameContext): void {
     const slot = slotAt(s, i);
     if (slot < 0) return;
     const r = LAYOUT.tray[slot] as Rect;
-    s.grab = { slot, x: i.x, y: i.y, dx: r.x - i.x, dy: r.y - i.y - LAYOUT.liftY };
+    s.grab = { slot, x: i.x, y: i.y, x0: i.x, y0: i.y, dx: r.x - i.x, dy: r.y - i.y - LAYOUT.liftY };
     s.lastActionTick = s.tick;
     ctx.fx('pickup', { slot });
   } else if (i.t === 'move') {
@@ -486,7 +492,12 @@ export function stepCog(s: CogState, inputs: readonly CogInput[], ctx: MinigameC
   for (const i of inputs) handle(s, i, ctx);
 
   if (s.phase === 'signing') {
-    if (s.phaseTick >= SIGN_TICKS) {
+    if (s.cogs >= GOAL) {
+      if (s.phaseTick >= FINAL_TICKS) {
+        s.phase = 'done';
+        ctx.fx('win');
+      }
+    } else if (s.phaseTick >= SIGN_TICKS) {
       s.phase = 'play';
       s.phaseTick = 0;
       seatCog(s);
@@ -515,6 +526,7 @@ export function stepCog(s: CogState, inputs: readonly CogInput[], ctx: MinigameC
   }
 
   s.ghosts = s.ghosts.filter((g) => s.tick - g.tick < EXIT_TICKS + 6);
+  if (s.phase === 'done') return;
   s.tick++;
   s.phaseTick++;
   const left = timeLeftTicks(s);
@@ -528,15 +540,18 @@ export function stepCog(s: CogState, inputs: readonly CogInput[], ctx: MinigameC
 
 // ---------------------------------------------------------------- result
 
-/** Cogs for Carried on amendment / Carried / Carried unanimously. */
-export const GRADE_COGS: readonly [number, number, number] = [3, 5, GOAL];
+/** Cogs for Carried on amendment / Carried / Carried unanimously (the last also needs a clean round). */
+export const GRADE_COGS: readonly [number, number, number] = [2, GOAL, GOAL];
+
+/** All three cogs, few mistakes and quick. */
+export const cleanRound = (s: Readonly<CogState>): boolean =>
+  s.cogs >= GOAL && s.wrong <= CLEAN_WRONG && s.tick <= CLEAN_SECONDS * STEP_HZ;
 
 export function resultCog(s: Readonly<CogState>): MinigameResult {
   const score = Math.max(0, Math.round(s.score));
   const copy = MINIGAMES.cog;
   const stats = [
     { label: 'Cogs signed', value: String(s.cogs) },
-    { label: 'Best streak', value: String(s.bestCombo) },
     { label: 'Wrong sheets', value: String(s.wrong) },
   ];
   const base = { score, stats, moments: [...s.moments] };
@@ -544,16 +559,16 @@ export function resultCog(s: Readonly<CogState>): MinigameResult {
     const quip = s.wrong > 0 ? copy.lose[2] : COG_LINES.bell;
     return { ...base, grade: 'lapsed', quip };
   }
-  // The counter is honest: the grade comes from cogs signed (3 / 5 / 8), as its ticks show.
-  const grade = gradeFor(s.cogs, GRADE_COGS);
+  // The counter is honest: 2 cogs carry on amendment, 3 carry, 3 clean and quick is unanimous.
+  const g = gradeFor(s.cogs, GRADE_COGS);
+  const grade = g === 'unanimous' && !cleanRound(s) ? 'carried' : g;
   if (grade === 'amended') {
     const pool = [copy.lose[0], copy.lose[1], copy.lose[3], copy.lose[7]];
     const quip = pool[s.quipIx % pool.length] as string;
     return s.wrong >= 4 ? { ...base, grade, gradeLabel: copy.jokeGrade, quip } : { ...base, grade, quip };
   }
   let quip: string;
-  if (s.merges > 0 && s.quipIx % 3 === 0) quip = copy.win[2];
-  else if (s.forged > 0 && s.quipIx % 3 === 1) quip = copy.win[1];
+  if (s.forged > 0 && s.quipIx % 3 === 1) quip = copy.win[1];
   else {
     const pool = [copy.win[0], copy.win[3], copy.win[5], copy.win[6], copy.win[7]];
     quip = pool[s.quipIx % pool.length] as string;
@@ -562,7 +577,7 @@ export function resultCog(s: Readonly<CogState>): MinigameResult {
 }
 
 export function hudCog(s: Readonly<CogState>): HudState {
-  const status = s.phase === 'signing' ? 'Signed!' : 'Fill the cog';
+  const status = s.phase === 'signing' || s.phase === 'done' ? 'Signed!' : 'Fill the cog';
   return { timeLeft: timeLeftTicks(s) / STEP_HZ, score: Math.round(s.score), status };
 }
 

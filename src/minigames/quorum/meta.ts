@@ -8,13 +8,12 @@ export const meta: MinigameMeta = {
   location: 'L11',
   seconds: 75,
   tutorial: {
-    body: 'Drag to herd delegates out the doors.',
+    body: 'Lead delegates out the main doors.',
     controls: ['stick'],
   },
   moments: {
     schrodinger: "Gauges level at the bell: Schrodinger's quorum",
     inquorate: 'Emptied the room below quorum',
-    'proxy-walkout': 'A proxy-holder walked out',
     'stood-outside': 'A bloc stopped just outside the doors',
   },
 };

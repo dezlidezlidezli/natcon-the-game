@@ -12,12 +12,12 @@ import {
   type Ctx, type MinigameView, type Rect, type ViewHost,
 } from '../../view/kit';
 import {
-  LOOKS, LowResPipeline, OUTLINE, TEX, blobShadow, box, col, decalTex, flat, groundPlane, makeCharacter, propId, rect,
+  LOOKS, LowResPipeline, OUTLINE, TEX, blobShadow, box, col, decalTex, groundPlane, makeCharacter, propId, rect,
   step, tex, worldTex, pixelPanel, hex, type Character,
 } from '../../view/render';
 import { noise, tone } from '../../audio/index';
 import {
-  COG_MOTIONS, GOAL, GRADE_COGS, LAYOUT, inCog, timeLeftTicks, wanted,
+  COG_MOTIONS, GOAL, LAYOUT, inCog, wanted,
   type CogInput, type CogState, type Ghost, type Sheet,
 } from './sim';
 
@@ -39,6 +39,8 @@ const DIST = 13;
 const TARGET = new THREE.Vector3(0, 0.82, 0);
 const SEAT_X = LAYOUT.seats.map((x) => (x - 90) * K);
 const SEAT_Z = -1.55;
+/** Length of the cog-3 wander-and-come-back (ticks). */
+const FLIP_TICKS = 48;
 
 const HAND = sprite(
   [
@@ -144,23 +146,6 @@ export function createCogView(host: ViewHost): MinigameView<CogState, CogInput> 
   table.add(blobShadow(3.6, 1.5));
   scene.add(table);
 
-  // the photocopier (front right), with its output tray
-  const copier = new THREE.Group();
-  box(1.7, 1.1, 1.3, col(PAL.concrete[2]), 0, 0.55, 0, copier);
-  box(1.7, 0.18, 1.3, col(PAL.metal[1]), 0, 1.19, 0, copier);
-  box(1.2, 0.04, 0.8, col(PAL.glass[2]), 0, 1.3, 0, copier);
-  box(0.4, 0.12, 0.3, col(PAL.ui.good), 0.6, 1.33, 0.45, copier);
-  box(0.9, 0.06, 0.9, col(PAL.metal[2]), -1.1, 0.8, 0, copier);
-  LowResPipeline.mark(copier, propId(), OUTLINE.prop);
-  copier.add(blobShadow(1.1, 0.9));
-  copier.scale.setScalar(1.6);
-  copier.position.set(0.6, 0, 7.4);
-  scene.add(copier);
-  const copyLight = copier.children[3] as THREE.Mesh;
-  const lightOn = flat({ color: hex(PAL.marker[2]) });
-  const lightOff = col(PAL.ui.good);
-  disposables.push(lightOn);
-
   const camera = new THREE.PerspectiveCamera(30, 1, 0.5, 80);
 
   // ------------------------------------------------------------ delegates (rebuilt per cog)
@@ -255,7 +240,7 @@ export function createCogView(host: ViewHost): MinigameView<CogState, CogInput> 
     });
   }
 
-  function placard(ctx: Ctx, s: Readonly<CogState>, i: number, headX: number, headY: number, t: number): void {
+  function placard(ctx: Ctx, s: Readonly<CogState>, i: number, headX: number, headY: number): void {
     const st = s.seats[i];
     if (!st) return;
     const r = LAYOUT.placards[i] as Rect;
@@ -279,21 +264,13 @@ export function createCogView(host: ViewHost): MinigameView<CogState, CogInput> 
       panel(ctx, { x: tx - 7 - pop, y: r.y + r.h + 2 - pop, w: 15 + pop * 2, h: 12 + pop * 2 }, PAL.ui.good, { border: INK, hi: PAL.flyer[4] });
       drawText(ctx, '✓', tx - 3, r.y + r.h + 4, PAL.paper);
     }
-    if (st.away && s.phase === 'play') {
-      const blink = Math.floor(t * (host.settings.reduceMotion ? 1 : 2)) % 2 === 0;
-      if (blink) {
-        const w = textWidth('Away') + 8;
-        panel(ctx, { x: tx - w / 2, y: r.y + r.h + 20, w, h: 13 }, PAL.ui.chip, { border: INK });
-        drawText(ctx, 'Away', tx - w / 2 + 4, r.y + r.h + 23, PAL.marker[2]);
-      }
-    }
   }
 
   function nameTag(ctx: Ctx, faction: FactionId, x: number, y: number): void {
     const base = LOOKS[faction].tag;
     if (!base) return;
-    // Observer grey-on-grey is hard to read at this size: dark chip, paper text.
-    const tg = faction === 'observer' ? { ...base, bg: PAL.observer[0], fg: PAL.paper } : base;
+    // Neutral tags (dark chip, light text): the only colour that matters is the placard's.
+    const tg = { ...base, bg: PAL.ui.chip, fg: PAL.paper };
     y = Math.max(LAYOUT.guide.h + 2, Math.min(200, y));
     const w = textWidth(tg.text) + 6;
     const bx = Math.max(1, Math.min(STAGE_W - w - 1, x - (w >> 1)));
@@ -303,7 +280,7 @@ export function createCogView(host: ViewHost): MinigameView<CogState, CogInput> 
 
   function marquee(ctx: Ctx, r: Rect, t: number, c: string = PAL.marker[2]): void {
     const rate = host.settings.reduceMotion ? 2 : 4;
-    const k = Math.floor(t * rate) % 2;
+    const k = 0 * Math.floor(t * rate);
     const g = 2 + k;
     fill(ctx, r.x - g - 1, r.y - g - 1, r.w + 2 * g + 2, 2, INK);
     fill(ctx, r.x - g - 1, r.y + r.h + g - 1, r.w + 2 * g + 2, 2, INK);
@@ -348,18 +325,6 @@ export function createCogView(host: ViewHost): MinigameView<CogState, CogInput> 
     }
   }
 
-  /** Small downward arrow (ink outline, marker fill), tip at (x, y + 9). */
-  function arrowDown(ctx: Ctx, x: number, y: number): void {
-    const rows = ['..ooooo..', '..oyyyo..', '..oyyyo..', 'oooyyyooo', '.oyyyyyo.', '..oyyyo..', '...oyo...', '....o....'];
-    rows.forEach((row, r) => {
-      for (let k = 0; k < row.length; k++) {
-        const ch = row[k];
-        if (ch === 'o') fill(ctx, x - 4 + k, y + r, 1, 1, INK);
-        else if (ch === 'y') fill(ctx, x - 4 + k, y + r, 1, 1, PAL.marker[2]);
-      }
-    });
-  }
-
   /** The pinned guide: a tiny sheet -> cog picture and one line, the whole round. */
   function guideBar(ctx: Ctx, s: Readonly<CogState>): void {
     const g = LAYOUT.guide;
@@ -394,24 +359,21 @@ export function createCogView(host: ViewHost): MinigameView<CogState, CogInput> 
       let x = homeX;
       let z = SEAT_Z;
       let speed = 0;
-      if (born < 0.6 && s.cogs > 0) {
-        const k = born / 0.6;
-        x = homeX + (i === 0 ? -1 : i === 2 ? 1 : 0) * 3 * (1 - k);
-        z = SEAT_Z - (i === 1 ? 2 * (1 - k) : 0);
+      void born;
+      // cog 3's gag: a short wander (step aside, turn round, back) with the new motion
+      const fk = st.flipTick >= 0 ? (s.tick - st.flipTick) / FLIP_TICKS : 1;
+      if (fk < 1 && !host.settings.reduceMotion) {
+        x = homeX + (i === 2 ? -1 : 1) * 0.9 * Math.sin(Math.PI * fk);
         speed = 1;
-      }
-      if (st.away && !signing) {
-        const away = Math.min(1, (s.tick - st.filledTick) / 50);
-        x = homeX + (i === 0 ? -1 : 1) * 6 * away;
-        speed = away < 1 ? 1 : 0;
-        c.root.rotation.y = away < 1 ? (i === 0 ? -Math.PI / 2 : Math.PI / 2) : 0;
+        c.root.rotation.y = Math.PI * 2 * fk;
       } else c.root.rotation.y = 0;
       c.root.position.set(x, 0, z);
+      // Only the delegate receiving a sheet reacts; at the very end everyone cheers once.
+      const finale = s.cogs >= GOAL && s.phase !== 'play' && s.phaseTick > 18 && s.phaseTick < 70;
       const hop = s.tick - st.filledTick < 40;
-      c.pose = signing || hop ? 'cheer' : 'papers';
+      c.pose = hop || finale ? 'cheer' : 'papers';
       c.update(t, speed);
     });
-    copyLight.material = t - lastCopy < 0.25 ? lightOn : lightOff;
     host.gl().render(scene, camera);
 
     // ---- placards and tags (top band)
@@ -419,10 +381,8 @@ export function createCogView(host: ViewHost): MinigameView<CogState, CogInput> 
       const st = s.seats[i];
       if (!st) return;
       const head = toStage(c.anchor);
-      const away = st.away && !signing && s.tick - st.filledTick > 50;
-      const seated = !cast || t - cast.born >= 0.6 || s.cogs === 0;
-      if (!away && !(st.away && !signing) && seated) nameTag(ctx, st.faction, head.x, head.y - 6);
-      placard(ctx, s, i, head.x, away ? (LAYOUT.placards[i] as Rect).y + 30 : head.y - 6, t);
+      nameTag(ctx, st.faction, head.x, head.y - 6);
+      placard(ctx, s, i, head.x, head.y - 6);
     });
 
     // ---- the cog
@@ -449,9 +409,9 @@ export function createCogView(host: ViewHost): MinigameView<CogState, CogInput> 
       const k = s.phaseTick;
       const show = k > 4;
       if (show) {
-        const txt = s.seats.some((x) => x.away) && k > 20 ? 'FORGED!' : 'SIGNED!';
+        const txt = 'SIGNED!';
         const w = textWidth(txt) * 2 + 10;
-        panel(ctx, { x: cogX - w / 2, y: cogY - 12, w, h: 22 }, txt === 'FORGED!' ? PAL.ui.bad : PAL.ui.good, { border: INK, hi: PAL.flyer[4] });
+        panel(ctx, { x: cogX - w / 2, y: cogY - 12, w, h: 22 }, PAL.ui.good, { border: INK, hi: PAL.flyer[4] });
         drawText(ctx, txt, cogX - w / 2 + 5, cogY - 7, PAL.paper, { scale: 2 });
       }
       // signature scribbles over the placards
@@ -462,41 +422,23 @@ export function createCogView(host: ViewHost): MinigameView<CogState, CogInput> 
       });
     }
 
-    // ---- goal counter (left of the cog) and streak (right)
-    const cr = { x: 3, y: 108, w: 42, h: 46 };
+    // ---- the one counter (left of the cog, below the left delegate)
+    const cr = { x: 3, y: 146, w: 42, h: 44 };
     panel(ctx, cr, PAL.ui.chip, { border: INK, hi: PAL.ui.chipHi });
     drawText(ctx, 'COGS', cr.x + 9, cr.y + 4, PAL.marker[2]);
     const goal = `${s.cogs}/${GOAL}`;
     const gw = textWidth(goal) * 2;
     drawText(ctx, goal, cr.x + Math.round((cr.w - gw) / 2), cr.y + 15, s.cogs >= GOAL ? PAL.flyer[4] : PAL.paper, { scale: 2 });
-    // honest ticks: 8 pips, with the grade steps (3 amended, 5 carried, 8 unanimous) marked
+    // three pips, one per cog
     for (let k = 0; k < GOAL; k++) {
-      const px0 = cr.x + 5 + k * 4;
-      const step = k + 1 === GRADE_COGS[0] || k + 1 === GRADE_COGS[1] || k + 1 === GRADE_COGS[2];
-      fill(ctx, px0, cr.y + 34, 3, step ? 6 : 4, k < s.cogs ? PAL.flyer[4] : step ? PAL.marker[1] : PAL.metal[0]);
+      fill(ctx, cr.x + 5 + k * 11, cr.y + 33, 10, 6, k < s.cogs ? PAL.flyer[4] : PAL.metal[0]);
     }
-    if (s.combo >= 2) {
-      const sr = { x: 136, y: 116, w: 40, h: 36 };
-      panel(ctx, sr, PAL.ui.accent, { border: INK, hi: PAL.marker[1] });
-      drawText(ctx, 'STREAK', sr.x + 3, sr.y + 4, PAL.paper);
-      const ct = `x${s.combo}`;
-      drawText(ctx, ct, sr.x + Math.round((sr.w - textWidth(ct) * 2) / 2), sr.y + 16, PAL.paper, { scale: 2 });
-    }
-
     // ---- the tray
-    const trayR = { x: -10, y: 199, w: STAGE_W + 20, h: 70 };
-    panel(ctx, trayR, PAL.metal[1], { border: INK, hi: PAL.metal[2], lo: PAL.metal[0] });
-    fill(ctx, trayR.x, trayR.y + trayR.h - 6, trayR.w, 5, PAL.metal[0]);
-    drawText(ctx, 'COPIER TRAY', 6, 274, PAL.paper, { outline: INK });
     for (const gh of s.ghosts) if (gh.kind !== 'cog') drawGhost(ctx, s, gh);
-    // The answer is only highlighted as help: before the first good drop, or after 4 s stuck.
-    const hint = s.phase === 'play' && (s.correct === 0 || s.tick - s.lastGoodTick > 4 * STEP_HZ);
-    const dupMotion = (() => {
-      const seen = new Map<number, number>();
-      for (const sh of s.tray) if (sh) seen.set(sh.motion, (seen.get(sh.motion) ?? 0) + 1);
-      for (const [m, n] of seen) if (n > 1) return m;
-      return -1;
-    })();
+    // Help (static outline + ghost hand): once at the start until the first touch, then only
+    // after 5 s stuck without a correct drop (Calm, guide 0a).
+    const stuck = s.tick - Math.max(s.lastGoodTick, s.lastActionTick) > 5 * STEP_HZ;
+    const hint = s.phase === 'play' && !s.fingerDown && (s.lastActionTick === 0 || stuck);
     for (let i = 0; i < 3; i++) {
       const sh = s.tray[i];
       if (!sh || s.grab?.slot === i) continue;
@@ -505,20 +447,9 @@ export function createCogView(host: ViewHost): MinigameView<CogState, CogInput> 
       // life left: a draining bar under the words; blinks near the end
       const left = 1 - sh.age / sh.life;
       const bw = Math.round((r.w - 8) * left);
-      const blink = left < 0.25 && Math.floor(t * (host.settings.reduceMotion ? 2 : 5)) % 2 === 0;
       fill(ctx, r.x + 4, r.y + r.h - 6, r.w - 8, 3, PAL.path[1]);
-      if (!blink) fill(ctx, r.x + 4, r.y + r.h - 6, bw, 3, left < 0.25 ? PAL.ui.bad : PAL.metal[0]);
+      fill(ctx, r.x + 4, r.y + r.h - 6, bw, 3, left < 0.25 ? PAL.ui.bad : PAL.metal[0]);
       if (hint && wanted(s, sh)) marquee(ctx, r, t);
-      if (sh.motion === dupMotion) marquee(ctx, r, t + 0.12, PAL.you[2]);
-    }
-    if (dupMotion >= 0 && !s.grab) {
-      const slots = [0, 1, 2].filter((i) => s.tray[i]?.motion === dupMotion);
-      const a = LAYOUT.tray[slots[0] as number] as Rect;
-      const b = LAYOUT.tray[slots[1] as number] as Rect;
-      const mx = Math.round((a.x + a.w / 2 + b.x + b.w / 2) / 2);
-      const w = textWidth('Merge?') + 8;
-      panel(ctx, { x: mx - w / 2, y: 265, w, h: 13 }, PAL.you[1], { border: INK });
-      drawText(ctx, 'Merge?', mx - w / 2 + 4, 268, INK);
     }
     // sheets flying into the cog
     for (const gh of s.ghosts) if (gh.kind === 'cog') drawGhost(ctx, s, gh);
@@ -528,35 +459,18 @@ export function createCogView(host: ViewHost): MinigameView<CogState, CogInput> 
       if (sh) sheet(ctx, sheetRect(s, s.grab.slot, sh), sh, { lift: true });
     }
 
-    // ---- ghost hand: show the verb on the real objects until the first good drop
-    const demo = s.correct === 0 || s.tick - s.lastGoodTick > 4 * STEP_HZ;
-    if (s.phase === 'play' && demo && !s.grab && !s.fingerDown) {
-      const i = s.tray.findIndex((sh) => sh !== null && wanted(s, sh) && sh.age > 10);
+    // ---- ghost hand: hangs under the wanted card (never over its words), slow 1 Hz nudge
+    if (hint) {
+      const i = s.tray.findIndex((sh) => sh !== null && wanted(s, sh));
       if (i >= 0) {
         const r = LAYOUT.tray[i] as Rect;
-        const loop = (t % 1.9) / 1.5;
-        const k = Math.min(1, loop);
-        const ease = k * k * (3 - 2 * k);
-        // starts on the card's bottom edge (the hand hangs below it, never over the words)
-        const x0 = r.x + r.w / 2;
-        const y0 = r.y + r.h - 2;
-        const hx = Math.round(x0 + (cogX - x0) * ease);
-        const hy = Math.round(y0 + (cogY + R - 6 - y0) * ease); // ends on the rim, below the label
-        if (loop < 1) drawSprite(ctx, HAND, hx - 9, hy - 1, { scale: 2 });
+        const bob = host.settings.reduceMotion ? 0 : Math.floor(t) % 2;
+        drawSprite(ctx, HAND, r.x + r.w / 2 - 9, r.y + r.h + 1 - bob, { scale: 2 });
       }
     }
 
-    // while a sheet is held, a bouncing arrow points at the cog
-    if (s.grab && s.phase === 'play') {
-      const bob = Math.floor(t * (host.settings.reduceMotion ? 2 : 4)) % 2;
-      arrowDown(ctx, cogX, cogY - R - 16 + bob);
-    }
     guideBar(ctx, s);
 
-    // last seconds
-    if (timeLeftTicks(s) < 6 * STEP_HZ && s.phase !== 'done' && Math.floor(t * 2) % 2 === 0) {
-      drawText(ctx, 'HURRY', 140, 272, PAL.flyer[0], { outline: INK });
-    }
   }
 
   return {
@@ -571,27 +485,27 @@ export function createCogView(host: ViewHost): MinigameView<CogState, CogInput> 
       const x = typeof data?.x === 'number' ? data.x : s.ptr.x;
       const y = typeof data?.y === 'number' ? data.y : s.ptr.y;
       if (name === 'good') {
-        if (data?.merge) host.kit.popup(x, y - 12, `Merged +${data.pts}`, 'good');
-        else host.kit.popup(x, y, `+${data?.pts ?? 10}`, 'good');
+        if (!data?.last) host.kit.popup(x, y, `+${data?.pts ?? 10}`, 'good');
         host.kit.haptic('light');
       } else if (name === 'bad') {
-        host.kit.popup(x, y, String(data?.why ?? 'Not that one'), 'bad');
-        host.kit.shake(1);
+        host.kit.popup(x, y, String(data?.why ?? 'Not wanted'), 'bad');
       } else if (name === 'score') {
-        host.kit.popup(LAYOUT.cog.x, LAYOUT.pop.y + 16, 'Cog signed! +40', 'good');
+        host.kit.popup(LAYOUT.cog.x, LAYOUT.pop.y, data?.last ? 'All signed!' : 'Signed +40', 'good');
         tone({ freq: 520, to: 780, dur: 0.12, type: 'square', gain: 0.12 });
         noise({ dur: 0.18, freq: 2400, q: 0.8, gain: 0.08, at: 0.12 });
       } else if (name === 'forged') {
-        host.kit.popup(LAYOUT.cog.x, LAYOUT.pop.y + 30, 'Forged. Carefully.', 'info');
+        // the cog's own stamp reads FORGED!; no extra popup
       } else if (name === 'say') {
-        // Kept off the HUD strip so the pinned guide is never covered: a short in-stage popup.
-        if (data?.away) host.kit.popup(LAYOUT.cog.x, LAYOUT.pop.y + 16, 'Away! Forge it.', 'info');
+        // One short bubble under the delegate who changed their motion (cog 3's gag).
+        const r = LAYOUT.placards[Number(data?.seat ?? 1)] as Rect | undefined;
+        if (r) host.kit.popup(Math.max(30, Math.min(150, r.x + r.w / 2)), r.y + r.h + 24, String(data?.text ?? 'New motion!'), 'info');
       } else if (name === 'copier') {
-        lastCopy = performance.now() / 1000;
-        noise({ dur: 0.22, freq: 900, q: 1.4, gain: 0.05 });
+        const now = performance.now() / 1000;
+        if (now - lastCopy > 0.5) noise({ dur: 0.18, freq: 900, q: 1.4, gain: 0.04 });
+        lastCopy = now;
       } else if (name === 'drop') {
         host.kit.cue('tap');
-        host.kit.popup(LAYOUT.cog.x, LAYOUT.pop.y, 'Drag to the cog', 'info');
+        host.kit.popup(x, y, 'Drag to the cog', 'info');
       }
     },
     dispose() {

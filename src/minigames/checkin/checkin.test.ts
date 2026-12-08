@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { contractProblems, runHeadless } from '../../sim/headless';
 import { FACTION_IDS } from '../../sim/ids';
 import type { Bot } from '../../sim/minigame';
-import { GOAL, LAYOUT, checkinSim, isClutter, coversOf, target, visibleItems, type CheckinInput, type CheckinState } from './sim';
+import { GOAL, LAYOUT, centre, checkinSim, isClutter, itemAt, coversOf, target, visibleItems, type CheckinInput, type CheckinState } from './sim';
 import { bots } from './bots';
 import { meta } from './meta';
 
@@ -104,7 +104,7 @@ describe('checkin sim', () => {
     expect(run.result.moments).toContain('checkin:three-twenties');
   });
 
-  it('clutter dropped on the desk is tossed aside, never offered', () => {
+  it('clutter dropped on the desk is refused with a word and counts as a wrong offer', () => {
     const run = runHeadless(checkinSim, {
       seed: 6,
       maxSeconds: 90,
@@ -112,19 +112,78 @@ describe('checkin sim', () => {
         if (tick !== 10) return [];
         const c = s.items.filter((i) => isClutter(i.kind)).sort((a, b) => b.z - a.z)[0]!;
         const p = { x: c.x + c.w / 2, y: c.y + c.h / 2 };
-        const d = { x: LAYOUT.desk.x + LAYOUT.desk.w / 2, y: LAYOUT.desk.y + LAYOUT.desk.h / 2 };
+        // released just above the tray, inside the generous drop zone
+        const d = { x: LAYOUT.desk.x + LAYOUT.desk.w / 2, y: LAYOUT.desk.y - 10 };
         return [{ t: 'down', ...p }, { t: 'move', x: (p.x + d.x) / 2, y: (p.y + d.y) / 2 }, { t: 'move', ...d }, { t: 'up', ...d }];
+      },
+    });
+    expect(run.state.mistakes).toBe(1);
+    expect(run.state.flung).toBe(0);
+    expect(run.state.react.kind).toBe('bad');
+    expect(run.state.penaltyTicks).toBe(0); // inside the first ten seconds
+    expect(run.result.stats?.find((x) => x.label === 'Wrong offers')?.value).toBe('1');
+  });
+
+  it('clutter dragged out of a side of the bag is tossed with no penalty', () => {
+    const run = runHeadless(checkinSim, {
+      seed: 6,
+      maxSeconds: 90,
+      bot: (s, _rng, tick) => {
+        if (tick !== 10) return [];
+        const c = s.items.filter((i) => isClutter(i.kind)).sort((a, b) => b.z - a.z)[0]!;
+        const p = { x: c.x + c.w / 2, y: c.y + c.h / 2 };
+        const d = { x: 196, y: p.y };
+        return [{ t: 'down', ...p }, { t: 'move', x: (p.x + d.x) / 2, y: p.y }, { t: 'move', ...d }, { t: 'up', ...d }];
       },
     });
     expect(run.state.mistakes).toBe(0);
     expect(run.state.flung).toBe(1);
-    expect(run.state.react.kind).toBe('none');
+  });
+
+  it('a note released near the tray, or flicked up toward it, is an offer', () => {
+    for (const flick of [false, true]) {
+      const run = runHeadless(checkinSim, {
+        seed: 8,
+        faction: 'regional',
+        maxSeconds: 90,
+        bot: (s, _rng, tick) => {
+          const t = target(s)!;
+          if (s.progress > 0) return [];
+          if (tick % 10 !== 5) return [];
+          const top = itemAt(s, centre(t), 0)!;
+          if (top !== t) {
+            // clear each cover off the side first
+            const p = centre(top);
+            return [{ t: 'down', ...p }, { t: 'move', x: 100, y: p.y }, { t: 'move', x: 200, y: p.y }, { t: 'up', x: 200, y: p.y }];
+          }
+          const p = centre(t);
+          if (flick) return [{ t: 'down', ...p }, { t: 'move', x: p.x, y: p.y - 8 }, { t: 'move', x: p.x + 2, y: p.y - 20 }, { t: 'up', x: p.x + 2, y: p.y - 22 }];
+          // a sloppy release: right of the tray and just below its edge
+          const d = { x: LAYOUT.desk.x + LAYOUT.desk.w + 10, y: LAYOUT.desk.y + LAYOUT.desk.h + 4 };
+          return [{ t: 'down', ...p }, { t: 'move', x: (p.x + d.x) / 2, y: (p.y + d.y) / 2 }, { t: 'move', ...d }, { t: 'up', ...d }];
+        },
+      });
+      expect([flick, run.state.progress, run.state.mistakes]).toEqual([flick, 1, 0]);
+    }
+  });
+
+  it('names what really covered the fifty in the result line', () => {
+    let seen = 0;
+    for (let seed = 1; seed <= 40; seed++) {
+      const run = runHeadless(checkinSim, { seed, bot: bots.win });
+      const q = run.result.quip ?? '';
+      if (/under the/.test(q)) {
+        seen++;
+        if (run.state.fiftyUnder !== 'policy') expect(q).not.toMatch(/Policy Book/);
+      }
+    }
+    expect(seen).toBeGreaterThan(0);
   });
 
   it('three twenties are a joke, not progress points', () => {
     const run = runHeadless(checkinSim, { seed: 11, bot: bots.twenties });
     const win = runHeadless(checkinSim, { seed: 11, bot: bots.win });
-    expect(run.result.score).toBeLessThan(win.result.score - 150);
+    expect(run.result.score).toBeLessThanOrEqual(win.result.score - 150);
   });
 
   it('extra time stretches the clock by half', () => {

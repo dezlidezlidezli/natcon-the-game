@@ -46,6 +46,8 @@ export interface CharacterOptions {
   player?: boolean;
   /** Overall scale (default 1.15 as in the reference scene). */
   scale?: number;
+  /** Height of the blob shadow (default 0.035): raise it above the tallest ground layer of the scene. */
+  shadowY?: number;
 }
 
 export interface Character {
@@ -361,6 +363,7 @@ export function makeCharacter(o: CharacterOptions): Character {
   anchor.position.y = 2.55;
   root.add(anchor);
   const shadow = blobShadow(0.55, 0.45);
+  if (o.shadowY !== undefined) shadow.position.y = o.shadowY;
   root.add(shadow);
 
   const id = allocId();
