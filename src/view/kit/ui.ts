@@ -376,8 +376,8 @@ export class Ui {
           const again = { x: r.x + r.w - 8 - bw, y: by, w: bw, h: 26 };
           const campus = { x: r.x + 8, y: by, w: bw, h: 26 };
           return [
-            { id: 'res-again', rect: this.leftHand ? campus : again, label: 'Play again', variant: 'primary', onPress: () => done('again') },
-            { id: 'res-campus', rect: this.leftHand ? again : campus, label: 'Campus', variant: 'secondary', onPress: () => done('campus') },
+            { id: 'res-campus', rect: this.leftHand ? campus : again, label: 'Campus', variant: 'primary', onPress: () => done('campus') },
+            { id: 'res-again', rect: this.leftHand ? again : campus, label: 'Replay', variant: 'secondary', onPress: () => done('again') },
           ];
         },
       };
