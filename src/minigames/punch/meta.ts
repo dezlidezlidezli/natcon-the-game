@@ -6,7 +6,7 @@ export const meta: MinigameMeta = {
   code: 'M6',
   title: 'Mix the Punch',
   location: 'L4',
-  seconds: 75,
+  seconds: 60,
   tutorial: {
     body: 'Hold to pour. Let go on the line.',
     controls: ['hold'],

@@ -7,18 +7,17 @@
 import * as THREE from 'three';
 import { STAGE_H, STAGE_W, STEP_HZ } from '../../sim/minigame';
 import {
-  INK, PAL, drawSprite, drawText, fill, panel, sprite, textWidth, wrapText, dottedPath,
+  INK, PAL, drawSprite, drawText, fill, fitText, panel, sprite, textWidth, wrapText, dottedPath,
   type Ctx, type MinigameView, type Rect, type ViewHost,
 } from '../../view/kit';
 import {
-  LowResPipeline, OUTLINE, TEX, box, col, groundPlane, hex, makeCharacter, propId, rect, signBoard, speechBubble, step, tex, worldTex,
+  LowResPipeline, OUTLINE, TEX, box, col, groundPlane, hex, makeCharacter, propId, rect, signBoard, step, tex, worldTex,
   noticeboard, type Character,
 } from '../../view/render';
 import {
-  LAYOUT, TRAY_CAP, GOAL, centre, correctTarget, multiplier, releaseTarget, targetRect, trayLabel,
+  LAYOUT, TRAY_CAP, GOAL, EASY_TICKS, centre, correctTarget, releaseTarget, targetRect, trayLabel,
   type Card, type EnblocInput, type EnblocState, type Target,
 } from './sim';
-import { ENBLOC_LINES } from '../../data/content/minigames';
 
 // ------------------------------------------------------------------ palette for chapters
 
@@ -55,16 +54,9 @@ const HAND = sprite(
   ],
   { o: INK, w: PAL.paper },
 );
-const ARROW_DOWN = sprite(
-  ['..ooooo..', '..oyyyo..', '..oyyyo..', 'oooyyyooo', '.oyyyyyo.', '..oyyyo..', '...oyo...', '....o....'],
-  { o: INK, y: PAL.marker[1] },
-);
 
 // ------------------------------------------------------------------ 2D painters
 
-function blinkOn(t: number, slow: boolean): boolean {
-  return Math.floor(t * (slow ? 1.5 : 4)) % 2 === 0;
-}
 
 function outline(ctx: Ctx, r: Rect, c: string, th = 2): void {
   fill(ctx, r.x - th, r.y - th, r.w + th * 2, th, c);
@@ -154,13 +146,13 @@ function buildScene(host: ViewHost): Scene3D {
   scene.add(groundPlane(60, 60, tex(carpet)));
 
   // back wall with the sign and noticeboards
-  const wall = step({ map: TEX.brick() });
+  const wall = step({ map: TEX.concrete() });
   const wallG = new THREE.Group();
   box(30, 12, 0.5, wall, 0, 6, -8.2, wallG);
   box(30, 0.5, 0.7, step({ map: TEX.concrete() }), 0, 0.25, -7.9, wallG);
   LowResPipeline.mark(wallG, propId(), OUTLINE.prop);
   scene.add(wallG);
-  const sign = signBoard('SECRETARIAT', 5.6);
+  const sign = signBoard('SECRETARIAT', 5.6, { bg: PAL.wood[1], fg: PAL.concrete[2] });
   sign.position.set(0, 5.6, -7.9);
   scene.add(sign);
   for (const x of [-5.4, 5.4]) {
@@ -172,7 +164,7 @@ function buildScene(host: ViewHost): Scene3D {
   // the top table, the Chair and the volunteers
   const table = new THREE.Group();
   box(7, 0.12, 1.4, step({ map: TEX.wood() }), 0, 1.0, -5.2, table);
-  box(7, 0.86, 0.08, col(PAL.unity[1]), 0, 0.5, -4.52, table);
+  box(7, 0.86, 0.08, col(PAL.concrete[1]), 0, 0.5, -4.52, table);
   LowResPipeline.mark(table, propId(), OUTLINE.prop);
   scene.add(table);
   const chair = makeCharacter({ kind: 'delegate', seed: 11, tag: { text: 'CHAIR', bg: PAL.ui.chip, fg: PAL.paper }, mouth: 'flat' });
@@ -225,16 +217,6 @@ function buildScene(host: ViewHost): Scene3D {
   box(16, 0.8, 0.1, col(PAL.wood[0]), 0, 0.4, -3.05, desk);
   LowResPipeline.mark(desk, propId(), OUTLINE.prop);
   scene.add(desk);
-  // the agenda: tall wads of paper on the desk, below and beside the play area
-  const wads: [number, number, number][] = [[-4.6, 5.2, 7], [4.5, 5.6, 6], [-5.2, 2.0, 4], [5.3, 2.4, 5], [-2.8, 7.0, 3], [2.6, 7.4, 4]];
-  for (const [x, z, n] of wads) {
-    const g = new THREE.Group();
-    for (let k = 0; k < n; k++) box(1.3, 0.12, 0.95, k % 3 === 2 ? col(PAL.path[2]) : col(PAL.paper), (k % 2) * 0.05, 1.06 + k * 0.12, (k % 3) * 0.03, g);
-    g.position.set(x, 0, z);
-    g.rotation.y = ((x * 7 + z * 3) % 1) * 0.4;
-    LowResPipeline.mark(g, propId(), OUTLINE.prop);
-    scene.add(g);
-  }
 
   const camera = new THREE.PerspectiveCamera(F_DEG, STAGE_W / STAGE_H, 0.5, 120);
   camera.position.set(0, CAM.y, CAM.z);
@@ -249,8 +231,6 @@ export function createEnblocView(host: ViewHost): MinigameView<EnblocState, Enbl
   const g3 = buildScene(host);
   let gavelT = -10;
   let lastT = 0;
-  let chairTag: { x: number; y: number } | null = null;
-  const v3 = new THREE.Vector3();
 
   /** Fit the camera so the design view maps exactly onto the stage on any screen. */
   function fitCamera(): { r: number; f: ReturnType<ViewHost['frame']> } {
@@ -270,20 +250,12 @@ export function createEnblocView(host: ViewHost): MinigameView<EnblocState, Enbl
     return { r, f };
   }
 
-  /** World point -> stage coordinates. */
-  function toStage(obj: THREE.Object3D, k: { r: number; f: ReturnType<ViewHost['frame']> }): [number, number] {
-    obj.getWorldPosition(v3);
-    v3.project(g3.camera);
-    const wx = (v3.x * 0.5 + 0.5) * k.f.world.W;
-    const wy = (-v3.y * 0.5 + 0.5) * k.f.world.H;
-    return [Math.round(wx / k.r - k.f.stage.x), Math.round(wy / k.r - k.f.stage.y)];
-  }
-
   function draw3D(s: Readonly<EnblocState>, t: number): void {
-    const k = fitCamera();
+    fitCamera();
     const { chair, vols, stacks } = g3;
-    chair.update(t, 0);
-    vols.forEach((v) => v.update(t, 0));
+    // still by default: slow breathing only
+    chair.update(t * 0.4, 0);
+    vols.forEach((v) => v.update(t * 0.4, 0));
     // gavel: raised, then down on the block
     const age = t - gavelT;
     if (age < 0.12) chair.armR.rotation.x = -2.5;
@@ -293,19 +265,6 @@ export function createEnblocView(host: ViewHost): MinigameView<EnblocState, Enbl
     const shown = Math.min(stacks.length, s.enblocs * 2);
     stacks.forEach((m, i) => (m.visible = i < shown));
     host.gl().render(g3.scene, g3.camera);
-    // the Chair's name tag (stage coords, UI grid)
-    const ctx = host.ctx;
-    const [ax, ay] = toStage(chair.anchor, k);
-    const tag = chair.tag;
-    if (tag) {
-      const w = textWidth(tag.text) + 6;
-      const x = ax - (w >> 1);
-      const y = ay - 13;
-      chairTag = { x: ax, y };
-      fill(ctx, ax, y + 11, 1, Math.max(1, ay - y - 11), INK);
-      panel(ctx, { x, y, w, h: 11 }, tag.bg, { border: INK });
-      drawText(ctx, tag.text, x + 3, y + 2, tag.fg);
-    }
   }
 
   function drawTray(ctx: Ctx, s: Readonly<EnblocState>, i: 0 | 1, _t: number, hover: Target | null): void {
@@ -349,11 +308,11 @@ export function createEnblocView(host: ViewHost): MinigameView<EnblocState, Enbl
         panel(ctx, { x: r.x + 9, y: py, w: r.w - 18, h: 7 }, PAL.paper, { border: INK });
         fill(ctx, r.x + 10, py + 1, r.w - 20, 2, old.fill);
       }
-      if (age < 34) {
-        const sy = r.y + 24;
-        fill(ctx, r.x + 4, sy, r.w - 8, 22, PAL.ui.bad);
-        fill(ctx, r.x + 6, sy + 2, r.w - 12, 18, PAL.paper);
-        centred(ctx, 'EN BLOC', r.x + r.w / 2, sy + 4, PAL.ui.bad, 2);
+      if (age < 40) {
+        // a small EN BLOC slip
+        const sy = r.y + 26;
+        panel(ctx, { x: r.x + 14, y: sy, w: r.w - 28, h: 13 }, PAL.paper, { border: INK });
+        centred(ctx, 'EN BLOC', r.x + r.w / 2, sy + 3, INK);
       }
     }
     if (hover === i) outline(ctx, r, PAL.marker[2], 2);
@@ -361,22 +320,19 @@ export function createEnblocView(host: ViewHost): MinigameView<EnblocState, Enbl
 
   function drawMerge(ctx: Ctx, s: Readonly<EnblocState>, t: number, hover: Target | null): void {
     const r = LAYOUT.merge;
+    if (s.tick < EASY_TICKS) return; // slow start: three touchable things only
     const dupNow = s.card?.kind === 'dup';
     fill(ctx, r.x + 3, r.y + 4, r.w, r.h, 'rgba(23,18,14,.45)');
     panel(ctx, r, PAL.concrete[2], { border: INK, hi: PAL.concrete[3], lo: PAL.concrete[0] });
     fill(ctx, r.x + 5, r.y + 24, r.w - 10, r.h - 29, PAL.concrete[0]);
     // a stapler, merging
     fill(ctx, r.x + r.w - 26, r.y + 28, 18, 5, INK);
-    fill(ctx, r.x + r.w - 25, r.y + 29, 16, 3, PAL.ui.bad);
+    fill(ctx, r.x + r.w - 25, r.y + 29, 16, 3, PAL.metal[1]);
     fill(ctx, r.x + 8, r.y + 29, 20, 7, PAL.paper);
     fill(ctx, r.x + 8, r.y + 29, 20, 1, INK);
-    centred(ctx, 'MERGE', r.x + r.w / 2, r.y + 5, dupNow ? PAL.ui.bad : INK, 2);
-    if (dupNow) {
-      if (blinkOn(t, host.settings.reduceMotion)) outline(ctx, r, PAL.marker[2], 2);
-      const bob = host.settings.reduceMotion ? 0 : Math.floor(t * 4) % 2 * 3;
-      drawSprite(ctx, ARROW_DOWN, r.x + r.w + 4, r.y + 2 + bob, { scale: 2 });
-      drawSprite(ctx, ARROW_DOWN, r.x - 22, r.y + 2 + bob, { scale: 2 });
-    }
+    centred(ctx, 'MERGE', r.x + r.w / 2, r.y + 5, INK, 2);
+    void dupNow;
+    void t;
     if (hover === 2) outline(ctx, r, PAL.marker[2], 2);
   }
 
@@ -384,16 +340,8 @@ export function createEnblocView(host: ViewHost): MinigameView<EnblocState, Enbl
     const big = `${s.passed}/${GOAL}`;
     const w = Math.max(56, textWidth(big) * 2 + 10);
     panel(ctx, { x: 3, y: 19, w, h: 28 }, PAL.ui.chip, { border: INK, hi: PAL.ui.chipHi });
-    drawText(ctx, big, 8, 22, s.passed >= GOAL ? PAL.flyer[4] : PAL.paper, { scale: 2 });
-    drawText(ctx, 'PASSED', 8, 37, PAL.marker[1]);
-    const m = multiplier(s.streak);
-    if (m > 1) {
-      // the streak sits beside the card, where the eye already is
-      const r = { x: LAYOUT.card.x + LAYOUT.card.w + 6, y: LAYOUT.card.y + 4, w: 40, h: 34 };
-      panel(ctx, r, PAL.ui.good, { border: INK, hi: PAL.flyer[4] });
-      centred(ctx, `x${m}`, r.x + r.w / 2, r.y + 4, PAL.paper, 2);
-      centred(ctx, 'STREAK', r.x + r.w / 2, r.y + 22, PAL.paper);
-    }
+    drawText(ctx, big, 8, 22, PAL.paper, { scale: 2 });
+    drawText(ctx, 'PASSED', 8, 37, PAL.paper);
   }
 
   /** Rule 8a: the one-line instruction, pinned at the top of the stage all round, with a mini target. */
@@ -401,7 +349,7 @@ export function createEnblocView(host: ViewHost): MinigameView<EnblocState, Enbl
   function guideLine(ctx: Ctx, s: Readonly<EnblocState>): void {
     const c = s.card;
     const dup = c?.kind === 'dup';
-    const text = dup ? 'Duplicate: drag to MERGE' : c?.kind === 'bundle' ? 'Drag the bundle to its tray' : 'Drag each card to its tray';
+    const text = fitText(dup ? 'Duplicate: drag to MERGE' : c?.kind === 'bundle' ? 'Drag the bundle to its tray' : 'Drag each card to its tray', STAGE_W - 26);
     const tw = textWidth(text);
     const w = tw + 22;
     const x = Math.round((STAGE_W - w) / 2);
@@ -413,15 +361,6 @@ export function createEnblocView(host: ViewHost): MinigameView<EnblocState, Enbl
     fill(ctx, x + 5, y4 + 1, 10, 3, mc);
     fill(ctx, x + 5, y4 + 4, 10, 4, dup ? PAL.concrete[2] : PAL.metal[1]);
     drawText(ctx, text, x + 18, 5, PAL.paper);
-  }
-
-  /** Narration caption over the (still unused) MERGE tray at the start of the round. */
-  function caption(ctx: Ctx, text: string): void {
-    const lines = wrapText(text, 160);
-    const h = lines.length * 10 + 6;
-    const y = STAGE_H - 2 - h;
-    panel(ctx, { x: 6, y, w: 168, h }, PAL.ui.chip, { border: INK, hi: PAL.ui.chipHi });
-    lines.forEach((l, i) => centred(ctx, l, 90, y + 4 + i * 10, PAL.paper));
   }
 
   return {
@@ -463,27 +402,29 @@ export function createEnblocView(host: ViewHost): MinigameView<EnblocState, Enbl
             x = d.x + (LAYOUT.card.x - d.x) * k;
             y = d.y + (LAYOUT.card.y - d.y) * k;
           } else if (born < 8 && card.spawnTick > 0) x += Math.round((8 - born) * 14);
+          else if (tk - Math.max(s.strayTick, s.mistakeTick) >= 10 && tk - Math.max(s.strayTick, s.mistakeTick) < 22) x += Math.floor(tk / 3) % 2 ? 2 : -2; // short wiggle
         }
-        const homeR = { x: LAYOUT.card.x, y: LAYOUT.card.y, w: LAYOUT.card.w, h: LAYOUT.card.h };
-        if (!s.held && (born >= 8 || card.spawnTick === 0) && (s.hintTicks > 0 || blinkOn(t, host.settings.reduceMotion))) outline(ctx, homeR, s.hintTicks > 0 ? PAL.ui.bad : PAL.marker[2], 2);
         drawCard(ctx, s, card, x, y, s.held ? 3 : 0);
-        // ghost-hand demo until the first correct drop (and after a mistake)
-        const waited = tk - Math.max(s.lastGoodTick, card.spawnTick) > 4 * STEP_HZ;
-        if (!s.held && born >= 8 && (!s.firstCorrect || s.hintTicks > 0 || waited)) {
+        // Calm: the only attention cue is the ghost hand, at the start (until the first touch)
+        // and again after 5 s stuck on one card. Static under reduce motion.
+        const stuck = tk - Math.max(s.lastGoodTick, card.spawnTick) > 5 * STEP_HZ;
+        if (!s.held && born >= 8 && ((!s.touched && !s.firstCorrect) || stuck)) {
           const from = centre(LAYOUT.card);
           const to = centre(targetRect(correctTarget(s, card)));
-          const p = (t % 1.5) / 1.5;
-          const m = p < 0.2 ? 0 : p > 0.8 ? 1 : (p - 0.2) / 0.6;
+          const p = host.settings.reduceMotion ? 0.5 : (t % 2.4) / 2.4;
+          const m = p < 0.25 ? 0 : p > 0.75 ? 1 : (p - 0.25) / 0.5;
           dottedPath(ctx, [from, to], PAL.marker[2], 3);
-          const hx = from.x + (to.x - from.x) * m;
-          const hy = from.y + (to.y - from.y) * m;
-          drawSprite(ctx, HAND, Math.round(hx - 7), Math.round(hy - 1), { scale: 2 });
+          // a ghost card outline makes the trip; the hand holds its lower-right corner, clear of text
+          const gx = Math.round(LAYOUT.card.x + (to.x - from.x) * m);
+          const gy = Math.round(LAYOUT.card.y + (to.y - from.y) * m);
+          if (m > 0) outline(ctx, { x: gx, y: gy, w: LAYOUT.card.w, h: LAYOUT.card.h }, PAL.marker[2], 1);
+          // the hand leads on the far side of the ghost, so it never covers the card's text
+          const tg = correctTarget(s, card);
+          const hx = tg === 0 ? gx - 18 : tg === 1 ? gx + LAYOUT.card.w + 2 : gx + LAYOUT.card.w / 2 - 7;
+          const hy = tg === 2 ? gy + LAYOUT.card.h + 1 : gy + 12;
+          drawSprite(ctx, HAND, Math.round(Math.max(1, Math.min(STAGE_W - 21, hx))), Math.round(Math.min(STAGE_H - 23, hy)), { scale: 2 });
         }
       }
-      // captions: faction flavour at the start, dinner at the end
-      const left = s.limitTicks - s.tick;
-      if (s.tick < 4 * STEP_HZ && s.flavour) caption(ctx, s.flavour);
-      else if (left < 10 * STEP_HZ && !s.finished && chairTag) speechBubble(ctx, ENBLOC_LINES.dinner, chairTag.x + 30, chairTag.y + 8, 120, { W: STAGE_W });
     },
 
     fx(name, data) {
@@ -495,11 +436,8 @@ export function createEnblocView(host: ViewHost): MinigameView<EnblocState, Enbl
         host.kit.haptic('light');
       } else if (name === 'bad' && text) {
         host.kit.popup(x, y, text, 'bad');
-        host.kit.shake(1);
       } else if (name === 'gavel') {
         gavelT = lastT;
-        host.kit.shake(2);
-        if (text) host.kit.popup(90, 60, text, 'info');
       }
     },
 

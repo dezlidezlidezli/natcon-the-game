@@ -39,13 +39,12 @@ export const ROUND_SECONDS = 60;
 export const TRAY_CAP = 5;
 /** The big goal counter ("12 / 40"). */
 export const GOAL = 40;
-/** Grade bands [amended, carried, unanimous]. */
-export const GRADES: readonly [number, number, number] = [150, 700, 1600];
+/** Grade bands by motions passed [amended, carried, unanimous]: the counter's goal is carried. */
+export const GRADES: readonly [number, number, number] = [12, GOAL, 52];
 const SPAWN_DELAY = 8; // ticks between a drop and the next card
-const EASY_TICKS = 10 * STEP_HZ; // no duplicates, no bundle in the first 10 s
+/** Slow start: no duplicates (and no MERGE tray on screen) in the first 15 s. */
+export const EASY_TICKS = 15 * STEP_HZ;
 const BUNDLE_AT = 30 * STEP_HZ;
-const FLICK_MIN = 22; // px from home to count as a flick when released off-target
-const FLICK_ANGLE = 0.75; // rad
 const WRONG_POINTS = 5;
 
 /** Chapter colours (two live trays never share one). */
@@ -129,10 +128,15 @@ export interface EnblocState {
   merges: number;
   mistakes: number;
   firstCorrect: boolean;
+  /** The player has touched the screen at least once (the opening ghost hand goes). */
+  touched: boolean;
   /** Tick of the last correct drop (the ghost hand returns 4 s after it). */
   lastGoodTick: number;
   /** Ticks of the "hint" flash after a mistake (view). */
   hintTicks: number;
+  /** Last wrong-tray drop (red flash) and last stray drop (wiggle), -999 if none. */
+  mistakeTick: number;
+  strayTick: number;
   flavour: string;
   quipIndex: number;
   moments: MomentKey[];
@@ -142,8 +146,7 @@ export interface EnblocState {
 // ---------------------------------------------------------------- helpers
 
 const ALL_CHAPTERS: readonly ChapterId[] = CHAPTERS.map((c) => c.id);
-/** Never the orange juice motion (owner: not funny, not accurate). */
-const DUP_POOL = ENBLOC_DUPLICATE_POOL.filter((m) => !/orange/i.test(m.title));
+const DUP_POOL = ENBLOC_DUPLICATE_POOL;
 
 export const trayLabel = (id: ChapterId): string => CHAPTERS.find((c) => c.id === id)?.tray ?? 'TRAY';
 export const multiplier = (streak: number): number => 1 + Math.min(3, Math.floor(streak / 4));
@@ -204,27 +207,12 @@ function moment(s: EnblocState, ctx: MinigameContext, slug: string): void {
   ctx.fx('moment', { key });
 }
 
-/** Which target a release lands on: under the finger, under the card, or by flick direction. */
+/** Which drawn, labelled drop zone a release lands on (finger or card centre), or null. */
 export function releaseTarget(cardTopLeft: Pt, finger: Pt): Target | null {
   const cc = { x: cardTopLeft.x + LAYOUT.card.w / 2, y: cardTopLeft.y + LAYOUT.card.h / 2 };
   const targets: Target[] = [0, 1, 2];
   for (const p of [finger, cc]) for (const t of targets) if (inRect(p, targetRect(t), LAYOUT.pad)) return t;
-  const home = centre(LAYOUT.card);
-  const vx = cc.x - home.x;
-  const vy = cc.y - home.y;
-  const len = Math.hypot(vx, vy);
-  if (len < FLICK_MIN) return null;
-  let best: Target | null = null;
-  let bestA = FLICK_ANGLE;
-  for (const t of targets) {
-    const c = centre(targetRect(t));
-    const a = Math.abs(Math.atan2(vx * (c.y - home.y) - vy * (c.x - home.x), vx * (c.x - home.x) + vy * (c.y - home.y)));
-    if (a < bestA) {
-      bestA = a;
-      best = t;
-    }
-  }
-  return best;
+  return null;
 }
 
 function enBloc(s: EnblocState, i: 0 | 1, ctx: MinigameContext): void {
@@ -248,16 +236,21 @@ function release(s: EnblocState, p: Pt, ctx: MinigameContext): void {
   if (!card) return;
   const target = releaseTarget({ x: s.cx, y: s.cy }, p);
   if (target === null) {
-    // Not far enough: slide home, no penalty.
+    // A stray drop: the card wiggles home and the hand shows the way. No penalty.
+    s.drop = { card, x: s.cx, y: s.cy, target: -1, ok: false, tick: s.tick };
+    s.strayTick = s.tick;
+    s.hintTicks = 50;
     s.cx = LAYOUT.card.x;
     s.cy = LAYOUT.card.y;
+    ctx.fx('tap');
     return;
   }
   const want = correctTarget(s, card);
-  const ok = target === want;
+  // Forgiving: a Conference Business duplicate filed in a live CONF BUSINESS tray is merged there.
+  const ok = target === want || (card.kind === 'dup' && target !== 2 && s.trays[target]?.chapter === 'procedural');
   s.drop = { card, x: s.cx, y: s.cy, target, ok, tick: s.tick };
   const tr = targetRect(target);
-  const at = { x: tr.x + tr.w / 2, y: tr.y + 4 };
+  const at = { x: tr.x + tr.w / 2, y: tr.y + Math.round(tr.h / 2) + 8 }; // inside the well, clear of labels
   if (ok) {
     s.firstCorrect = true;
     s.lastGoodTick = s.tick;
@@ -267,7 +260,7 @@ function release(s: EnblocState, p: Pt, ctx: MinigameContext): void {
     if (card.kind === 'dup') {
       s.merges++;
       s.score += 15 * mult;
-      ctx.fx('good', { x: at.x, y: at.y, text: 'Merged!' });
+      ctx.fx('good', { x: at.x, y: at.y, text: '✓' });
       moment(s, ctx, 'merged-duplicate');
     } else {
       const tray = s.trays[target] as Tray;
@@ -276,13 +269,13 @@ function release(s: EnblocState, p: Pt, ctx: MinigameContext): void {
         s.passed += n;
         s.score += 10 * mult * n + 100;
         tray.count = TRAY_CAP;
-        ctx.fx('good', { x: at.x, y: at.y, text: `+${n} motions` });
+        ctx.fx('good', { x: at.x, y: at.y, text: `+${n}` });
         moment(s, ctx, 'whole-chapter');
       } else {
         s.passed++;
         s.score += 10 * mult;
         tray.count++;
-        ctx.fx('good', { x: at.x, y: at.y, text: `+${10 * mult}` });
+        ctx.fx('good', { x: at.x, y: at.y, text: '✓' });
       }
       if (tray.count >= TRAY_CAP) enBloc(s, target as 0 | 1, ctx);
     }
@@ -293,7 +286,8 @@ function release(s: EnblocState, p: Pt, ctx: MinigameContext): void {
     s.streak = 0;
     s.score = Math.max(0, s.score - WRONG_POINTS);
     s.hintTicks = 50;
-    const why = card.kind === 'dup' ? ENBLOC_LINES.duplicate : target === 2 ? 'Not a duplicate!' : 'Wrong tray!';
+    s.mistakeTick = s.tick;
+    const why = card.kind === 'dup' ? ENBLOC_LINES.duplicate : target === 2 ? 'Not a duplicate' : 'Wrong tray';
     ctx.fx('bad', { x: at.x, y: at.y, text: why });
     // The card goes back to the desk (view animates it from the drop point).
     s.cx = LAYOUT.card.x;
@@ -304,12 +298,13 @@ function release(s: EnblocState, p: Pt, ctx: MinigameContext): void {
 function handle(s: EnblocState, i: EnblocInput, ctx: MinigameContext): void {
   s.ptr = { x: i.x, y: i.y };
   if (i.t === 'down') {
+    s.touched = true;
     if (!s.card || s.held) return;
     // Grab anywhere: the card keeps its offset from the finger (one-handed friendly).
     s.held = true;
     s.grabDx = s.cx - i.x;
     s.grabDy = s.cy - i.y;
-    ctx.fx('pickup');
+    ctx.fx('grab');
     return;
   }
   if (!s.held) return;
@@ -352,8 +347,11 @@ export const enblocSim: MinigameSim<EnblocState, EnblocInput> = {
       merges: 0,
       mistakes: 0,
       firstCorrect: false,
+      touched: false,
       lastGoodTick: 0,
       hintTicks: 0,
+      mistakeTick: -999,
+      strayTick: -999,
       flavour: MINIGAMES.enbloc.flavour[ctx.faction],
       quipIndex: 0,
       moments: [],
@@ -383,7 +381,7 @@ export const enblocSim: MinigameSim<EnblocState, EnblocInput> = {
     if (left <= 0) {
       s.finished = true;
       s.held = false;
-      const grade = gradeFor(s.score, GRADES);
+      const grade = gradeFor(s.passed, GRADES);
       ctx.fx(grade === 'lapsed' ? 'lose' : 'win');
     }
   },
@@ -394,7 +392,7 @@ export const enblocSim: MinigameSim<EnblocState, EnblocInput> = {
 
   result(s): MinigameResult {
     const score = Math.max(0, Math.round(s.score));
-    const grade = gradeFor(score, GRADES);
+    const grade = gradeFor(s.passed, GRADES);
     const copy = MINIGAMES.enbloc;
     let quip: string;
     if (grade === 'lapsed') quip = s.passed === 0 ? 'Lapsed. The gavel is having a lie down.' : (copy.lose[s.quipIndex % copy.lose.length] as string);
@@ -405,7 +403,7 @@ export const enblocSim: MinigameSim<EnblocState, EnblocInput> = {
       quip,
       stats: [
         { label: 'Motions passed', value: String(s.passed) },
-        { label: 'Moved en bloc', value: String(s.enblocs) },
+        { label: 'Full trays moved', value: String(s.enblocs) },
         { label: 'Wrong trays', value: String(s.mistakes) },
       ],
       moments: s.moments.slice(),

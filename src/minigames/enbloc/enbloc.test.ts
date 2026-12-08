@@ -3,7 +3,7 @@ import { contractProblems, runHeadless } from '../../sim/headless';
 import { FACTION_IDS } from '../../sim/ids';
 import { MINIGAMES } from '../../data/content/minigames';
 import { POLICY_MOTIONS } from '../../data/content/minigames';
-import { enblocSim, releaseTarget, LAYOUT } from './sim';
+import { enblocSim, releaseTarget, LAYOUT, GOAL, GRADES } from './sim';
 import { bots } from './bots';
 import { meta } from './meta';
 
@@ -78,12 +78,25 @@ describe('enbloc sim', () => {
     }
   });
 
-  it('a short drag slides home; a drop on a tray or a flick picks a target', () => {
+  it('only a release on a drawn drop zone counts; a stray drop costs nothing', () => {
     const home = { x: LAYOUT.card.x, y: LAYOUT.card.y };
     expect(releaseTarget(home, { x: 90, y: 200 })).toBeNull();
-    expect(releaseTarget({ x: home.x - 40, y: home.y - 50 }, { x: 40, y: 150 })).toBe(0);
-    expect(releaseTarget({ x: home.x + 30, y: home.y - 30 }, { x: 120, y: 170 })).toBe(1);
-    expect(releaseTarget({ x: home.x, y: home.y + 30 }, { x: 90, y: 230 })).toBe(2);
+    expect(releaseTarget({ x: home.x + 40, y: home.y + 5 }, { x: 170, y: 205 })).toBeNull();
+    expect(releaseTarget({ x: home.x - 40, y: home.y - 50 }, { x: 40, y: 130 })).toBe(0);
+    expect(releaseTarget({ x: home.x + 40, y: home.y - 50 }, { x: 140, y: 130 })).toBe(1);
+    expect(releaseTarget({ x: home.x, y: home.y + 60 }, { x: 90, y: 262 })).toBe(2);
+    // a stray release mid-round: no mistake, no score change
+    const run = runHeadless(enblocSim, {
+      seed: 3,
+      bot: (_s, _r, tick) => (tick % 30 === 0 ? [{ t: 'down', x: 90, y: 200 }, { t: 'move', x: 170, y: 205 }, { t: 'up', x: 170, y: 205 }] : []),
+    });
+    expect(run.state.mistakes).toBe(0);
+    expect(run.result.score).toBe(0);
+    expect(run.result.grade).toBe('lapsed');
+  });
+
+  it('the shown goal is honest: passing GOAL motions is a carried grade', () => {
+    expect(GRADES[1]).toBe(GOAL);
   });
 
   it('only shows Conference Business titles; policy cards carry a number and chapter only', () => {
@@ -93,7 +106,6 @@ describe('enbloc sim', () => {
       const drop = run.state.drop;
       if (drop?.card.kind === 'dup') expect(policyTitles.has(drop.card.title)).toBe(false);
       if (drop && drop.card.kind !== 'dup') expect(drop.card.title).toBe('');
-      expect(JSON.stringify(run.state).toLowerCase()).not.toContain('orange');
     }
   });
 

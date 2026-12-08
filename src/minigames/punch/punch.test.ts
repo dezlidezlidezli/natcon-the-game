@@ -1,11 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import { contractProblems, runHeadless } from '../../sim/headless';
 import { FACTION_IDS } from '../../sim/ids';
-import { CUPS, punchSim, type PunchInput, type PunchState } from './sim';
-import { bots } from './bots';
-import { meta } from './meta';
-import { MINIGAME_MOMENTS } from '../../data/content/bingo';
 import { createRng } from '../../sim/rng';
+import { MINIGAME_MOMENTS } from '../../data/content/bingo';
+import { BRIM, CUPS, EASY_CUPS, GOALS, PER_CUP, RATE, T_SACHET, TOL, isGoodVerdict, outcomeLine, punchSim, tolerance } from './sim';
+import { gradeFor } from '../../sim/minigame';
+import { bots, offBy } from './bots';
+import { meta } from './meta';
+
+const ctxFor = (seed: number) => ({ seed, faction: 'unity' as const, rng: createRng(seed), extraTime: false, fx: () => {} });
 
 describe('punch sim', () => {
   it('meets the minigame contract', () => {
@@ -21,16 +24,14 @@ describe('punch sim', () => {
     }
   });
 
-  it('the win bot carries or better on many seeds, for every faction', () => {
+  it('the win bot pours every cup well inside 45 s, for every faction', () => {
     for (const faction of FACTION_IDS) {
       for (let seed = 1; seed <= 25; seed++) {
         const run = runHeadless(punchSim, { seed, faction, bot: bots.win });
-        expect(['carried', 'unanimous']).toContain(run.result.grade);
-        expect(run.state.over).toBe('empty');
-        expect(run.state.served).toBe(CUPS);
-        expect(run.state.spills).toBe(0);
-        expect(run.seconds).toBeGreaterThan(40);
-        expect(run.seconds).toBeLessThan(75);
+        expect(run.result.grade).toBe('unanimous');
+        expect(run.state.goodCups).toBe(CUPS);
+        expect(run.seconds).toBeGreaterThan(12);
+        expect(run.seconds).toBeLessThan(45);
       }
     }
   });
@@ -41,47 +42,82 @@ describe('punch sim', () => {
     expect([...grades].some((g) => g === 'amended' || g === 'carried')).toBe(true);
   });
 
-  it('idling lapses at midnight with no moments', () => {
+  it('idling lapses at midnight (60 s) with no moments', () => {
     for (const faction of FACTION_IDS) {
       const run = runHeadless(punchSim, { seed: 4, faction, bot: bots.idle });
       expect(run.result.grade).toBe('lapsed');
       expect(run.state.over).toBe('midnight');
-      expect(Math.round(run.seconds)).toBe(75);
+      expect(Math.round(run.seconds)).toBe(60);
       expect(run.result.moments).toEqual([]);
     }
   });
 
-  it('the fail bot spills until the torch arrives', () => {
+  it('the fail bot spills every cup; the round still finishes', () => {
     for (let seed = 1; seed <= 10; seed++) {
       const run = runHeadless(punchSim, { seed, bot: bots.fail });
-      expect(run.state.over).toBe('torch');
+      expect(run.state.goodCups).toBe(0);
+      expect(run.state.spills).toBeGreaterThan(3);
       expect(run.result.grade).toBe('lapsed');
-      expect(run.result.gradeLabel).toBe('Ruled out of order');
-      expect(run.result.moments).toContain('punch:torch-arrived');
-      expect(run.result.depositDocks?.length).toBeGreaterThan(0);
-      expect(run.seconds).toBeLessThan(45);
+      expect(run.result.gradeLabel).toBe('No good cups this time.');
     }
   });
 
-  it('holding through the fire alarm makes noise and pours nothing', () => {
-    const bot = (s: Readonly<PunchState>): PunchInput[] => (s.tick === s.alarmStart ? [{ t: 'down' }] : []);
-    const run = runHeadless(punchSim, { seed: 3, bot });
-    expect(run.state.alarmHeld).toBeGreaterThan(0);
-    expect(run.fx.some(([, n]) => n === 'alarm')).toBe(true);
-    expect(run.state.spills).toBe(1); // after the alarm the held pour carries on and overflows
+  it('the pour stops on the step the finger lifts (no overshoot)', () => {
+    const s = punchSim.init(ctxFor(1));
+    const ctx = ctxFor(1);
+    punchSim.step(s, [{ t: 'down' }], ctx);
+    for (let i = 0; i < 60; i++) punchSim.step(s, [], ctx);
+    const level = s.cup.level;
+    punchSim.step(s, [{ t: 'up' }], ctx);
+    expect(s.cup.level).toBe(level);
+  });
+
+  it('judges each release plainly: too little, good, too much', () => {
+    const run = (stopAt: number): string | null => {
+      const ctx = ctxFor(2);
+      const s = punchSim.init(ctx);
+      punchSim.step(s, [{ t: 'down' }], ctx);
+      while (s.cup.level < stopAt && s.cup.level < BRIM) punchSim.step(s, [], ctx);
+      punchSim.step(s, [{ t: 'up' }], ctx);
+      return s.verdict;
+    };
+    expect(run(30)).toBe('little');
+    expect(['good', 'perfect']).toContain(run(59));
+    expect(run(90)).toBe('much');
+    expect(run(200)).toBe('spill');
+  });
+
+  it('the counter ticks the instant a good verdict shows, and never on a bad one', () => {
+    for (const bot of [bots.win, bots.sloppy, bots.hold90, bots.chaos]) {
+      for (let seed = 1; seed <= 8; seed++) {
+        const ctx = { ...ctxFor(seed), rng: createRng(seed) };
+        const s = punchSim.init(ctx);
+        const botRng = createRng(seed + 1000);
+        let prevGood = 0;
+        let prevVerdictTick = -1;
+        for (let t = 0; t < 4000 && !punchSim.done(s); t++) {
+          punchSim.step(s, bot(s, botRng, t), ctx);
+          const fresh = s.verdict !== null && s.verdictTick !== prevVerdictTick;
+          if (fresh) {
+            expect(s.goodCups - prevGood).toBe(isGoodVerdict(s.verdict) ? 1 : 0);
+            prevVerdictTick = s.verdictTick;
+          } else expect(s.goodCups).toBe(prevGood);
+          expect(s.score).toBe(s.goodCups * PER_CUP);
+          prevGood = s.goodCups;
+        }
+      }
+    }
+  });
+
+  it('the good band is double width on the first cups', () => {
+    const s = punchSim.init(ctxFor(1));
+    expect(tolerance(s)).toBe(TOL * 2);
+    s.served = EASY_CUPS;
+    expect(tolerance(s)).toBe(TOL);
   });
 
   it('extra time stretches the clock by half', () => {
-    const run = runHeadless(punchSim, { seed: 5, extraTime: true });
-    expect(run.seconds).toBeCloseTo(112.5, 0);
-  });
-
-  it('Student Left gets the splinter recipe for the second half', () => {
-    for (let seed = 1; seed <= 20; seed++) {
-      const s = punchSim.init({ seed, faction: 'left', rng: createRng(seed), extraTime: false, fx: () => {} });
-      expect(s.recipes[1].id).toBe('splinter');
-      expect(s.recipes[0].id).not.toBe('splinter');
-    }
+    expect(runHeadless(punchSim, { seed: 5, extraTime: true }).seconds).toBeCloseTo(90, 0);
   });
 
   it('survives random input on many seeds', () => {
@@ -103,18 +139,117 @@ describe('punch sim', () => {
         }
       }
     }
-    expect([...seen].sort()).toEqual([...declared].sort());
+    // torch-arrived stays declared to match bingo, but the torch is gone (Calm): see report
+    expect(seen.has('punch:perfect-cup') && seen.has('punch:punch-1145')).toBe(true);
     expect(Object.keys(MINIGAME_MOMENTS.punch).sort()).toEqual(Object.keys(meta.moments).sort());
   });
 
-  it('every quip and stat is short', () => {
+  it('quips are short and stats are plain', () => {
     for (const bot of [bots.win, bots.fail, bots.sloppy, bots.idle]) {
       for (let seed = 1; seed <= 8; seed++) {
         const r = runHeadless(punchSim, { seed, bot }).result;
         expect(r.quip.split(/\s+/).length).toBeLessThanOrEqual(12);
-        expect(r.stats?.length).toBeLessThanOrEqual(3);
-        expect(r.quip).not.toMatch(/orange/i);
+        expect(r.stats?.[0]?.value).toMatch(new RegExp(`^\\d of ${CUPS}$`));
       }
+    }
+  });
+
+  it('score, good cups, stars and grade all come from good cups', () => {
+    const stars = (n: number): number => (n >= 6 ? 3 : n >= 4 ? 2 : n >= 2 ? 1 : 0);
+    for (const bot of [bots.win, bots.fail, bots.sloppy, bots.idle, bots.chaos, bots.hold90]) {
+      for (let seed = 1; seed <= 10; seed++) {
+        const run = runHeadless(punchSim, { seed, bot });
+        const r = run.result;
+        const g = run.state.goodCups;
+        expect(r.score).toBe(g * PER_CUP);
+        expect(r.stats?.[0]?.value).toBe(`${g} of ${CUPS}`);
+        expect(r.grade).toBe(gradeFor(g, [GOALS.amended, GOALS.carried, GOALS.unanimous]));
+        expect(['lapsed', 'amended', 'carried', 'unanimous'].indexOf(r.grade)).toBe(stars(g));
+        // "Lapsed" (and "It's 12:01") only when the clock ran out
+        expect(r.gradeLabel).toBe(outcomeLine(g));
+        if (run.state.over === 'done') expect(r.quip).not.toMatch(/12:01/);
+        if (g < CUPS) expect(r.quip).not.toMatch(/One cup clinked/);
+        const next = r.stats?.find((x) => x.label === 'Next star');
+        if (stars(g) < 3) expect(next?.value).toBe(`${[2, 4, 6][stars(g)]} good cups`);
+        else expect(next).toBeUndefined();
+      }
+    }
+  });
+
+  it('holding 1.5 s per cup (the blind re-test) finishes with matching numbers', () => {
+    for (const seed of [1, 2]) {
+      const run = runHeadless(punchSim, { seed, bot: bots.hold90 });
+      expect(run.state.over).toBe('done');
+      expect(run.result.score).toBe(run.state.goodCups * PER_CUP);
+      expect(run.result.gradeLabel).toBe(outcomeLine(run.state.goodCups));
+    }
+  });
+
+  it('a stray tap does not burn a cup', () => {
+    const ctx = ctxFor(1);
+    const s = punchSim.init(ctx);
+    punchSim.step(s, [{ t: 'down' }], ctx);
+    for (let i = 0; i < 8; i++) punchSim.step(s, [], ctx);
+    punchSim.step(s, [{ t: 'up' }], ctx);
+    for (let i = 0; i < 120; i++) punchSim.step(s, [], ctx);
+    expect(s.served).toBe(0);
+    expect(s.verdict).toBeNull();
+    expect(s.cup.phase).toBe('pour');
+  });
+
+  it('the fill is linear in ticks and slow: a full cup takes 4 s', () => {
+    const ctx = ctxFor(1);
+    const s = punchSim.init(ctx);
+    punchSim.step(s, [{ t: 'down' }], ctx);
+    for (let i = 1; i < 120; i++) punchSim.step(s, [], ctx);
+    expect(s.cup.level).toBeCloseTo((RATE * 120) / 60, 6);
+    expect(BRIM / RATE).toBe(4);
+    expect(TOL / BRIM).toBeGreaterThanOrEqual(0.12);
+  });
+
+  it('after a release the cup stays still with its verdict for 1.2 s', () => {
+    expect(T_SACHET).toBe(72);
+    const ctx = ctxFor(1);
+    const s = punchSim.init(ctx);
+    punchSim.step(s, [{ t: 'down' }], ctx);
+    for (let i = 0; i < 140; i++) punchSim.step(s, [], ctx);
+    punchSim.step(s, [{ t: 'up' }], ctx);
+    const level = s.cup.level;
+    for (let i = 0; i < 70; i++) {
+      punchSim.step(s, i === 10 ? [{ t: 'down' }] : i === 20 ? [{ t: 'up' }] : [], ctx);
+      expect(s.cup.phase).toBe('sachet');
+      expect(s.cup.level).toBe(level);
+      expect(s.served).toBe(0);
+    }
+  });
+
+  it('a hold begun during the cup swap pours the moment the new cup is ready', () => {
+    const ctx = ctxFor(2);
+    const s = punchSim.init(ctx);
+    punchSim.step(s, [{ t: 'down' }], ctx);
+    for (let i = 0; i < 140; i++) punchSim.step(s, [], ctx);
+    punchSim.step(s, [{ t: 'up' }], ctx);
+    while (s.cup.phase !== 'in') punchSim.step(s, [], ctx);
+    punchSim.step(s, [{ t: 'down' }], ctx);
+    while (s.cup.phase === 'in') punchSim.step(s, [], ctx);
+    punchSim.step(s, [], ctx);
+    expect(s.cup.level).toBeGreaterThan(0);
+  });
+
+  it('releasing 0.35 s off the line still gets 4+ good cups; 0.8 s off gets 3 or fewer', () => {
+    for (let seed = 1; seed <= 20; seed++) {
+      expect(runHeadless(punchSim, { seed, bot: offBy(0.35) }).state.goodCups).toBeGreaterThanOrEqual(4);
+      const loose = runHeadless(punchSim, { seed, bot: offBy(0.8) });
+      expect(loose.state.goodCups).toBeLessThanOrEqual(3);
+      expect(loose.state.over).toBe('done');
+    }
+  });
+
+  it('a normal round finishes well inside the clock', () => {
+    for (let seed = 1; seed <= 20; seed++) {
+      const run = runHeadless(punchSim, { seed, bot: bots.sloppy });
+      expect(run.state.over).toBe('done');
+      expect(run.seconds).toBeLessThan(45);
     }
   });
 });

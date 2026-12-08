@@ -3,41 +3,45 @@
  * A bot sees the state and returns this step's inputs.
  */
 import type { Bot } from '../../sim/minigame';
-import { alarmOn, targetLine, type PunchInput, type PunchState } from './sim';
+import { RATE, targetLine, type PunchInput, type PunchState } from './sim';
 
 type B = Bot<PunchState, PunchInput>;
 const DOWN: PunchInput[] = [{ t: 'down' }];
 const UP: PunchInput[] = [{ t: 'up' }];
 
-/** Plays well: pours to the line (a human-ish beat before each pour), lets go for the alarm. */
-export const win: B = (s, rng, tick) => {
-  const c = s.cup;
-  if (alarmOn(s)) return s.holding ? UP : [];
-  if (c.phase !== 'pour') return s.holding ? UP : [];
-  if (!s.holding) return tick % 9 === 0 ? DOWN : [];
-  // Let go just before the line: the pour adds one more step after the release is read.
-  const lead = 0.25 + rng.next() * 0.3;
-  return c.level >= targetLine(s) - lead ? UP : [];
-};
+/** Holds to pour and lets go when the level reaches `aim` px past the line. */
+function pourTo(s: Readonly<PunchState>, tick: number, aim: number, pace: number): PunchInput[] {
+  if (s.cup.phase !== 'pour') return s.holding ? UP : [];
+  if (!s.holding) return tick % pace === 0 ? DOWN : [];
+  return s.cup.level >= targetLine(s) + aim ? UP : [];
+}
 
-/** A middling player: lets go a little late or early, sometimes off the line. */
-export const sloppy: B = (s, rng, tick) => {
-  const c = s.cup;
-  if (alarmOn(s)) return s.holding ? UP : [];
-  if (c.phase !== 'pour') return s.holding ? UP : [];
-  if (!s.holding) return tick % 14 === 0 ? DOWN : [];
-  // One aim per pour (from the cup count, so it is stable while the finger is down).
-  const k = (s.served * 2 + c.part + s.spills * 5 + s.quipRoll) % 7;
-  const aim = [-1, 2, 5, 0, 7, 3, -2][k] as number;
-  void rng;
-  return c.level >= targetLine(s) + aim ? UP : [];
-};
+/** Plays well: lets go just before the line (a human-ish beat before each pour). */
+export const win: B = (s, rng, tick) => pourTo(s, tick, -(0.2 + rng.next() * 0.3), 30);
 
-/** Plays badly: holds the pour down until the cup overflows, every cup. The torch comes. */
+/** A middling player: one fixed aim per cup, some off the line. */
+export const sloppy: B = (s, _rng, tick) => pourTo(s, tick, [-4, 20, 6, -18, 2, 15][(s.served + s.quipRoll) % 6] as number, 14);
+
+/** Plays badly: holds the pour until the cup overflows, every cup. */
 export const fail: B = (s) => {
   if (s.needRelease) return s.holding ? UP : [];
   return s.holding ? [] : DOWN;
 };
+
+/** The blind re-tester: holds about 1.5 s of pour for every cup, whatever the line. */
+export const hold90: B = (s, _rng, tick) => {
+  if (s.cup.phase !== 'pour') return [];
+  if (!s.holding) return tick % 20 === 0 ? DOWN : [];
+  return s.cup.level >= RATE * 1.5 ? UP : [];
+};
+
+/** A player whose release is off by `seconds`, early or late (the sign varies per cup and seed). */
+export function offBy(seconds: number): B {
+  return (s, _rng, tick) => {
+    const sign = ((s.served * 7 + s.quipRoll) >> 1) % 2 ? 1 : -1;
+    return pourTo(s, tick, sign * seconds * RATE, 20);
+  };
+}
 
 /** Does nothing at all: lapses at midnight. */
 export const idle: B = () => [];
@@ -45,4 +49,4 @@ export const idle: B = () => [];
 /** Random flailing: presses and lets go at random. Used to check the sim never throws or hangs. */
 export const chaos: B = (_s, rng) => (rng.chance(0.06) ? (rng.chance(0.5) ? DOWN : UP) : []);
 
-export const bots = { win, sloppy, fail, idle, chaos };
+export const bots = { win, sloppy, fail, idle, chaos, hold90 };
