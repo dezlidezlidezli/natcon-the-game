@@ -44,6 +44,8 @@ const CAM_OFF = new THREE.Vector3(0, 17.5, 21.8);
 const ZOOM = 1.22;
 const LEAD = 1.2;
 /** Dev/e2e only: `?hubslow=0.15` slows hub time so cutscenes can be captured frame by frame. */
+/** Dev/e2e only: `?hubcam=smooth` turns the texel-stepped camera off (for A/B flicker runs). */
+const CAM_STEPPED = new URLSearchParams(location.search).get('hubcam') !== 'smooth';
 const TIME_SCALE = Math.max(0.02, Math.min(1, Number(new URLSearchParams(location.search).get('hubslow')) || 1));
 
 const HINT_KEY = 'natcon.hubHintSeen';
@@ -162,19 +164,63 @@ export function startHub(app: App): void {
   // ---------------------------------------------------------------- camera
   const camera = new THREE.PerspectiveCamera(44, 1, 1, 110);
   const cam = { x: P.x, z: P.z - LEAD, zoom: ZOOM };
+  const CAM_LEN = CAM_OFF.length();
+  /** Whole-pixel camera offset from the player, and where the player is drawn (on the pixel lattice). */
+  const camStep = { x: 1e9, z: 1e9 };
+  const cell = { x: 1e9, z: 1e9 };
+  const drawn = { x: P.x, z: P.z };
   const placeCamera = (tx: number, tz: number, zoom: number, dt: number, snap = false): void => {
     const k = snap ? 1 : 1 - Math.exp(-dt * 3);
     cam.x += (tx - cam.x) * k;
     cam.z += (tz - cam.z) * k;
     cam.zoom += (zoom - cam.zoom) * (snap ? 1 : 1 - Math.exp(-dt * 2));
-    camera.position.set(cam.x + CAM_OFF.x * cam.zoom, CAM_OFF.y * cam.zoom, cam.z + CAM_OFF.z * cam.zoom);
-    camera.lookAt(cam.x, 0, cam.z);
+    // Texel-stepped camera. A camera that glides by fractions of a low-res pixel makes every
+    // texture line and thin edge shimmer as it is resampled each frame. Once the zoom is steady the
+    // player is drawn on a lattice of one world-grid pixel (at the focus depth) and the camera keeps
+    // a whole number of pixels from them, so the picture moves in whole pixels and is otherwise
+    // still. The offset has hysteresis so frame-time noise cannot make it hop back and forth.
+    let fx = cam.x;
+    let fz = cam.z;
+    let px = P.x;
+    let pz = P.z;
+    if (CAM_STEPPED && Math.abs(zoom - cam.zoom) < 0.004 && !snap) {
+      const qx = (CAM_LEN * cam.zoom * Math.tan((camera.fov * Math.PI) / 360)) / (app.pipeline.H / 2);
+      const qz = (qx * CAM_LEN) / CAM_OFF.y;
+      // (the player's own lattice cell has hysteresis too: rubbing along a wall must not hop the world)
+      const movedX = Math.abs(P.x / qx - cell.x) > 0.62;
+      const movedZ = Math.abs(P.z / qz - cell.z) > 0.62;
+      if (movedX) cell.x = Math.round(P.x / qx);
+      if (movedZ) cell.z = Math.round(P.z / qz);
+      px = cell.x * qx;
+      pz = cell.z * qz;
+      // The offset changes together with a player step where it can (the two then cancel instead
+      // of the world stepping forward and straight back), or alone once it is well over a pixel out.
+      const vx = (cam.x - P.x) / qx;
+      const vz = (cam.z - P.z) / qz;
+      if (Math.abs(vx - camStep.x) > (movedX ? 0.5 : 1.25)) camStep.x = Math.round(vx);
+      if (Math.abs(vz - camStep.z) > (movedZ ? 0.5 : 1.25)) camStep.z = Math.round(vz);
+      fx = px + camStep.x * qx;
+      fz = pz + camStep.z * qz;
+    } else {
+      camStep.x = camStep.z = 1e9;
+      cell.x = cell.z = 1e9;
+    }
+    drawn.x = px;
+    drawn.z = pz;
+    camera.position.set(fx + CAM_OFF.x * cam.zoom, CAM_OFF.y * cam.zoom, fz + CAM_OFF.z * cam.zoom);
+    camera.lookAt(fx, 0, fz);
     // Depth precision goes with 1 / near: keep near as far out as the zoom allows (nothing on
     // screen is closer than about a third of the camera distance) and far just past the fog.
     const near = Math.max(1, Math.round(cam.zoom * 8) / 2);
-    if (near !== camera.near) {
+    // fog and far plane follow the zoom: nothing past the top of the screen is drawn
+    const far = Math.round(cam.zoom * 60);
+    if (near !== camera.near || far !== camera.far) {
       camera.near = near;
+      camera.far = far;
       camera.updateProjectionMatrix();
+      const fog = scene.fog as THREE.Fog;
+      fog.near = far * 0.55;
+      fog.far = far - 2;
     }
   };
   placeCamera(P.x, P.z - LEAD, ZOOM, 0, true);
@@ -478,7 +524,8 @@ export function startHub(app: App): void {
       const m = o as THREE.Mesh;
       if (!m.isMesh) continue;
       const g = m.geometry.type;
-      if (g === 'OctahedronGeometry' || g === 'ShapeGeometry') m.visible = false;
+      // ring only: no gem, chevrons or fill disc (one draw call per door on the ground)
+      if (g === 'OctahedronGeometry' || g === 'ShapeGeometry' || g === 'CircleGeometry') m.visible = false;
       else if (g === 'CylinderGeometry') {
         m.visible = target;
         (m.material as THREE.MeshBasicMaterial).opacity = 0.16;
@@ -523,6 +570,7 @@ export function startHub(app: App): void {
     let best: Speaker | null = null;
     let bd = Infinity;
     for (const sp of speakersFor(npcs, voices)) {
+      if (sp.npc && !sp.npc.ch.root.visible) continue; // only NPCs that are drawn speak
       const d = Math.hypot(sp.x - P.x, sp.z - P.z);
       const range = sp.npc ? 4.4 : voices.find((v) => v.anchor === sp.anchor)?.def.near ?? 3;
       if (d > range) continue;
@@ -566,7 +614,6 @@ export function startHub(app: App): void {
     ];
   }
 
-  const signSeen = new Map<object, number>();
 
   /** HUD areas (chips, buttons, door card, hint, stick) in tag-layer pixels: labels keep out of them. */
   function hudObstacles(): { x: number; y: number; w: number; h: number }[] {
@@ -660,9 +707,8 @@ export function startHub(app: App): void {
       const best = sv.best[id];
       const g = bestGrade(id);
       const gl = g ? (g === 'amended' ? 'Amended' : g[0]!.toUpperCase() + g.slice(1)) : '';
-      const line2 = !built ? 'Opening soon' : best !== undefined ? `Best ${best}${gl ? ` · ${gl}` : ''}` : DOOR_CARD.noBest;
       // small and quiet: one line, only right by the door
-      const txt = `${label(id)}${(sv.plays[id] ?? 0) > 0 ? ' ✓' : ''} · ${built ? (best !== undefined ? line2 : 'Walk in') : 'Opening soon'}`;
+      const txt = `${label(id)} · ${!built ? 'Soon' : gl || (best !== undefined ? `Best ${best}` : 'New')}`;
       const w = Math.min(s.w, textWidth(txt) + 12);
       const r = { x: Math.floor(s.x + (s.w - w) / 2), y: s.y + s.h - (hintOn ? 70 : 22), w, h: 16 };
       panel(c, r, PAL.paper, { hi: PAL.path[3], lo: PAL.path[1] });
@@ -694,12 +740,62 @@ export function startHub(app: App): void {
     c.restore();
   }
 
+  // ---------------------------------------------------------------- NPC budget
+  /** At most NPC_MAX characters drawn, only within NPC_NEAR m; they switch only while off screen. */
+  const NPC_MAX = 6;
+  const NPC_NEAR = 18;
+  const npcMoved = new Map<Npc, number>();
+  const npcV = new THREE.Vector3();
+  const npcLast = { x: 1e9, z: 1e9 };
+  const offScreen = (n: Npc): boolean => {
+    npcV.set(n.x, 1, n.z).project(camera);
+    return Math.abs(npcV.x) > 1.15 || npcV.y > 1.25 || npcV.y < -1.15;
+  };
+  function cullNpcs(): void {
+    const jump = Math.hypot(P.x - npcLast.x, P.z - npcLast.z) > 6;
+    npcLast.x = P.x;
+    npcLast.z = P.z;
+    if (jump) {
+      // a fresh view (start, teleport, back from a game): the nearest few, no fading needed
+      let k = 0;
+      const order = [...npcs].sort((a, b) => Math.hypot(a.x - P.x, a.z - P.z) - Math.hypot(b.x - P.x, b.z - P.z));
+      for (const n of order) {
+        const on = k < NPC_MAX && Math.hypot(n.x - P.x, n.z - P.z) < NPC_NEAR;
+        n.ch.root.visible = on;
+        if (on) {
+          k++;
+          n.ch.update(clock + n.def.seed * 0.37, 0);
+        }
+      }
+      return;
+    }
+    let shown = 0;
+    for (const n of npcs) if (n.ch.root.visible) shown++;
+    for (const n of npcs) {
+      const want = Math.hypot(n.x - P.x, n.z - P.z) < NPC_NEAR;
+      if (want === n.ch.root.visible || (want && shown >= NPC_MAX) || !offScreen(n)) continue;
+      n.ch.root.visible = want;
+      shown += want ? 1 : -1;
+      if (want) n.ch.update(clock + n.def.seed * 0.37, n.speed);
+    }
+  }
+
+  // ---------------------------------------------------------------- ?probe=1 perf readout (dev)
+  const perf = { calls: 0, tris: 0, ms: 16.7, maxCalls: 0, maxTris: 0 };
+  const probeEl = new URLSearchParams(location.search).get('probe') === '1' ? document.createElement('div') : null;
+  if (probeEl) {
+    probeEl.style.cssText = 'position:fixed;left:4px;bottom:4px;z-index:60;font:11px monospace;color:#fff;background:rgba(0,0,0,.7);padding:2px 4px;pointer-events:none';
+    document.body.appendChild(probeEl);
+  }
+  let probeT = 0;
+
   // ---------------------------------------------------------------- the scene
   const hub: AppScene = {
     usesGl: true,
     tick(now) {
       const real = now / 1000;
       const dt = last ? Math.min(0.05, real - last) * TIME_SCALE : 0;
+      if (last) perf.ms += ((real - last) * 1000 - perf.ms) * 0.05;
       last = real;
       clock += dt;
       const t = clock;
@@ -884,7 +980,13 @@ export function startHub(app: App): void {
       me.root.rotation.y = Math.round(showH / (Math.PI / 4)) * (Math.PI / 4);
       me.root.visible = !hidden && mode !== 'busy';
       me.update(t, P.speed);
-      for (const n of npcs) n.ch.update(t + n.def.seed * 0.37, n.speed); // out of step: no group animates together
+      cullNpcs();
+      for (const n of npcs) {
+        // only walking characters animate: a standing NPC settles for half a second, then holds still
+        if (!n.ch.root.visible) continue;
+        if (n.speed > 0.05) npcMoved.set(n, t);
+        if (t - (npcMoved.get(n) ?? -9) < 0.5) n.ch.update(t + n.def.seed * 0.37, n.speed); // out of step
+      }
       ring.visible = me.root.visible && mode !== 'title' && mode !== 'setup';
       ring.position.set(P.x, 0.125, P.z);
       if (mode === 'walk') visit.pos = { x: P.x, z: P.z, h: P.h };
@@ -912,8 +1014,20 @@ export function startHub(app: App): void {
         camTZ = P.z + (app.frame.ui.H / app.frame.ui.W > 2 ? 2.6 : 1.7);
       }
       placeCamera(camTX, camTZ, zoom, dt);
+      me.root.position.set(drawn.x, 0, drawn.z);
+      ring.position.set(drawn.x, 0.125, drawn.z);
       updateFaders();
       app.pipeline.render(scene, camera);
+      perf.calls = app.pipeline.perf.calls;
+      perf.tris = app.pipeline.perf.tris;
+      if (mode === 'walk') {
+        perf.maxCalls = Math.max(perf.maxCalls, perf.calls);
+        perf.maxTris = Math.max(perf.maxTris, perf.tris);
+      }
+      if (probeEl && real - probeT > 0.25) {
+        probeT = real;
+        probeEl.textContent = `calls ${perf.calls} tris ${perf.tris} ${perf.ms.toFixed(1)}ms`;
+      }
 
       // ---- guide (always on)
       if (mode === 'walk') {
@@ -930,33 +1044,38 @@ export function startHub(app: App): void {
       // ---- labels on the world grid
       const labels: Label[] = [];
       if (mode !== 'setup' && mode !== 'title') {
+        // area names live on the map only; the one exception is a small scenery post right beside
+        // the player (at most one in view)
+        let post: { s: (typeof world.signs)[number]; d: number } | null = null;
         for (const s of world.signs) {
+          if (s.style !== 'post') continue;
           s.anchor.getWorldPosition(tmpV);
-          // one label per door: a door's own wall sign replaces building / gate signs beside it
-          if (DOORS.some((d) => Math.abs(tmpV.x - d.x) < 6 && Math.abs(tmpV.z - (d.z - d.nz * 1.7)) < 4)) continue;
-          const near = Math.hypot(tmpV.x - P.x, tmpV.z - P.z) < 9;
-          const since = signSeen.get(s);
-          if (!near) {
-            if (since !== undefined && t - since > 4) signSeen.delete(s);
-            continue;
-          }
-          if (since === undefined) signSeen.set(s, t);
-          else if (t - since > 3) continue;
-          labels.push({ kind: s.style === 'post' ? 'post' : 'sign', anchor: s.anchor, text: s.text, prio: s.style === 'post' ? 8 : 10 });
+          const dd = Math.hypot(tmpV.x - P.x, tmpV.z - P.z);
+          if (dd < 4.5 && (!post || dd < post.d)) post = { s, d: dd };
         }
+        if (post && !bubble) labels.push({ kind: 'post', anchor: post.s.anchor, text: post.s.text, prio: 8 });
         const sv = loadSave();
+        // only the nearest door within ~12 m shows its name on its board; within the door card's
+        // range (4 m) the card says it instead
+        let nearest: string | null = null;
+        let nearD = 12;
         for (const [id, h] of world.doors) {
           const d = Math.hypot(h.def.x - P.x, h.def.z - P.z);
-          if (d > 26) continue;
+          if (d < nearD) {
+            nearD = d;
+            nearest = id;
+          }
+        }
+        if (mode === 'walk' && nearD < 4) nearest = null;
+        for (const [id, h] of world.doors) {
+          if (id !== nearest) continue;
           const played = (sv.plays[id] ?? 0) > 0;
           const soon = !isBuilt(id);
           // fixed priority (door order), so labels never swap places from frame to frame
           const order = DOOR_ORDER.indexOf(id);
           labels.push({ kind: 'door', anchor: h.tagAnchor, text: soon ? `${label(id)} · SOON` : played ? `${label(id)} ✓` : label(id), prio: 70 - order, dim: soon });
         }
-        // an NPC's name tag shows only while it is speaking
-        const speaking = bubble ? npcs.find((n) => n.ch.anchor === bubble!.anchor) : undefined;
-        if (speaking?.ch.tag) labels.push({ kind: 'name', anchor: speaking.ch.anchor, text: speaking.ch.tag.text, tag: speaking.ch.tag, prio: 20 });
+        // no NPC faction tags: the one bubble sits on its speaker
         if (bubble) labels.push({ kind: 'bubble', anchor: bubble.anchor, text: bubble.text, prio: 100 });
       }
       if (mode === 'walk' && guidePath.length) {
@@ -991,6 +1110,7 @@ export function startHub(app: App): void {
       me.dispose();
       for (const n of npcs) n.ch.dispose();
       world.dispose();
+      probeEl?.remove();
       app.ui.setExtraHits([]);
     },
   };
@@ -998,7 +1118,8 @@ export function startHub(app: App): void {
   // toasts sit below the Numbers / Deposit / guide chips
   app.ui.toastTop = 20;
   (window as unknown as { __natconHub?: unknown }).__natconHub = {
-    state: () => ({ x: P.x, z: P.z, mode, screen: !!screen, modal: app.ui.modalOpen, walked: visit.walked, guide: visit.guide ?? autoGuide, clock }),
+    perf: () => ({ ...perf }),
+    state: () => ({ camX: camera.position.x, camZ: camera.position.z, drawnX: drawn.x, drawnZ: drawn.z, x: P.x, z: P.z, mode, screen: !!screen, modal: app.ui.modalOpen, walked: visit.walked, guide: visit.guide ?? autoGuide, clock }),
     tp: (x: number, z: number) => {
       const r = resolve(x, z);
       P.x = r.x;

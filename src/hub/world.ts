@@ -13,9 +13,10 @@ import {
 import type { MinigameId } from '../sim/ids';
 import { INK, PAL, hex } from '../view/render/palette';
 import { LowResPipeline, OUTLINE } from '../view/render/pipeline';
-import { TEX, GROUND, animateWater, bench, blobShadow as baseShadow, doorMarker, noticeboard, propId, type DoorMarker } from '../view/render/props';
+import { TEX, GROUND, bench, blobShadow as baseShadow, doorMarker, noticeboard, propId, type DoorMarker } from '../view/render/props';
 import { col, flat, proud, step } from '../view/render/materials';
 import { boxWorldUV, decalTex, px, rect, worldTex } from '../view/render/textures';
+import { FadeBoxes, bakeLocal, bakeStatic } from './bake';
 
 export interface DoorHandle {
   def: DoorDef;
@@ -142,7 +143,7 @@ const TX = {
 const ground = (mat: THREE.Material, x0: number, z0: number, x1: number, z1: number, y: number, tag?: { id: number; prio: number }): THREE.Mesh => {
   const w = x1 - x0;
   const d = z1 - z0;
-  const geo = new THREE.PlaneGeometry(w, d, Math.max(1, Math.ceil(w / 6)), Math.max(1, Math.ceil(d / 6)));
+  const geo = new THREE.PlaneGeometry(w, d, Math.max(1, Math.ceil(w / 12)), Math.max(1, Math.ceil(d / 12)));
   const uv = geo.attributes.uv as THREE.BufferAttribute;
   const pos = geo.attributes.position as THREE.BufferAttribute;
   for (let i = 0; i < uv.count; i++) uv.setXY(i, pos.getX(i) + x0 + w / 2, pos.getY(i) - (z0 + d / 2));
@@ -195,44 +196,8 @@ function addBox(parent: THREE.Object3D, w: number, h: number, d: number, m: THRE
   return b;
 }
 
-/** Make every material under `root` its own instance so it can fade alone. */
-const FADE_GLSL = 'if (uFade > 0.5 && mod(floor(gl_FragCoord.x) + floor(gl_FragCoord.y), 2.0) > 0.5) discard;';
-
-/** Clone a subtree's materials so it can fade alone (a pixel checkerboard screen-door). */
-function ownMaterials(root: THREE.Object3D, fade: { value: number }): THREE.Material[] {
-  const out: THREE.Material[] = [];
-  const seen = new Map<THREE.Material, THREE.Material>();
-  root.traverse((o) => {
-    const m = o as THREE.Mesh;
-    if (!m.isMesh) return;
-    const swap = (mm: THREE.Material): THREE.Material => {
-      let c = seen.get(mm);
-      if (!c) {
-        c = mm.clone();
-        const base = mm.onBeforeCompile.bind(mm);
-        c.onBeforeCompile = (sh, r) => {
-          base(sh, r);
-          sh.uniforms.uFade = fade;
-          sh.fragmentShader = 'uniform float uFade;\n' + sh.fragmentShader.replace('void main() {', 'void main() {\n' + FADE_GLSL);
-        };
-        c.customProgramCacheKey = () => 'hubfade';
-        seen.set(mm, c);
-        out.push(c);
-      }
-      return c;
-    };
-    m.material = Array.isArray(m.material) ? m.material.map(swap) : swap(m.material);
-  });
-  return out;
-}
-
-function makeFader(root: THREE.Object3D, box: { x0: number; x1: number; y1: number; z0: number; z1: number }): Fader {
-  const fade = { value: 0 };
-  ownMaterials(root, fade);
-  const meshes: THREE.Object3D[] = [];
-  root.traverse((o) => {
-    if ((o as THREE.Mesh).isMesh && !o.userData.noMask) meshes.push(o);
-  });
+/** A fader: switches a world-space fade box (see bake.ts) with hysteresis. */
+function makeFader(fade: FadeBoxes, box: { x0: number; x1: number; y1: number; z0: number; z1: number }): Fader {
   let streak = 0;
   const f: Fader = {
     ...box,
@@ -246,10 +211,7 @@ function makeFader(root: THREE.Object3D, box: { x0: number; x1: number; y1: numb
       }
       if (++streak < (on ? 4 : 12)) return;
       streak = 0;
-      f.faded = on;
-      // screen-door checkerboard: stays in the opaque pass, so no sorting tears between faces
-      fade.value = on ? 1 : 0;
-      for (const o of meshes) o.userData.noMask = on;
+      if (fade.set(f, on, box)) f.faded = on;
     },
   };
   return f;
@@ -272,9 +234,9 @@ function tree(seed: number, scale: number, out: Fader[] | null): THREE.Group {
   g.add(trunk);
   const parts: THREE.BufferGeometry[] = [];
   const darks: THREE.BufferGeometry[] = [];
-  const n = 5 + ((r() * 3) | 0);
+  const n = 4 + ((r() * 2) | 0);
   for (let i = 0; i < n; i++) {
-    const geo = new THREE.IcosahedronGeometry(0.8 + r() * 0.6, 0);
+    const geo = new THREE.IcosahedronGeometry(1.0 + r() * 0.6, 0);
     geo.scale(1, 0.62, 1);
     geo.rotateY(r() * 3);
     const a = r() * Math.PI * 2;
@@ -320,7 +282,7 @@ interface BuiltBuilding {
   signAnchor: THREE.Object3D | null;
 }
 
-function buildBuilding(b: BuildingDef): BuiltBuilding {
+function buildBuilding(b: BuildingDef, fade: FadeBoxes): BuiltBuilding {
   const g = new THREE.Group();
   g.position.set(b.x, 0, b.z);
   const wall = wallMat(b);
@@ -358,6 +320,7 @@ function buildBuilding(b: BuildingDef): BuiltBuilding {
     }
   }
   const doors: BuiltBuilding['doors'] = [];
+  const leaves: THREE.Group[] = [];
   for (const d of b.doors) {
     const dg = new THREE.Group();
     if (d.face === 'front') dg.position.set(d.at, 0, b.d / 2);
@@ -371,10 +334,30 @@ function buildBuilding(b: BuildingDef): BuiltBuilding {
     addBox(dg, 2.3, 2.6, 0.2, col(INK), 0, 1.3, 0.1);
     addBox(dg, 2.9, 0.28, 0.3, flat({ color: hex(PAL.marker[2]) }), 0, 2.95, 0.16);
     const leafM = col(PAL.glass[2]);
-    const lf = addBox(dg, 1.15, 2.55, 0.08, leafM, -0.575, 1.28, 0.22);
-    const rt = addBox(dg, 1.15, 2.55, 0.08, leafM, 0.575, 1.28, 0.22);
-    addBox(lf, 0.08, 2.5, 0.1, frame, 0.53, 0, 0.01);
-    addBox(rt, 0.08, 2.5, 0.1, frame, -0.53, 0, 0.01);
+    // each sliding leaf (glass + edge bar) is baked into one mesh after the building is marked
+    const lf = new THREE.Group();
+    const rt = new THREE.Group();
+    lf.position.set(-0.575, 1.28, 0.3);
+    rt.position.set(0.575, 1.28, 0.3);
+    dg.add(lf, rt);
+    addBox(lf, 1.15, 2.55, 0.08, leafM, 0, 0, 0);
+    addBox(rt, 1.15, 2.55, 0.08, leafM, 0, 0, 0);
+    addBox(lf, 0.08, 2.5, 0.12, col(PAL.concrete[3]), 0.53, 0, 0.02);
+    addBox(rt, 0.08, 2.5, 0.12, col(PAL.concrete[3]), -0.53, 0, 0.02);
+    // closed leaves are baked with the building; moving copies appear only while the door opens
+    // (a full-hide box blanks the baked ones meanwhile), so a closed door costs no draw calls
+    const lfM = lf.clone();
+    const rtM = rt.clone();
+    for (const m of [lfM, rtM]) {
+      m.userData.dynamic = true;
+      m.visible = false;
+      dg.add(m);
+      leaves.push(m);
+    }
+    g.updateMatrixWorld(true);
+    const hb = new THREE.Box3().setFromObject(lf).union(new THREE.Box3().setFromObject(rt));
+    const hideBox = { x0: hb.min.x - 0.02, z0: hb.min.z - 0.02, x1: hb.max.x + 0.02, z1: hb.max.z + 0.02, y1: hb.max.y + 0.02 };
+    const hideTag = {};
     if (d.label === 'side') {
       // a separate little porch so the side door reads as its own entrance
       addBox(dg, 3.6, 0.18, 1.6, col(PAL.flyer[2]), 0, 3.35, 0.8);
@@ -388,8 +371,13 @@ function buildBuilding(b: BuildingDef): BuiltBuilding {
       tagAnchor,
       setOpen(k) {
         const e = Math.max(0, Math.min(1, k));
-        lf.position.x = -0.575 - e * 1.05;
-        rt.position.x = 0.575 + e * 1.05;
+        lfM.position.x = -0.575 - e * 1.05;
+        rtM.position.x = 0.575 + e * 1.05;
+        const moving = e > 0.001;
+        if (moving !== lfM.visible) {
+          lfM.visible = rtM.visible = moving;
+          fade.set(hideTag, moving, hideBox, true);
+        }
       },
     });
   }
@@ -407,6 +395,7 @@ function buildBuilding(b: BuildingDef): BuiltBuilding {
     addBox(g, 1.2, 0.5, 0.24, flat({ color: hex(PAL.marker[1]) }), -4.9, 1.7, b.d / 2 + 0.19);
   }
   LowResPipeline.mark(g, propId(), OUTLINE.prop);
+  for (const l of leaves) bakeLocal(l);
   return { root: g, doors, signAnchor };
 }
 
@@ -425,22 +414,15 @@ function doorDressing(d: DoorDef, roofH: number, marker: DoorMarker): { root: TH
   const wz = d.z - d.nz * 1.7;
   root.position.set(wx, 0, wz);
   const boardM = flat({ color: hex(PAL.marker[2]) });
-  const boardEdge = flat({ color: hex(PAL.marker[0]) });
   const glowM = flat({ color: hex(PAL.marker[2]) });
-  const arrowM = flat({ color: hex(PAL.marker[2]) });
   const boardY = d.label === 'side' ? 3.95 : d.building ? 3.55 : 3.75;
   // name board (the 2D tag with the name is drawn on it)
-  addBox(root, 3.4, 1.0, 0.12, boardEdge, 0, boardY, 0.3);
-  addBox(root, 3.2, 0.82, 0.14, boardM, 0, boardY, 0.36);
+  // (one box: the outline pass draws its edge)
+  addBox(root, 3.4, 1.0, 0.14, boardM, 0, boardY, 0.33).userData.noMask = true;
   // beacon column: from just above the board to well above the roof
   const top = Math.max(roofH, 4) + 3.2;
   const colH = top - (boardY + 0.6);
-  const column = addBox(root, 0.16, colH, 0.16, glowM, 0, boardY + 0.6 + colH / 2, 0.5);
-  column.userData.noMask = true;
-  // floating arrow pointing down at the door
-  const arrow = new THREE.Group();
-  arrow.position.set(0, top + 0.9, 0.5);
-  root.add(arrow);
+  // beacon column and the arrow on top of it: one mesh, one draw call
   const s = new THREE.Shape();
   s.moveTo(-0.6, 0.35);
   s.lineTo(-0.22, 0.35);
@@ -451,10 +433,15 @@ function doorDressing(d: DoorDef, roofH: number, marker: DoorMarker): { root: TH
   s.lineTo(0, -0.35);
   s.lineTo(-0.6, 0.35);
   const arrowGeo = new THREE.ExtrudeGeometry(s, { depth: 0.2, bevelEnabled: false });
-  arrowGeo.translate(0, 0, -0.1);
-  const arrowMesh = new THREE.Mesh(arrowGeo, arrowM);
-  arrow.add(arrowMesh);
-  LowResPipeline.mark(arrow, propId(), OUTLINE.prop);
+  arrowGeo.translate(0, top + 0.6, 0.4);
+  const colGeo = new THREE.BoxGeometry(0.16, colH, 0.16);
+  colGeo.translate(0, boardY + 0.6 + colH / 2, 0.5);
+  arrowGeo.deleteAttribute('uv');
+  colGeo.deleteAttribute('uv');
+  const column = merged([colGeo, arrowGeo], glowM);
+  column.userData.noMask = true;
+  root.add(column);
+  const arrow = column;
   // padlock over the doorway (soon only)
   const lock = new THREE.Group();
   lock.position.set(0, 1.5, 0.45);
@@ -464,12 +451,15 @@ function doorDressing(d: DoorDef, roofH: number, marker: DoorMarker): { root: TH
   addBox(lock, 0.74, 0.14, 0.14, col(PAL.metal[2]), 0, 0.85, 0);
   addBox(lock, 0.14, 0.26, 0.22, col(INK), 0, -0.05, 0.02);
   LowResPipeline.mark(lock, propId(), OUTLINE.prop);
+  bakeLocal(lock);
   root.add(lock);
+  // colours change at run time: kept out of the static bake and its fade
+  root.userData.dynamic = true;
+  root.userData.noFade = true;
   // calm colours: doors are found by their tall static markers; only the guide target is bright
   const BRIGHT = [hex(PAL.marker[2]), hex(PAL.marker[3])];
   const SOFT = hex(PAL.path[3]);
   const GREY = hex(PAL.metal[1]);
-  arrow.position.y = top + 0.6;
   let key = '';
   let beaconOn = true;
   return {
@@ -485,8 +475,6 @@ function doorDressing(d: DoorDef, roofH: number, marker: DoorMarker): { root: TH
         key = k;
         const grey = st === 'soon';
         boardM.color.setHex(grey ? GREY : target ? BRIGHT[0]! : SOFT);
-        boardEdge.color.setHex(grey ? hex(PAL.metal[0]) : hex(PAL.wood[0]));
-        arrowM.color.setHex(grey ? GREY : target ? BRIGHT[0]! : st === 'played' ? hex(PAL.leaf[2]) : SOFT);
         glowM.color.setHex(grey ? GREY : target ? BRIGHT[0]! : SOFT);
         lock.visible = grey;
         marker.root.visible = !grey;
@@ -686,8 +674,8 @@ function kitMesh(id: string): THREE.Group {
   ring.position.y = 0.09;
   ring.userData.noMask = true;
   g.add(ring);
-  g.add(blobShadow(0.4));
   LowResPipeline.mark(item, propId(), OUTLINE.prop);
+  bakeLocal(item);
   g.userData.item = item;
   g.userData.ring = ring;
   return g;
@@ -704,6 +692,7 @@ export function buildWorld(): World {
   sun.position.set(-6, 12, 8);
   scene.add(sun);
   const faders: Fader[] = [];
+  const fade = new FadeBoxes();
   const signs: SignLabel[] = [];
   const animated: ((t: number) => void)[] = [];
   const B = BOUNDS;
@@ -855,18 +844,19 @@ export function buildWorld(): World {
       const leaves: THREE.BufferGeometry[] = [];
       const trunks: THREE.BufferGeometry[] = [];
       const area = (x1 - x0) * (z1 - z0);
-      const n = Math.min(160, Math.round(area / 9));
+      // sparse, big clumps: reads as bush, costs few triangles
+      const n = Math.min(32, Math.round(area / 36));
       for (let i = 0; i < n; i++) {
         const x = x0 + r() * (x1 - x0);
         const z = z0 + r() * (z1 - z0);
         const h = tall * (3.5 + r() * 3.5);
-        const geo = new THREE.IcosahedronGeometry(1.6 + r() * 1.4, 0);
+        const geo = new THREE.IcosahedronGeometry(2.2 + r() * 1.6, 0);
         geo.scale(1, Math.max(0.45, 0.62 * tall + 0.1), 1);
         geo.rotateY(r() * 3);
         geo.translate(x, Math.max(1, h), z);
         leaves.push(geo);
-        if (tall > 0.5) {
-          const tg = new THREE.CylinderGeometry(0.15, 0.25, h, 4);
+        if (tall > 0.5 && i % 2 === 0) {
+          const tg = new THREE.CylinderGeometry(0.15, 0.25, h, 4, 1, true);
           tg.translate(x, h / 2, z);
           trunks.push(tg);
         }
@@ -911,10 +901,10 @@ export function buildWorld(): World {
   const doors = new Map<MinigameId, DoorHandle>();
   const built = new Map<string, BuiltBuilding>();
   for (const b of BUILDINGS) {
-    const bb = buildBuilding(b);
+    const bb = buildBuilding(b, fade);
     scene.add(bb.root);
     built.set(b.id, bb);
-    faders.push(makeFader(bb.root, { x0: b.x - b.w / 2 - 0.3, x1: b.x + b.w / 2 + 0.3, y1: b.h + 0.6, z0: b.z - b.d / 2 - 0.3, z1: b.z + b.d / 2 + 0.3 }));
+    faders.push(makeFader(fade, { x0: b.x - b.w / 2 - 0.3, x1: b.x + b.w / 2 + 0.3, y1: b.h + 0.6, z0: b.z - b.d / 2 - 0.3, z1: b.z + b.d / 2 + 0.3 }));
     if (bb.signAnchor) signs.push({ anchor: bb.signAnchor, text: b.sign, style: 'building' });
   }
   // outdoor door frames (paddock gate leaves, footbridge gate)
@@ -941,11 +931,15 @@ export function buildWorld(): World {
     const pivotR = new THREE.Group();
     pivotR.position.set(1.15, 0, 0);
     g.add(pivotR);
+    pivotL.userData.dynamic = true;
+    pivotR.userData.dynamic = true;
     for (const [pv, sx] of [[pivotL, 1], [pivotR, -1]] as const) {
       for (const y of [0.4, 0.95]) addBox(pv, 1.1, 0.12, 0.08, lM, sx * 0.55, y, 0);
       addBox(pv, 0.1, 1.1, 0.08, lM, sx * 1.05, 0.65, 0);
     }
     LowResPipeline.mark(g, propId(), OUTLINE.prop);
+    bakeLocal(pivotL);
+    bakeLocal(pivotR);
     const tagAnchor = new THREE.Object3D();
     tagAnchor.position.set(0, d.tagY, 0.3);
     g.add(tagAnchor);
@@ -960,6 +954,8 @@ export function buildWorld(): World {
   };
   for (const d of DOORS) {
     const marker = doorMarker();
+    marker.root.userData.dynamic = true;
+    marker.root.userData.noFade = true;
     marker.root.position.set(d.x, 0, d.z);
     marker.root.rotation.y = Math.atan2(d.nx, d.nz);
     scene.add(marker.root);
@@ -982,14 +978,14 @@ export function buildWorld(): World {
       tr.rotation.y = (p.seed ?? 0) * 0.7;
       scene.add(tr);
       const s = tr.scale.x;
-      faders.push(makeFader(tr, { x0: p.x - 2.2 * s, x1: p.x + 2.2 * s, y1: 7 * s, z0: p.z - 2 * s, z1: p.z + 2 * s }));
+      faders.push(makeFader(fade, { x0: p.x - 2.2 * s, x1: p.x + 2.2 * s, y1: 7 * s, z0: p.z - 2 * s, z1: p.z + 2 * s }));
       continue;
     }
     const o = buildProp(p, signs);
     if (!o) continue;
     scene.add(o);
-    if (p.kind === 'tower') faders.push(makeFader(o, { x0: p.x - 2.1, x1: p.x + 2.1, y1: 9.4, z0: p.z - 2.1, z1: p.z + 2.1 }));
-    if (p.kind === 'bus') faders.push(makeFader(o, { x0: p.x - 5, x1: p.x + 5, y1: 3, z0: p.z - 1.3, z1: p.z + 1.3 }));
+    if (p.kind === 'tower') faders.push(makeFader(fade, { x0: p.x - 2.1, x1: p.x + 2.1, y1: 9.4, z0: p.z - 2.1, z1: p.z + 2.1 }));
+    if (p.kind === 'bus') faders.push(makeFader(fade, { x0: p.x - 5, x1: p.x + 5, y1: 3, z0: p.z - 1.3, z1: p.z + 1.3 }));
   }
 
   // ---- the duck (heckles from the west lake)
@@ -999,12 +995,12 @@ export function buildWorld(): World {
   addBox(duck, 0.18, 0.08, 0.12, col(PAL.marker[0]), 0.48, 0.47, 0);
   LowResPipeline.mark(duck, propId(), OUTLINE.prop);
   scene.add(duck);
-  animated.push((t) => {
-    const a = t * 0.25;
-    duck.position.set(-1.5 + Math.cos(a) * 2.4, 0.02, -9.5 + Math.sin(a) * 1.6);
-    duck.rotation.y = -a - Math.PI / 2 + Math.PI;
-    duck.position.y = 0.02 + (Math.floor(t * 2) % 2) * 0.03;
-  });
+  // calm and cheap: the duck sits still on the water (nothing animates but walkers and the guide)
+  duck.position.set(-1.5 + 2.4, 0.02, -9.5);
+  duck.rotation.y = Math.PI / 2;
+
+  // everything that never moves becomes a handful of merged meshes (one per look and cell)
+  bakeStatic(scene, fade, 1000);
 
   const kits: KitPickup[] = [];
   return {
@@ -1021,14 +1017,8 @@ export function buildWorld(): World {
       return k;
     },
     update(t) {
-      animateWater(t);
+      // static water and pickups: nothing in the world animates on its own
       for (const f of animated) f(t);
-      for (const k of kits) {
-        const item = k.root.userData.item as THREE.Object3D;
-        // calm: collectibles sit still and turn very slowly
-        item.position.y = 0.9;
-        item.rotation.y = Math.floor(t * 0.5) * (Math.PI / 8);
-      }
     },
     dispose() {
       scene.traverse((o) => {

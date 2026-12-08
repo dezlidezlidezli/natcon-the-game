@@ -9,7 +9,7 @@
  */
 import type { LocationId, MinigameId } from '../sim/ids';
 
-export const HUB_REV = 2;
+export const HUB_REV = 3;
 
 /** Player and NPC collision radius (m). */
 export const BODY_R = 0.45;
@@ -245,36 +245,29 @@ export interface PropDef {
 const T = (x: number, z: number, seed = 1): PropDef => ({ kind: 'tree', x, z, seed });
 
 export const PROPS: readonly PropDef[] = [
-  // gum trees (interior)
-  T(-30, -42, 3), T(-17.5, -36, 5), T(-3, -42, 7), T(-4, -29, 9), T(10.5, -36.5, 11), T(9, -25.5, 13), T(-7, -36.5, 2),
-  T(-5.5, -1.8, 15), T(9.5, -15, 17), T(19.5, -3, 19), T(27, -13, 21), T(29.5, -5, 23), T(-16.5, -16, 25), T(-1, -15.5, 27),
-  T(-28, -11.5, 29), T(-29, -4.5, 31), T(-30, 8, 33), T(-10, 21, 35), T(-15, 25, 37), T(-17, 37.5, 39), T(-5, 37.5, 41),
-  T(17.5, 37.6, 43), T(29.5, 15, 45), T(-30.2, 37, 47), T(2, 37.4, 49), T(26, -17.7, 51), T(-24, -16, 53), T(30, -45, 55),
-  T(18.2, 22.5, 57), T(30, 1, 59),
+  // gum trees (interior; halved for the frame budget)
+  T(-30, -42, 3), T(-3, -42, 7), T(10.5, -36.5, 11), T(-7, -36.5, 2),
+  T(-5.5, -1.8, 15), T(19.5, -3, 19), T(29.5, -5, 23), T(-1, -15.5, 27),
+  T(-29, -4.5, 31), T(-10, 21, 35), T(-17, 37.5, 39),
+  T(17.5, 37.6, 43), T(-30.2, 37, 47), T(26, -17.7, 51), T(30, -45, 55),
   // shrubs (low, solid)
   { kind: 'shrub', x: -9, z: 18.8 }, { kind: 'shrub', x: 9.5, z: 18.8 }, { kind: 'shrub', x: -29, z: 14.5 },
-  { kind: 'shrub', x: 25, z: 14.8 }, { kind: 'shrub', x: -16, z: -24 }, { kind: 'shrub', x: 21.5, z: -27 },
   // vehicles
   { kind: 'bus', x: -24, z: -27 },
-  { kind: 'car', x: 25, z: -28, rot: true, seed: 1 }, { kind: 'car', x: 28.4, z: -28, rot: true, seed: 2 }, { kind: 'car', x: 28.4, z: -23.4, rot: true, seed: 3 },
-  { kind: 'car', x: 23, z: 25, rot: true, seed: 4 }, { kind: 'car', x: 26.4, z: 25, rot: true, seed: 5 }, { kind: 'car', x: 23, z: 31.5, rot: true, seed: 6 },
-  { kind: 'car', x: 29.8, z: 25, rot: true, seed: 7 }, { kind: 'car', x: -28.5, z: -22.4, rot: true, seed: 8 },
+  { kind: 'car', x: 25, z: -28, rot: true, seed: 1 }, { kind: 'car', x: 28.4, z: -23.4, rot: true, seed: 3 },
+  { kind: 'car', x: 23, z: 25, rot: true, seed: 4 }, { kind: 'car', x: -28.5, z: -22.4, rot: true, seed: 8 },
   // furniture
   { kind: 'shelter', x: -17.5, z: -24.6 },
-  { kind: 'shelter', x: -27, z: 23.4 },
   { kind: 'bbq', x: 10, z: -31.5 },
   { kind: 'picnic', x: -2, z: -27 },
-  { kind: 'picnic', x: 12, z: -33.4 },
-  { kind: 'picnic', x: -3, z: 27.5 },
-  { kind: 'bench', x: -8.6, z: 3.2 }, { kind: 'bench', x: 9.8, z: -3.4 }, { kind: 'bench', x: -20, z: -1.2 },
-  { kind: 'bench', x: 16, z: 19.2 }, { kind: 'bench', x: -12, z: 19.4 },
-  { kind: 'bin', x: -7.6, z: 14.6 }, { kind: 'bin', x: 20, z: 14.3 }, { kind: 'bin', x: 8.6, z: -21.9 }, { kind: 'bin', x: -14.5, z: 33 },
+  { kind: 'bench', x: -8.6, z: 3.2 }, { kind: 'bench', x: 9.8, z: -3.4 }, { kind: 'bench', x: -12, z: 19.4 },
+  { kind: 'bin', x: -7.6, z: 14.6 }, { kind: 'bin', x: 8.6, z: -21.9 },
   { kind: 'board', x: 19.3, z: 33.4 },
   { kind: 'board', x: -3.5, z: -25.2 },
   { kind: 'tower', x: 28, z: 35.5 },
   { kind: 'post', x: -30.4, z: -34.6, text: 'TO ATM ->' },
   { kind: 'post', x: -13.8, z: 15, text: 'SESSION DELAYED' },
-  { kind: 'lamp', x: -14.4, z: 2.8 }, { kind: 'lamp', x: 3.9, z: -1 }, { kind: 'lamp', x: 21.5, z: 18.6 }, { kind: 'lamp', x: -5, z: -19.6 },
+  { kind: 'lamp', x: -14.4, z: 2.8 }, { kind: 'lamp', x: 3.9, z: -1 }, 
   { kind: 'rock', x: -21, z: -6 },
 ];
 
