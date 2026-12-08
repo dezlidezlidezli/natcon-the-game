@@ -421,7 +421,9 @@ function doorDressing(d: DoorDef, roofH: number, marker: DoorMarker): { root: TH
   addBox(root, 3.4, 1.0, 0.14, boardM, 0, boardY, 0.33).userData.noMask = true;
   // beacon column: from just above the board to well above the roof
   const top = Math.max(roofH, 4) + 3.2;
-  const colH = top - (boardY + 0.6);
+  // the pole starts above the roof (it never draws over its own facade); gates start above the beam
+  const colY0 = d.building ? roofH + 0.7 : boardY + 0.6;
+  const colH = top - colY0;
   // beacon column and the arrow on top of it: one mesh, one draw call
   const s = new THREE.Shape();
   s.moveTo(-0.6, 0.35);
@@ -435,7 +437,7 @@ function doorDressing(d: DoorDef, roofH: number, marker: DoorMarker): { root: TH
   const arrowGeo = new THREE.ExtrudeGeometry(s, { depth: 0.2, bevelEnabled: false });
   arrowGeo.translate(0, top + 0.6, 0.4);
   const colGeo = new THREE.BoxGeometry(0.16, colH, 0.16);
-  colGeo.translate(0, boardY + 0.6 + colH / 2, 0.5);
+  colGeo.translate(0, colY0 + colH / 2, 0.5);
   arrowGeo.deleteAttribute('uv');
   colGeo.deleteAttribute('uv');
   const column = merged([colGeo, arrowGeo], glowM);
@@ -466,7 +468,8 @@ function doorDressing(d: DoorDef, roofH: number, marker: DoorMarker): { root: TH
     root,
     setBeacon(on) {
       beaconOn = on;
-      column.visible = on && key.split('|')[0] !== 'soon';
+      // the beacon stands only over the guide target
+      column.visible = on && key === `${key.split('|')[0]}|true` && key.split('|')[0] !== 'soon';
       arrow.visible = column.visible;
     },
     setState(st, t, target, still) {
@@ -479,8 +482,8 @@ function doorDressing(d: DoorDef, roofH: number, marker: DoorMarker): { root: TH
         lock.visible = grey;
         marker.root.visible = !grey;
         // closed doors: no glow at all, just the grey board with SOON and a padlock
-        column.visible = !grey && beaconOn;
-        arrow.visible = !grey && beaconOn;
+        column.visible = !grey && beaconOn && target;
+        arrow.visible = column.visible;
       }
       // the one slow pulse on screen (about once a second)
       if (target && !grey(st) && !still) glowM.color.setHex(Math.floor(t * 2) % 2 ? BRIGHT[1]! : BRIGHT[0]!);
