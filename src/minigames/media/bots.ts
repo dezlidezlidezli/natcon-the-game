@@ -91,7 +91,30 @@ export const idle: B = () => [];
 /** Walks straight up the middle without looking. */
 export const dash: B = (s, _rng, tick) => (tick % PACE === 0 ? steer(...toRoute(s)) : []);
 
+/**
+ * Sloppy but trying: walks up the route and only reacts once a cone is already on it (steps back
+ * out of it), checking a few times a second like a hurried first-timer.
+ */
+export const sloppy: B = (s, _rng, tick) => {
+  if (tick % PACE !== 0) return [];
+  if (s.seen) return steer(s.x > 0 ? 0.6 : -0.6, 0.8);
+  return steer(...toRoute(s));
+};
+
+/** Careful: also stands still while a reporter just ahead is looking down the path. */
+export const careful: B = (s, _rng, tick) => {
+  if (tick % PACE !== 0) return [];
+  if (s.seen) return steer(s.x > 0 ? 0.6 : -0.6, 0.8);
+  for (const r of s.reporters) {
+    const dz = s.z - r.z;
+    if (r.scribbling || dz < 1 || dz > 9) continue;
+    const a = Math.atan2(s.x - r.x, s.z - 1.2 - r.z);
+    if (Math.abs(Math.atan2(Math.sin(a - r.facing), Math.cos(a - r.facing))) < 0.8) return steer(0, 0);
+  }
+  return steer(...toRoute(s));
+};
+
 /** Random steering. Used to check the sim never throws or hangs. */
 export const chaos: B = (_s, rng, tick) => (tick % 7 === 0 ? steer(rng.range(-1, 1), rng.range(-1, 1)) : []);
 
-export const bots = { win, fail, idle, dash, chaos };
+export const bots = { win, fail, idle, dash, chaos, sloppy, careful };

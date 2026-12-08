@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { contractProblems, createContext, runHeadless } from '../../sim/headless';
 import { FACTION_IDS } from '../../sim/ids';
 import { STEP_HZ } from '../../sim/minigame';
-import { mediaSim, walkable, canSee, LAKE, KNOCKBACK, PAUSE_SECONDS, SPOT_GRACE, CONE_HALF, CONE_RANGE, ROUND_SECONDS, type MediaState } from './sim';
+import { mediaSim, walkable, canSee, GRADES, SPOT_POINTS, LAKE, KNOCKBACK, PAUSE_SECONDS, SPOT_GRACE, CONE_HALF, CONE_RANGE, ROUND_SECONDS, type MediaState } from './sim';
 import { bots } from './bots';
 import { meta } from './meta';
 
@@ -51,6 +51,29 @@ describe('media sim', () => {
     }
     expect(unquoted).toBeGreaterThan(0);
   }, 60000);
+
+  it('stars: the win policy earns 2+ on every seed; sloppy-but-trying earns at most 1 on most', () => {
+    const stars = (g: string): number => ['lapsed', 'amended', 'carried', 'unanimous'].indexOf(g);
+    let low = 0;
+    let total = 0;
+    for (let seed = 1; seed <= 24; seed++) {
+      expect(stars(runHeadless(mediaSim, { seed, bot: bots.win }).result.grade), `win ${seed}`).toBeGreaterThanOrEqual(2);
+      const s = stars(runHeadless(mediaSim, { seed, bot: bots.sloppy }).result.grade);
+      if (s <= 1) low++;
+      total += s;
+    }
+    // A hurried, purely reactive walk usually gets seen once or more; the odd seed lets it slip by.
+    expect(low).toBeGreaterThanOrEqual(20);
+    expect(total / 24).toBeLessThan(1.5);
+  }, 120000);
+
+  it('3 stars needs a clean round; one sighting caps a normal-speed walk at 1 star', () => {
+    // clean in 25 s (35 s left) is 3 stars; one sighting with 38 s left (a quick 22 s walk) is 1
+    expect(500 + 35 * 10 + 150).toBeGreaterThanOrEqual(GRADES[2]);
+    expect(500 + 38 * 10 - SPOT_POINTS).toBeLessThan(GRADES[1]);
+    // a clean but slow walk (45 s) still earns 2
+    expect(500 + 15 * 10 + 150).toBeGreaterThanOrEqual(GRADES[1]);
+  });
 
   it('being spotted knocks you back a bit, but never ends the round', () => {
     for (const seed of [1, 2, 3]) {

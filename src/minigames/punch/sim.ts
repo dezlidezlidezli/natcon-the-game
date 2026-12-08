@@ -5,8 +5,8 @@
  * release is judged at once ("Spot on!" / "Good pour" / "A bit more next time" / "A bit less next
  * time") and a good one ticks the counter on that same step. The cup then stays still for 1.2 s
  * with the line, band and verdict on it (a classified sachet drops in) before the next cup. Six
- * cups. The fill is strictly linear in sim ticks and slow (a full cup takes 4 s), so a phone that
- * stutters still pours the same. No hazards: calm, one verb.
+ * cups. The fill is strictly linear in sim ticks and slow (a full cup takes 4 s on the first cups,
+ * a little quicker later), so a phone that stutters still pours the same. No hazards: calm, one verb.
  * Coordinates are stage pixels (STAGE_W x STAGE_H, origin top-left).
  */
 import type { FactionId, MomentKey } from '../../sim/ids';
@@ -38,11 +38,14 @@ export const BRIM = 100;
 /** Line heights (px above the cup floor, 45%..80% of the cup) for cups 2..6; cup 1 is the demo cup. */
 const LINES = [48, 55, 62, 70, 78, 52, 66] as const;
 export const FIRST_LINE = 60;
-/** Pour speed, px per tick-second: a full cup takes 4 s. The same on every cup, strictly linear. */
+/** Pour speed on the first cups, px per tick-second: a full cup takes 4 s. Strictly linear. */
 export const RATE = BRIM / 4;
-/** Half-width of the good band (px either side of the line, 12% of the cup = 0.48 s of pour);
- *  double on the first EASY_CUPS cups. */
-export const TOL = 12;
+/** Pour speed per cup (index = cups served): the first two stay gentle, then a little quicker
+ *  (3.3 s, then 2.9 s for a full cup). */
+export const RATES = [RATE, RATE, 30, 30, 35, 35] as const;
+/** Half-width of the good band (px either side of the line, 10% of the cup: 0.33 s of pour on
+ *  cups 3-4, 0.29 s on cups 5-6); double on the first EASY_CUPS cups (0.96 s). */
+export const TOL = 10;
 export const EASY_CUPS = 2;
 /** A release with less than this poured is a stray tap: ignored (the cup is not used up). */
 export const MIN_POUR = 6;
@@ -58,8 +61,8 @@ export const T_SPILL = 72;
 export const VERDICT_TICKS = T_SACHET + T_OUT;
 /** The score is good cups times this: score, counter, stars and grade all come from good cups. */
 export const PER_CUP = 100;
-/** Stars from good cups: 0-1 none, 2-3 one, 4-5 two, all 6 three. */
-export const GOALS = { amended: 2, carried: 4, unanimous: CUPS } as const;
+/** Stars from good cups: 0-2 none, 3-4 one, 5 two, all 6 three. */
+export const GOALS = { amended: 3, carried: 5, unanimous: CUPS } as const;
 /** Ghost-hand demo: until the first touch, and again after GHOST_AFTER s without a good pour. */
 export const GHOST_AFTER = 5;
 
@@ -105,6 +108,8 @@ export function targetLine(s: Readonly<PunchState>): number {
 }
 /** Half-width of the good band for this cup: exactly what counts. */
 export const tolerance = (s: Readonly<PunchState>): number => (s.served < EASY_CUPS ? TOL * 2 : TOL);
+/** Pour speed for this cup, px per second. */
+export const rateFor = (s: Readonly<PunchState>): number => RATES[Math.min(s.served, CUPS - 1)] as number;
 export const ticksLeft = (s: Readonly<PunchState>): number => Math.max(0, s.end - s.tick);
 export const pouring = (s: Readonly<PunchState>): boolean => s.holding && !s.needRelease && s.cup.phase === 'pour' && s.over === 'none';
 export const ghostDue = (s: Readonly<PunchState>): boolean =>
@@ -237,7 +242,7 @@ export const punchSim: MinigameSim<PunchState, PunchInput> = {
     c.phaseTick++;
     if (c.phase === 'in' && c.phaseTick >= T_IN) setCup(s, 'pour');
     else if (c.phase === 'pour' && pouring(s)) {
-      c.level += RATE / STEP_HZ;
+      c.level += rateFor(s) / STEP_HZ;
       if (c.level >= BRIM) spill(s, ctx);
     } else if (c.phase === 'sachet' && c.phaseTick >= T_SACHET) setCup(s, 'out');
     else if ((c.phase === 'out' && c.phaseTick >= T_OUT) || (c.phase === 'spill' && c.phaseTick >= T_SPILL)) {

@@ -3,7 +3,7 @@
  * A bot sees the state and returns this step's inputs.
  */
 import type { Bot } from '../../sim/minigame';
-import { RATE, targetLine, type PunchInput, type PunchState } from './sim';
+import { RATE, rateFor, targetLine, type PunchInput, type PunchState } from './sim';
 
 type B = Bot<PunchState, PunchInput>;
 const DOWN: PunchInput[] = [{ t: 'down' }];
@@ -19,8 +19,10 @@ function pourTo(s: Readonly<PunchState>, tick: number, aim: number, pace: number
 /** Plays well: lets go just before the line (a human-ish beat before each pour). */
 export const win: B = (s, rng, tick) => pourTo(s, tick, -(0.2 + rng.next() * 0.3), 30);
 
-/** A middling player: one fixed aim per cup, some off the line. */
-export const sloppy: B = (s, _rng, tick) => pourTo(s, tick, [-4, 20, 6, -18, 2, 15][(s.served + s.quipRoll) % 6] as number, 14);
+/** A sloppy-but-trying player: watches the line, but lets go up to 0.6 s early or late (seconds per
+ *  cup, so later, quicker cups miss by more). */
+const SLOPPY_ERR = [-0.2, 0.55, 0.35, -0.45, 0.15, -0.6] as const;
+export const sloppy: B = (s, _rng, tick) => pourTo(s, tick, (SLOPPY_ERR[(s.served + s.quipRoll) % 6] as number) * rateFor(s), 14);
 
 /** Plays badly: holds the pour until the cup overflows, every cup. */
 export const fail: B = (s) => {
@@ -39,7 +41,7 @@ export const hold90: B = (s, _rng, tick) => {
 export function offBy(seconds: number): B {
   return (s, _rng, tick) => {
     const sign = ((s.served * 7 + s.quipRoll) >> 1) % 2 ? 1 : -1;
-    return pourTo(s, tick, sign * seconds * RATE, 20);
+    return pourTo(s, tick, sign * seconds * rateFor(s), 20);
   };
 }
 

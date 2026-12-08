@@ -63,7 +63,7 @@ export const BACK_SECONDS = 0.5;
 export const KNOCKBACK = 3;
 /** Nobody can spot you for this long after the slide back. */
 export const AFTER_GRACE_SECONDS = 1;
-export const SPOT_POINTS = 100;
+export const SPOT_POINTS = 150;
 /** Reporters are soft obstacles: you are nudged out of this radius. */
 export const REPORTER_R = 0.85;
 export const ROUTE_LEN = -DOOR_Z;
@@ -291,17 +291,17 @@ function build(ctx: MinigameContext): MediaState {
   };
   // R1: lake path, slow and forgiving.
   add(side1 * 3.1, -17.5 + j(0.6), -side1 * 0.55, 0.45, 0.5, 3.0, 1.9);
-  // R2: lakeside, before the bridge, looking across the path.
-  add(-3.5, -27.5 + j(0.5), 1.25, 0.55, 0.6, 2.8, 1.8);
-  // R3: the far end of the footbridge, watching the deck.
+  // R2: lakeside, before the bridge, looking across the path (a touch quicker).
+  add(-3.5, -27.5 + j(0.5), 1.25, 0.6, 0.7, 2.9, 1.6);
+  // R3: the far end of the footbridge, watching the deck (quicker than the lake path).
   {
     const x = side2 * 2.9;
     const z = -45.3;
     const toBridge = Math.atan2(0 - x, -36 - z);
-    add(x, z, toBridge + side2 * 0.55, 0.7, 0.65, 2.7, 2.0);
+    add(x, z, toBridge + side2 * 0.55, 0.8, 0.9, 3.4, 1.3);
   }
-  // R4: the forecourt by the doors.
-  add(-side3 * 3.2, -56.5 + j(0.4), side3 * 0.35, 0.6, 0.55, 3.0, 1.7);
+  // R4: the forecourt by the doors (the quickest sweep, the shortest scribble).
+  add(-side3 * 3.2, -56.5 + j(0.4), side3 * 0.35, 0.8, 0.8, 3.5, 1.2);
 
   const faction = ctx.faction;
   const fac = FACTIONS.find((f) => f.id === faction);
@@ -502,7 +502,9 @@ export function finalScore(s: Readonly<MediaState>): number {
   return Math.round(progress(s) * 240);
 }
 
-export const GRADES: [number, number, number] = [250, 600, 900];
+/** Stars: 3 = a clean, steady walk (no sighting, doors inside about 25 s);
+ *  2 = clean, or one sighting on a very quick walk; 1 = reached the doors. */
+export const GRADES: [number, number, number] = [300, 780, 1000];
 
 function result(s: Readonly<MediaState>): MinigameResult {
   const score = finalScore(s);
