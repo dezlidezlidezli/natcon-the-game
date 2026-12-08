@@ -23,6 +23,7 @@ import {
   type SafariLayout,
 } from './platform';
 import { buildGuide, type GuideDef, type IconName } from './guide/guides';
+import type { LayoutGuess } from './layoutguess';
 import { createPlayer, exitFloatingGuide } from './guide/player';
 import { canAskAgain, loadInstallState, PWA_KEY_PREFIX, readJSON, saveInstallState, sessionFlag, writeJSON } from './store';
 import { openSaveCodeSheet, hasProgress } from './savesheet';
@@ -127,12 +128,34 @@ function inAppEscapeButtons(p: Platform): HTMLElement {
   return row;
 }
 
+let layoutGuess: LayoutGuess | null = null;
+
+/** Measured once at startup, before anything can scroll the browser bars away. */
+export function setLayoutGuess(g: LayoutGuess | null): void {
+  layoutGuess = g;
+}
+
+function layoutLine(layout: SafariLayout, chosen: boolean, confidence: LayoutGuess['confidence']): string {
+  const where =
+    layout === 'compact'
+      ? "Safari's compact bar: one floating bar with a ••• button."
+      : layout === 'bottom'
+        ? 'your address bar at the bottom.'
+        : 'your address bar at the top.';
+  if (chosen) return 'Showing steps for ' + where;
+  return (confidence === 'low' ? 'Probably ' : 'Looks like ') + where;
+}
+
 /** Opens the install help for this platform. Returns false when already installed. */
 export function openInstallSheet(source: 'card' | 'menu' | 'banner' = 'menu'): boolean {
   if (isStandalone()) return false;
   const p = plat();
   const id = pickGuide(p, !!deferred);
-  let layout: SafariLayout = readJSON<{ v: SafariLayout | '' }>(LAYOUT_KEY, { v: '' }).v || defaultSafariLayout(p);
+  // A manual choice wins; otherwise preselect the measured guess (layoutguess.ts).
+  const manual = readJSON<{ v: SafariLayout | '' }>(LAYOUT_KEY, { v: '' }).v;
+  const guess = layoutGuess ?? { layout: defaultSafariLayout(p), confidence: 'low' as const, reason: 'not measured' };
+  let layout: SafariLayout = manual || guess.layout;
+  let chosen = !!manual;
 
   let player: ReturnType<typeof createPlayer> | null = null;
   const sheet = openSheet(
@@ -169,7 +192,7 @@ export function openInstallSheet(source: 'card' | 'menu' | 'banner' = 'menu'): b
           parts.push(el('div', 'ncp-row ncp-end', copy));
         }
 
-        // Safari layout picker: the Share button's place cannot be detected from the page.
+        // Safari layout: preselected from the guess, one tap to correct (remembered).
         if (id === 'ios-safari') {
           const pick = el('div', 'ncp-seg');
           pick.setAttribute('role', 'radiogroup');
@@ -182,6 +205,7 @@ export function openInstallSheet(source: 'card' | 'menu' | 'banner' = 'menu'): b
           for (const [v, label] of opts) {
             const b = button(label, v === layout ? 'go' : 'plain', () => {
               layout = v;
+              chosen = true;
               writeJSON(LAYOUT_KEY, { v });
               render();
             }, 'layout-' + v);
@@ -193,9 +217,9 @@ export function openInstallSheet(source: 'card' | 'menu' | 'banner' = 'menu'): b
             el(
               'div',
               'ncp-col ncp-tight',
-              text("Where is Safari's address bar?", { color: '#d8c584' }),
+              text(layoutLine(layout, chosen, guess.confidence)),
+              text(chosen ? 'Changed it? Pick again:' : 'Not right? Pick yours:', { color: '#d8c584' }),
               pick,
-              text(layout === 'compact' ? 'Compact: one floating bar with a ••• button (iOS 26 default).' : layout === 'bottom' ? 'Bottom: address bar and buttons along the bottom.' : 'Top: address bar at the top, buttons at the bottom.', { color: '#d8c584' }),
             ),
           );
         }

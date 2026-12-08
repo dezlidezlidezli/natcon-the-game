@@ -167,6 +167,7 @@ html.ncp-device canvas { touch-action: none; }
   touch-action: pan-y;
   animation: ncp-rise 0.18s steps(4) both;
 }
+.ncp-sheet:focus { outline: none; }
 .ncp-out { animation: ncp-fade 0.16s steps(3) reverse both !important; }
 
 .ncp-head { display: flex; align-items: flex-start; gap: calc(var(--ncp-u) * 4); }

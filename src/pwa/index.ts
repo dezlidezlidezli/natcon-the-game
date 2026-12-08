@@ -20,6 +20,7 @@ import {
   flushPendingCard,
   hideTransientUi,
   installEntryVisible as entryVisible,
+  setLayoutGuess,
   minigameCompleted,
   nativePromptAvailable,
   openInstallSheet,
@@ -27,6 +28,7 @@ import {
   showInstallCard,
   welcomeStandalone,
 } from './install';
+import { guessSafariLayout, measureLayoutMetrics, type LayoutGuess, type LayoutMetrics } from './layoutguess';
 import { currentPlatform, isStandalone as standalone } from './platform';
 import { localStorageAdapter, type SaveAdapter } from './savecode';
 import { openSaveCodeSheet, setSaveAdapter, exportCode, importCode } from './savesheet';
@@ -36,8 +38,15 @@ import { closeAllSheets } from './ui';
 export type { SaveAdapter } from './savecode';
 export { installGestureGuards, onRotateBlocked, isRotateBlocked, unlockAudioContext, requestPersistentStorage } from './device';
 export { detectPlatform, pickGuide, type Platform } from './platform';
+export { guessSafariLayout, type LayoutGuess, type LayoutMetrics } from './layoutguess';
+
+/** The Safari layout measurement and guess taken at startup (iPhone Safari only), for the probe overlay. */
+export function safariLayoutReport(): { metrics: LayoutMetrics; guess: LayoutGuess } | null {
+  return layoutDebug;
+}
 
 let started = false;
+let layoutDebug: { metrics: LayoutMetrics; guess: LayoutGuess } | null = null;
 let minigameActive = false;
 
 // Chromium can fire beforeinstallprompt before initPwa runs; listen as soon as this module loads.
@@ -62,6 +71,14 @@ export function initPwa(opts: PwaOptions = {}): void {
   if (started) return;
   started = true;
   const ready = (): void => {
+    // Safari layout guess: measure now, before anything can collapse the browser bars.
+    const plat0 = currentPlatform();
+    if (plat0.appleMobile && plat0.browser === 'safari') {
+      const m = measureLayoutMetrics(plat0.osVersion, standalone());
+      const g = guessSafariLayout(m);
+      setLayoutGuess(g);
+      layoutDebug = { metrics: m, guess: g };
+    }
     installDeviceGuards();
     installRotateOverlay();
     installWakeLockHandlers();
@@ -134,6 +151,8 @@ export function isStandalone(): boolean {
 function exposeDebugHooks(): void {
   (window as unknown as { __natconPwa: unknown }).__natconPwa = {
     platform: () => currentPlatform(),
+    /** Safari layout measurement + guess (for ?probe=1 and calibration). */
+    safariLayout: () => layoutDebug,
     sw: () => swStatus(),
     nativePrompt: () => nativePromptAvailable(),
     showCard: () => showInstallCard(),

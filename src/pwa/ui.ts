@@ -88,8 +88,9 @@ export function openSheet(id: string, build: (close: () => void) => Node[], onCl
   getLayer().append(root);
   const sheet = { root, panel, close };
   openSheets.set(id, sheet);
-  // Focus the first button for keyboard / VoiceOver users.
-  requestAnimationFrame(() => panel.querySelector<HTMLButtonElement>('button')?.focus({ preventScroll: true }));
+  // Move focus into the dialog (not onto a button, which would look preselected).
+  panel.tabIndex = -1;
+  requestAnimationFrame(() => panel.focus({ preventScroll: true }));
   return sheet;
 }
 

@@ -150,6 +150,8 @@ async function uiShots(base) {
     });
     const page = await ctx.newPage();
     if (opts.init) await page.addInitScript(opts.init);
+    // Chromium has no Safari bars: inject plausible iPhone measurements for the layout guess.
+    if (opts.metrics) await page.addInitScript((m) => (window.__natconLayoutMetrics = m), opts.metrics);
     const check = watchConsole(page, name);
     await page.goto(harness + (opts.query || ''));
     await page.waitForFunction(() => !!window.__natconPwa);
@@ -183,15 +185,40 @@ async function uiShots(base) {
     });
   };
 
-  // iPhone Safari, iOS 26 (Compact layout by default) at three sizes.
-  await shoot('ios26-safari-sheet', { ua: UA.iosSafari26, scrolled: true }, openInstall);
-  await shoot('ios26-safari-sheet-360x640', { ua: UA.iosSafari26, viewport: { width: 360, height: 640 }, scrolled: true }, openInstall);
-  await shoot('ios26-safari-sheet-430x932', { ua: UA.iosSafari26, viewport: { width: 430, height: 932 }, dpr: 3 }, openInstall);
-  await shoot('ios26-safari-sheet-bottom-layout', { ua: UA.iosSafari26 }, async (p) => {
+  // iPhone Safari, iOS 26 (Compact layout by default) at three sizes. Measurements as an iPhone
+  // 14-size Safari tab would report them (uncalibrated; see src/pwa/layoutguess.ts).
+  const COMPACT = { screenHeight: 844, innerHeight: 770, safeAreaTop: 0 };
+  const CLASSIC = { screenHeight: 844, innerHeight: 664, safeAreaTop: 0 };
+  await shoot('ios26-safari-sheet', { ua: UA.iosSafari26, scrolled: true, metrics: COMPACT }, openInstall);
+  await shoot('ios26-safari-sheet-360x640', { ua: UA.iosSafari26, viewport: { width: 360, height: 640 }, scrolled: true, metrics: { screenHeight: 667, innerHeight: 620 } }, openInstall);
+  await shoot('ios26-safari-sheet-430x932', { ua: UA.iosSafari26, viewport: { width: 430, height: 932 }, dpr: 3, metrics: { screenHeight: 932, innerHeight: 860 } }, openInstall);
+  await shoot('ios26-safari-sheet-guess-bottom', { ua: UA.iosSafari26, metrics: CLASSIC }, openInstall);
+  await shoot('ios26-safari-sheet-guess-unsure', { ua: UA.iosSafari26, metrics: { screenHeight: 844, innerHeight: 710 } }, openInstall);
+  await shoot('ios26-safari-sheet-picked-top', { ua: UA.iosSafari26, metrics: COMPACT }, async (p) => {
     await openInstall(p);
-    await p.click('[data-ncp="layout-bottom"]');
+    await p.click('[data-ncp="layout-top"]');
   });
-  await shoot('ios18-safari-sheet', { ua: UA.iosSafari18, scrolled: true }, openInstall);
+  await shoot('ios18-safari-sheet', { ua: UA.iosSafari18, scrolled: true, metrics: CLASSIC }, openInstall);
+  // A manual choice is remembered across opens.
+  {
+    const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, userAgent: UA.iosSafari26 });
+    const page = await ctx.newPage();
+    await page.addInitScript((m) => (window.__natconLayoutMetrics = m), COMPACT);
+    await page.goto(harness);
+    await page.waitForFunction(() => !!window.__natconPwa);
+    const g = await page.evaluate(() => window.__natconPwa.safariLayout());
+    if (g && g.guess.layout === 'compact' && g.guess.confidence === 'high') ok('layout guess: compact/high from injected metrics');
+    else fail('layout guess: ' + JSON.stringify(g));
+    await openInstall(page);
+    await page.click('[data-ncp="layout-bottom"]');
+    await page.evaluate(() => window.__natconPwa.closeAll());
+    await sleep(300);
+    await openInstall(page);
+    const checked = await page.getAttribute('[data-ncp="layout-bottom"]', 'aria-checked');
+    if (checked === 'true') ok('manual layout choice remembered');
+    else fail('manual layout choice not remembered');
+    await ctx.close();
+  }
   await shoot('ios-chrome-sheet', { ua: UA.iosChrome }, openInstall);
   await shoot('ios-firefox-sheet', { ua: UA.iosFirefox }, openInstall);
   await shoot('ios-edge-sheet', { ua: UA.iosEdge }, openInstall);

@@ -37,7 +37,8 @@ Clear site data first (Settings > Apps > Safari > Advanced > Website Data, delet
 | Check | Expected |
 | --- | --- |
 | Play one minigame to the results screen | ~2 s later a bottom card: "Motion carried." with Don't ask again / Not now / Show me how. Never appears during play. |
-| Show me how | Sheet "Install NatCon". The layout picker preselects **Compact** on iOS 26, **Bottom** on 17/18. |
+| Show me how | Sheet "Install NatCon" with a line like "Looks like your address bar is at the bottom." The guess combines the iOS version with the height the browser bars take (thresholds in `src/pwa/layoutguess.ts` are **uncalibrated**). |
+| **Calibrate the layout guess** — for each Safari layout you try (Settings > Apps > Safari > Tabs), open the site fresh (new tab, do not scroll) with `?probe=1` | Note: was the preselected layout right? What does the probe report for screen height, page height (innerHeight / visualViewport), safe-area top/bottom? Or run `__natconPwa.safariLayout()` in Web Inspector. Send the numbers per layout so the table can be set. |
 | Change Safari's layout (Settings > Apps > Safari > Tabs: Compact / Bottom / Top) and pick it in the sheet | Animation and the written steps match where Share really is. [?] Compact: is Share really behind `•••` beside the address bar? Is Add to Home Screen in the list, or behind Edit Actions / More / View More? |
 | Add sheet | [?] The "Open as Web App" switch exists and is on by default (iOS 26). On iOS 17/18 there is no switch and the guide does not mention it. |
 | Keep the guide on screen (button under the animation) | [?] The animation floats in a picture-in-picture window; open Share; the window stays visible over the Share sheet. If the button does not appear, PiP is not supported for this video here; that is fine (it is feature-detected). Tell us which happened. |
