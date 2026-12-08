@@ -35,9 +35,11 @@ import { KIT_COPY } from '../data/content/collectibles';
 import { buildWorld, type DoorHandle } from './world';
 import { drawCrumbs, drawLabels, projectTo, type Label } from './labels';
 import { DOOR_LOOK } from './doorlook';
+import { doorSignFor } from '../data/hubSigns';
 import { HUB_SHADOW_Y, makeNpcs, makeVoices, pickBark, speakersFor, stepNpcs, type Npc, type Speaker } from './npcs';
 import { installMeta, collectKit, kitComplete, onNotice, bestGrade, KIT_ON_MAP } from './meta';
 import { screenExtraHits, bingoScreen, kitScreen, mapScreen, menuScreen, setupScreen, titleFor, titleScreen, type Screen, type SetupState } from './screens';
+import { SETUP_ORDER } from '../data/content/factions';
 
 const SPEED = 6.9; // m/s at full stick
 const CAM_OFF = new THREE.Vector3(0, 17.5, 21.8);
@@ -71,6 +73,10 @@ const visit = {
   walked: false,
   walkedDist: 0,
   returnDoor: null as MinigameId | null,
+  /** plays of the door just entered, before the round (unchanged on return = declined). */
+  playsBefore: 0,
+  /** doors entered and played this visit (the guide moves on from them). */
+  tried: new Set<MinigameId>(),
   guide: null as MinigameId | null,
   heard: new Set<string>(),
   visited: new Set<string>(),
@@ -283,6 +289,8 @@ export function startHub(app: App): void {
   let guidePath: { x: number; z: number }[] = [];
   let guideT = 0;
   let autoGuide: MinigameId | null = null;
+  /** A door's name sign is on screen this frame (NPC bubbles wait). */
+  let doorSignOn = false;
   let disposed = false;
   let hudHits: HitSpec[] = [];
 
@@ -360,6 +368,7 @@ export function startHub(app: App): void {
       const def = await loadMinigame(id);
       if (disposed) return;
       visit.returnDoor = id;
+      visit.playsBefore = loadSave().plays[id] ?? 0;
       visit.pos = null;
       flushSave();
       // playMinigame replaces (and disposes) this scene; the hub is rebuilt on return and
@@ -402,7 +411,11 @@ export function startHub(app: App): void {
           rebuildPlayer(k, st.look, false);
         }
       },
-      (st) => {
+      (st) => applySetup(st),
+    );
+  }
+  /** Save a delegate (chosen or random) and walk. */
+  function applySetup(st: SetupState): void {
         screen = null;
         faction = st.faction ?? 'unity';
         updateSave((s) => {
@@ -415,16 +428,20 @@ export function startHub(app: App): void {
         rebuildPlayer(faction, st.look);
         mode = 'walk';
         play('good');
-      },
-    );
   }
   function openTitle(): void {
     mode = 'title';
-    screen = titleScreen(app, () => {
+    screen = titleScreen(app, (choose) => {
       screen = null;
       visit.titleShown = true;
-      if (!loadSave().profile.setupDone) openSetup();
-      else mode = 'walk';
+      if (choose) openSetup(true);
+      else if (!loadSave().profile.setupDone) {
+        // one tap: a random delegate straight onto the campus (change it later in Menu)
+        const all = [...SETUP_ORDER.main, ...SETUP_ORDER.other];
+        const st = setupState();
+        st.faction = all[(Date.now() >>> 3) % all.length] as FactionId;
+        applySetup(st);
+      } else mode = 'walk';
     });
     notifyGameReady();
   }
@@ -470,9 +487,23 @@ export function startHub(app: App): void {
   // ---------------------------------------------------------------- boot mode
   if (visit.returnDoor && world.doors.get(visit.returnDoor)) {
     const h = world.doors.get(visit.returnDoor)!;
+    const id = visit.returnDoor;
     visit.returnDoor = null;
     visit.titleShown = true;
-    startExit(h);
+    if ((save.plays[id] ?? 0) === visit.playsBefore) {
+      // declined ("Not now"): straight back on the path outside the ring, HUD at once, no
+      // re-prompt until the player has walked out of the ring and back
+      const pts = doorPts(h.def);
+      P.x = pts.E.x;
+      P.z = pts.E.z;
+      P.h = Math.atan2(h.def.nx, h.def.nz);
+      armed.set(id, false);
+      mode = 'walk';
+      placeCamera(P.x, P.z - LEAD, ZOOM, 0, true);
+    } else {
+      visit.tried.add(id);
+      startExit(h);
+    }
   } else if (!visit.titleShown) mode = 'title';
   if (!visit.playedAllSent && MINIGAME_IDS.every((id) => (save.plays[id] ?? 0) > 0)) {
     visit.playedAllSent = true;
@@ -500,6 +531,11 @@ export function startHub(app: App): void {
           tmpV.copy(headV).lerp(camV, i * 0.045);
           if (tmpV.x > f.x0 && tmpV.x < f.x1 && tmpV.z > f.z0 && tmpV.z < f.z1 && tmpV.y < f.y1) hide = true;
         }
+      }
+      // ... a building or tree south of the player whose top edge reaches above the bottom quarter
+      if (!hide && f.z0 > P.z + 0.5) {
+        tmpV.set(Math.max(f.x0, Math.min(f.x1, P.x)), f.y1, f.z0).project(camera);
+        if (tmpV.y > -0.5 && Math.abs(tmpV.x) < 1.1) hide = true;
       }
       // ... and anything covering a door that is in view
       for (const d of DOORS) {
@@ -542,14 +578,14 @@ export function startHub(app: App): void {
   function chooseAutoGuide(): MinigameId {
     const s = loadSave();
     const cur = visit.auto;
-    if (cur && isBuilt(cur) && !(s.plays[cur] ?? 0)) return cur;
+    if (cur && isBuilt(cur) && !(s.plays[cur] ?? 0) && !visit.tried.has(cur)) return cur;
     visit.auto = pickNearestGuide(s);
     return visit.auto;
   }
   function pickNearestGuide(s: ReturnType<typeof loadSave>): MinigameId {
     const open = DOORS.filter((d) => isBuilt(d.minigame));
     const pool = open.length ? open : DOORS;
-    const unplayed = pool.filter((d) => !(s.plays[d.minigame] ?? 0));
+    const unplayed = pool.filter((d) => !(s.plays[d.minigame] ?? 0) && !visit.tried.has(d.minigame));
     let best: DoorDef | null = null;
     let bd = Infinity;
     for (const d of unplayed.length ? unplayed : pool) {
@@ -568,7 +604,7 @@ export function startHub(app: App): void {
       barkCool = 8;
     }
     if (bubble || mode !== 'walk' || app.ui.modalOpen || screen) return;
-    if (barkCool > 0) return;
+    if (barkCool > 0 || doorSignOn) return; // a door sign on screen: no chatter as well
     let best: Speaker | null = null;
     let bd = Infinity;
     for (const sp of speakersFor(npcs, voices)) {
@@ -661,7 +697,8 @@ export function startHub(app: App): void {
     if (gid) {
       const d = DOORS.find((x) => x.minigame === gid)!;
       const metres = Math.max(1, Math.round(guidePath.length * 0.5 || Math.hypot(d.x - P.x, d.z - P.z)));
-      const txt = `${label(gid)} ▶ ${metres} m`;
+      // standing in the target's ring: no distance, just what to do
+      const txt = Math.hypot(d.x - P.x, d.z - P.z) < TRIGGER_R ? `${label(gid)} ▶ Walk in` : `${label(gid)} ▶ ${metres} m`;
       chip(c, s.x, s.y + 4, txt, { fill: PAL.marker[1], hi: PAL.marker[2], fg: INK });
       tmpV.set(d.x, 1, d.z);
       const pt = projectTo(tmpV, camera, f.ui.W, f.ui.H);
@@ -1049,15 +1086,8 @@ export function startHub(app: App): void {
         const sv = loadSave();
         // only the nearest door within ~12 m shows its name on its board; within the door card's
         // range (4 m) the card says it instead
-        let nearest: string | null = null;
-        let nearD = 12;
-        for (const [id, h] of world.doors) {
-          const d = Math.hypot(h.def.x - P.x, h.def.z - P.z);
-          if (d < nearD) {
-            nearD = d;
-            nearest = id;
-          }
-        }
+        const nearest = doorSignFor(P.x, P.z);
+        doorSignOn = nearest !== null;
         for (const [id, h] of world.doors) {
           if (id !== nearest) continue;
           const played = (sv.plays[id] ?? 0) > 0;

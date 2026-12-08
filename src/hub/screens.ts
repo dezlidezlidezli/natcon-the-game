@@ -56,19 +56,26 @@ export function screenExtraHits(f: Frame): HitSpec[] {
   return unpainted ? unpainted(f) : [];
 }
 
-const titleLayout = (f: Frame): { play: Rect; logoY: number } => {
+const titleLayout = (f: Frame): { play: Rect; choose: Rect; logoY: number } => {
   const s = f.uiSafe;
   const bw = Math.min(140, s.w - 20);
-  return { play: { x: Math.floor(s.x + (s.w - bw) / 2), y: s.y + s.h - 74, w: bw, h: 34 }, logoY: s.y + Math.max(26, Math.floor(s.h * 0.1)) };
+  const x = Math.floor(s.x + (s.w - bw) / 2);
+  // the buttons sit on their own backing panel near the bottom (never over a doorway)
+  return { play: { x, y: s.y + s.h - 70, w: bw, h: 34 }, choose: { x: x + 10, y: s.y + s.h - 31, w: bw - 20, h: 22 }, logoY: s.y + Math.max(26, Math.floor(s.h * 0.1)) };
 };
 
 /** Title: logo, one line, one big Play button. No ceremonial or legal text. */
-export function titleScreen(app: App, onPlay: () => void): Screen {
+export function titleScreen(app: App, onPlay: (choose: boolean) => void): Screen {
   let sc: Screen | null = null;
   sc = pushScreen(app, {
     modal: false,
     // The big Play face is painted by `top`; its hit is registered unpainted so "Play" is drawn once.
-    hits: () => [],
+    // the backing panel goes under the buttons (drawn before the hits are painted)
+    draw: (ctx, _t, f) => {
+      const { play, choose } = titleLayout(f);
+      panel(ctx, { x: play.x - 6, y: play.y - 6, w: play.w + 12, h: choose.y + choose.h - play.y + 12 }, PAL.ui.chip, { hi: PAL.ui.chipHi });
+    },
+    hits: (f) => [{ id: 'title-choose', rect: titleLayout(f).choose, label: 'Choose your delegate', variant: 'secondary', onPress: () => close(true) }],
     top: (ctx, t, f) => {
       const s = f.uiSafe;
       const { play, logoY } = titleLayout(f);
@@ -77,10 +84,19 @@ export function titleScreen(app: App, onPlay: () => void): Screen {
       const cw = Math.min(170, s.w - 8);
       const ch = 74;
       const card0 = { x: cx - (cw >> 1), y: logoY, w: cw, h: ch };
-      fill(ctx, cx - 30, 0, 3, logoY + 2, PAL.you[1]);
-      fill(ctx, cx + 27, 0, 3, logoY + 2, PAL.you[1]);
-      fill(ctx, cx - 31, 0, 1, logoY + 2, INK);
-      fill(ctx, cx + 30, 0, 1, logoY + 2, INK);
+      // a lanyard: one wide strap in a V from the top edge down to a clip on the card
+      for (let y = 0; y < logoY + 2; y++) {
+        const k = y / (logoY + 2);
+        const off = Math.round(30 - k * 22);
+        for (const sx of [-1, 1]) {
+          const x0 = cx + sx * off - (sx < 0 ? 5 : 0);
+          fill(ctx, x0, y, 5, 1, PAL.you[1]);
+          fill(ctx, sx < 0 ? x0 - 1 : x0 + 5, y, 1, 1, INK);
+          if (y % 6 === 0) fill(ctx, x0 + 1, y, 3, 1, PAL.you[2]);
+        }
+      }
+      fill(ctx, cx - 4, logoY - 3, 8, 5, PAL.metal[1]);
+      fill(ctx, cx - 4, logoY - 3, 8, 1, INK);
       panel(ctx, card0, PAL.paper, { hi: PAL.path[3], lo: PAL.path[1], shadow: true });
       fill(ctx, card0.x + 1, card0.y + 1, cw - 2, 12, PAL.unity[0]);
       fill(ctx, cx - 8, card0.y + 4, 16, 3, PAL.metal[1]);
@@ -97,13 +113,13 @@ export function titleScreen(app: App, onPlay: () => void): Screen {
       if (pressed) fill(ctx, play.x + 3, play.y + play.h + 3, play.w - 6, 1, PAL.marker[2]);
     },
   });
-  const hitsFor = (f: Frame): HitSpec[] => [{ id: 'title-play', rect: titleLayout(f).play, label: 'Play', variant: 'primary', onPress: () => close() }];
+  const hitsFor = (f: Frame): HitSpec[] => [{ id: 'title-play', rect: titleLayout(f).play, label: 'Play', variant: 'primary', onPress: () => close(false) }];
   unpainted = hitsFor;
   const inner = sc;
-  const close = (): void => {
+  const close = (choose: boolean): void => {
     if (unpainted === hitsFor) unpainted = null;
     inner.close();
-    onPlay();
+    onPlay(choose);
   };
   return {
     close() {

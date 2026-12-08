@@ -240,4 +240,18 @@ describe('hub collision at fences', () => {
       }
     }
   });
+
+  it('one name sign per door, and never two door signs at once', async () => {
+    const { doorSignFor } = await import('../src/data/hubSigns');
+    const names = new Set(DOORS.map((d) => d.minigame));
+    expect(names.size).toBe(DOORS.length);
+    for (let x = -32; x <= 32; x += 1) {
+      for (let z = -46; z <= 40; z += 1) {
+        const id = doorSignFor(x, z);
+        // a single id (or none) per position: the label code draws exactly this one sign
+        if (id) expect(DOORS.filter((d) => d.minigame === id)).toHaveLength(1);
+      }
+    }
+    for (const d of DOORS) expect(doorSignFor(d.x, d.z)).toBe(d.minigame);
+  });
 });

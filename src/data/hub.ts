@@ -246,10 +246,10 @@ const T = (x: number, z: number, seed = 1): PropDef => ({ kind: 'tree', x, z, se
 
 export const PROPS: readonly PropDef[] = [
   // gum trees (interior; halved for the frame budget)
-  T(-30, -42, 3), T(-3, -42, 7), T(10.5, -36.5, 11), T(-7, -36.5, 2),
-  T(-5.5, -1.8, 15), T(19.5, -3, 19), T(29.5, -5, 23), T(-1, -15.5, 27),
-  T(-29, -4.5, 31), T(-10, 21, 35), T(-17, 37.5, 39),
-  T(17.5, 37.6, 43), T(-30.2, 37, 47), T(26, -17.7, 51), T(30, -45, 55),
+  // (none within 6 m of the boundary hedge: canopies there swallowed the player at the edge)
+  T(10.5, -36.5, 11), T(-7, -36.5, 2),
+  T(-5.5, -1.8, 15), T(19.5, -3, 19), T(-1, -15.5, 27),
+  T(-10, 21, 35),
   // shrubs (low, solid)
   { kind: 'shrub', x: -9, z: 18.8 }, { kind: 'shrub', x: 9.5, z: 18.8 }, { kind: 'shrub', x: -29, z: 14.5 },
   // vehicles

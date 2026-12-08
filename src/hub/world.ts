@@ -420,7 +420,7 @@ function doorDressing(d: DoorDef, roofH: number, marker: DoorMarker): { root: TH
   const boardY = d.label === 'side' ? 3.95 : d.building ? 3.55 : 3.75;
   // name board (the 2D tag with the name is drawn on it)
   // (one box: the outline pass draws its edge)
-  addBox(root, 3.4, 1.0, 0.14, boardM, 0, boardY, 0.33).userData.noMask = true;
+  // (no 3D board: the 2D sign is the one name board; the awning carries the door's colour)
   // beacon column: from just above the board to well above the roof
   const top = Math.max(roofH, 4) + 3.2;
   // the pole starts above the roof (it never draws over its own facade); gates start above the beam
@@ -840,9 +840,10 @@ export function buildWorld(): World {
       return (s % 10000) / 10000;
     };
     const sides: [number, number, number, number, number][] = [
-      [B.x0 - 30, B.z0 - 16, B.x1 + 30, B.z0 - 0.5, 1],
-      [B.x0 - 16, B.z0, B.x0 - 0.5, B.z1 + 6, 0.8],
-      [B.x1 + 0.5, B.z0, B.x1 + 16, B.z1 + 6, 0.8],
+      // bush stands back 3 m from the hedge, so its canopy never hangs over the edge paths
+      [B.x0 - 30, B.z0 - 16, B.x1 + 30, B.z0 - 3, 1],
+      [B.x0 - 16, B.z0, B.x0 - 3, B.z1 + 6, 0.8],
+      [B.x1 + 3, B.z0, B.x1 + 16, B.z1 + 6, 0.8],
       [B.x0 - 16, B.z1 + 1.2, B.x1 + 16, B.z1 + 6, 0.12], // camera side: low scrub, never a wall of dark blobs
     ];
     for (const [x0, z0, x1, z1, tall] of sides) {
