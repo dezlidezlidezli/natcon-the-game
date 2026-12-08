@@ -12,6 +12,10 @@ export class PixelLayer {
   readonly ctx: CanvasRenderingContext2D;
   private out: CanvasRenderingContext2D;
   grid: Grid;
+  /** Something was drawn since the last clear (set by the wrapped ctx draw calls). */
+  private touched = true;
+  /** The visible canvas holds pixels (so an untouched frame must still clear it once). */
+  private shown = true;
 
   constructor(canvas: HTMLCanvasElement, private which: 'world' | 'ui', frame: Frame) {
     this.canvas = canvas;
@@ -19,6 +23,17 @@ export class PixelLayer {
     this.ctx = this.off.getContext('2d') as CanvasRenderingContext2D;
     this.out = canvas.getContext('2d') as CanvasRenderingContext2D;
     this.grid = frame[which];
+    // Track drawing so an empty layer (no tags this frame, say) skips its two full-screen
+    // device-resolution passes (clear + upscale blit) instead of presenting transparency.
+    const c = this.ctx as unknown as Record<string, unknown>;
+    for (const k of ['fillRect', 'strokeRect', 'drawImage', 'fill', 'stroke', 'fillText', 'strokeText', 'putImageData']) {
+      const f = c[k] as ((...a: unknown[]) => unknown) | undefined;
+      if (typeof f !== 'function') continue;
+      c[k] = (...a: unknown[]): unknown => {
+        this.touched = true;
+        return f.apply(this.ctx, a);
+      };
+    }
     this.resize(frame);
   }
 
@@ -37,14 +52,24 @@ export class PixelLayer {
     if (this.off.height !== this.grid.H) this.off.height = this.grid.H;
     this.ctx.imageSmoothingEnabled = false;
     this.out.imageSmoothingEnabled = false;
+    this.touched = this.shown = true;
   }
 
   clear(): void {
     this.ctx.setTransform(1, 0, 0, 1, 0, 0);
-    this.ctx.clearRect(0, 0, this.grid.W, this.grid.H);
+    if (this.touched) this.ctx.clearRect(0, 0, this.grid.W, this.grid.H);
+    this.touched = false;
   }
 
   present(): void {
+    if (!this.touched) {
+      if (this.shown) {
+        this.out.clearRect(0, 0, this.canvas.width, this.canvas.height);
+        this.shown = false;
+      }
+      return;
+    }
+    this.shown = true;
     const s = this.grid.s;
     this.out.imageSmoothingEnabled = false;
     this.out.clearRect(0, 0, this.canvas.width, this.canvas.height);

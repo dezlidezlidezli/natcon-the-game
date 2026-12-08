@@ -95,8 +95,16 @@ export class App {
     if (this.running) return;
     this.running = true;
     let first = true;
+    let lastDrawn = 0;
     const loop = (now: number): void => {
       requestAnimationFrame(loop);
+      // Nothing to draw while hidden; on 90/120 Hz screens draw at most ~60 fps (every frame
+      // costs battery and the look is a 60 fps one).
+      if (document.hidden && !first) return;
+      if (now - lastDrawn < 11 && !first) return;
+      lastDrawn = now;
+      const t0 = performance.now();
+      this.pipeline.frameBegin(now);
       this.frame = getFrame();
       // WebGL loss: if not restored within 6 visible seconds, save and reload.
       if (this.pipeline.lost && !document.hidden) {
@@ -118,6 +126,7 @@ export class App {
       this.ui.render(now / 1000);
       this.tags.present();
       this.uiLayer.present();
+      this.pipeline.frameEnd(performance.now() - t0);
       if (first) {
         first = false;
         document.documentElement.dataset.ready = '1';

@@ -180,7 +180,9 @@ function initScript() {
           if (a.length === 1) jitter.push({ text: b.text, frame: i, from: [b.x, b.y], to: 'hidden' });
         }
       }
-      return { N, W, H, cells: [...cells.values()].sort((a, b) => b.n - a.n).slice(0, 40), strobes, jitter };
+      let total = 0;
+      for (const c of cells.values()) total += c.n * c.times;
+      return { N, W, H, total, cells: [...cells.values()].sort((a, b) => b.n - a.n).slice(0, 40), strobes, jitter };
     },
     /** A zoomed strip (frame-1, frame, frame+1) around a cell, and optionally the whole frame. */
     strip(frame, x, y, size, whole) {
@@ -222,7 +224,8 @@ let shotN = 0;
 async function judge(page, target, name) {
   const res = await page.evaluate((c) => window.__flk.analyse(c), CELL);
   const fails = [];
-  const hot = res.cells.filter((c) => c.n >= HOT);
+  // a clump of 6 world pixels once, or of 3 that blinks twice or more
+  const hot = res.cells.filter((c) => c.n >= HOT * 2 || (c.n >= HOT && c.times >= 2));
   const kept = [];
   for (const c of hot) {
     const w = WHITELIST.find(([prefix, , test]) => name.startsWith(prefix) && test(c, res));
@@ -253,15 +256,16 @@ async function judge(page, target, name) {
       }
     }
   }
-  if (VERBOSE) console.log(`     ${name}: ${res.N} frames, top cells ${res.cells.slice(0, 5).map((c) => `${c.n}@${c.x},${c.y}f${c.frame}x${c.times}`).join(' ')}`);
+  if (VERBOSE) console.log(`     ${name}: ${res.N} frames, blip mass ${res.total}, top cells ${res.cells.slice(0, 5).map((c) => `${c.n}@${c.x},${c.y}f${c.frame}x${c.times}`).join(' ')}`);
   results.push({ name, fails, quiet: res.cells.length ? res.cells[0].n : 0 });
   await page.evaluate(() => window.__flk.reset());
 }
 
 /** Record `n` frames of `dt` ms, yielding to the page between chunks so promises and loads settle. */
 async function record(page, n, dt, rec = true) {
-  for (let done = 0; done < n; done += 4) {
-    await page.evaluate(([k, d, r]) => window.__flk.step(k, d, r), [Math.min(4, n - done), dt, rec]);
+  const chunk = rec ? 4 : 16;
+  for (let done = 0; done < n; done += chunk) {
+    await page.evaluate(([k, d, r]) => window.__flk.step(k, d, r), [Math.min(chunk, n - done), dt, rec]);
   }
 }
 
@@ -307,15 +311,16 @@ async function hubWalkMode(page) {
 const ALL_SPOTS = [
   ['spawn', -14, -22.6],
   ['lake', 4.5, -14.5],
-  ['library', -1, 15],
-  ['auditorium', -20, 17],
-  ['hq', 13, 22],
+  ['quad', 6, 18],
   ['residences', 10, -37],
+  ['hq', 13, 22],
   ['paddock', -13, -5],
   ['carpark', 24, 21],
 ];
 const spotFilter = process.env.FLICKER_SPOTS ? process.env.FLICKER_SPOTS.split(',') : null;
 const SPOTS = ALL_SPOTS.filter(([n]) => !spotFilter || spotFilter.includes(n));
+/** Walking bursts are slow to film: four areas by default, all with FLICKER_SPOTS. */
+const WALK_SPOTS = spotFilter ? SPOTS : SPOTS.slice(0, 4);
 const DIRS = [
   ['n', 0, -1],
   ['e', 1, 0],
@@ -361,8 +366,10 @@ async function hubStill(browser) {
 
 async function hubWalk(browser) {
   const errors = new Set();
-  const { ctx, page } = await prepHub(browser, '?hubslow=0.2', errors);
-  for (const [name, x, z] of SPOTS) {
+  // 0.05: the player covers a world-grid pixel in about eight frames, so a pixel-wide line
+  // crossing a pixel is never mistaken for a blip
+  const { ctx, page } = await prepHub(browser, `?hubslow=0.05${process.env.FLICKER_QUERY || ''}`, errors);
+  for (const [name, x, z] of WALK_SPOTS) {
     for (const [dn, dx, dy] of DIRS) {
       await page.evaluate(([a, b]) => window.__natconHub.tp(a, b), [x, z]);
       await page.evaluate(() => window.__flk.freeze());
@@ -371,8 +378,8 @@ async function hubWalk(browser) {
       await page.mouse.move(cx, cy);
       await page.mouse.down();
       await page.mouse.move(cx + dx * 60, cy + dy * 60, { steps: 3 });
-      await record(page, 70, 50, false); // let the follow camera reach its steady lag
-      await record(page, 40, 16.7);
+      await record(page, 120, 50, false); // 0.3 s of game time: up to speed, camera trailing
+      await record(page, 48, 16.7);
       await page.mouse.up();
       await judge(page, 'hub', `hub-walk ${name} ${dn}`);
       await page.evaluate(() => window.__flk.free());

@@ -192,6 +192,47 @@ export function box(
   return b;
 }
 
+/**
+ * Merge the static child meshes of `parent` that share a material into one mesh per material
+ * (fewer draw calls; identical pixels). Only leaf meshes with a single material are merged; the
+ * merged mesh sits at identity under `parent`, so `parent` itself may still move or sway.
+ */
+export function mergeStatic(parent: THREE.Object3D): void {
+  parent.updateMatrix();
+  const byMat = new Map<THREE.Material, THREE.Mesh[]>();
+  for (const c of parent.children) {
+    const m = c as THREE.Mesh;
+    if (!m.isMesh || Array.isArray(m.material) || m.children.length || m.userData.noMask || (m.material as THREE.Material).transparent) continue;
+    const list = byMat.get(m.material as THREE.Material) ?? [];
+    list.push(m);
+    byMat.set(m.material as THREE.Material, list);
+  }
+  for (const [mat, list] of byMat) {
+    if (list.length < 2) continue;
+    const parts = list.map((m) => {
+      m.updateMatrix();
+      const g = (m.geometry.index ? m.geometry.toNonIndexed() : m.geometry.clone()).applyMatrix4(m.matrix);
+      m.geometry.dispose();
+      m.removeFromParent();
+      return g;
+    });
+    const n = parts.reduce((a, g) => a + (g.attributes.position as THREE.BufferAttribute).count, 0);
+    const out = new THREE.BufferGeometry();
+    for (const [name, size] of [['position', 3], ['normal', 3], ['uv', 2]] as const) {
+      if (!parts.every((g) => g.attributes[name])) continue;
+      const arr = new Float32Array(n * size);
+      let o = 0;
+      for (const g of parts) {
+        const a = g.attributes[name] as THREE.BufferAttribute;
+        for (let i = 0; i < a.count; i++) for (let k = 0; k < size; k++) arr[o++] = a.getComponent(i, k);
+      }
+      out.setAttribute(name, new THREE.BufferAttribute(arr, size));
+    }
+    for (const g of parts) g.dispose();
+    parent.add(new THREE.Mesh(out, mat));
+  }
+}
+
 /** A flat ground plane (world UVs), optionally tagged for seams. */
 export function groundPlane(w: number, d: number, mat: THREE.Material, y = 0, tag?: { id: number; prio: number }): THREE.Mesh {
   const m = new THREE.Mesh(planeWorldUV(new THREE.PlaneGeometry(w, d), w, d), mat);
@@ -380,12 +421,13 @@ export interface GumTree {
 }
 
 /** A gum tree. `dark` for background bush (no shadow, darker leaves). */
+const treeMats = lazy(() => ({ bark: step({ map: TEX.bark() }), leaf: step({ map: TEX.leaf() }), leafDark: step({ map: TEX.leafDark() }) }));
+const benchMat = lazy(() => step({ map: TEX.wood() }));
+
 export function gumTree(seed = 1, scale = 1, dark = false, outline = true): GumTree {
   const t = new THREE.Group();
   t.scale.setScalar(scale);
-  const bark = step({ map: TEX.bark() });
-  const leaf = step({ map: TEX.leaf() });
-  const leafDark = step({ map: TEX.leafDark() });
+  const { bark, leaf, leafDark } = treeMats();
   let s = seed;
   const r = (): number => {
     s = (s * 16807) % 2147483647;
@@ -417,6 +459,7 @@ export function gumTree(seed = 1, scale = 1, dark = false, outline = true): GumT
     c.rotation.set(r() * 3, r() * 3, r() * 3);
     crown.add(c);
   }
+  mergeStatic(crown); // branches + 5-7 leaf clumps -> at most 3 meshes; the crown still sways
   if (outline) LowResPipeline.mark(t, propId(), OUTLINE.tree);
   if (!dark) t.add(blobShadow(2.2, 1.8));
   const ph = r() * 6;
@@ -432,13 +475,14 @@ export function gumTree(seed = 1, scale = 1, dark = false, outline = true): GumT
 /** A park bench (2.2 m long, along x). */
 export function bench(): THREE.Group {
   const g = new THREE.Group();
-  const plank = step({ map: TEX.wood() });
+  const plank = benchMat();
   for (let i = 0; i < 3; i++) box(2.2, 0.08, 0.18, plank, 0, 0.62, -0.2 + i * 0.2, g);
   for (let i = 0; i < 2; i++) box(2.2, 0.18, 0.06, plank, 0, 0.95 + i * 0.24, -0.36, g);
   for (const sx of [-0.9, 0.9]) {
     box(0.1, 0.62, 0.5, col(PAL.metal[0]), sx, 0.31, 0, g);
     box(0.1, 0.7, 0.08, col(PAL.metal[0]), sx, 0.95, -0.38, g);
   }
+  mergeStatic(g); // 9 boxes -> 2 meshes
   LowResPipeline.mark(g, propId(), OUTLINE.prop);
   g.add(blobShadow(1.2, 0.8));
   return g;
@@ -464,6 +508,7 @@ export function noticeboard(): THREE.Group {
   face.position.set(0, 1.62, 0.1);
   g.add(face);
   box(2.6, 0.12, 0.5, col(PAL.wood[1]), 0, 2.62, 0.05, g).rotation.x = -0.25;
+  mergeStatic(g);
   LowResPipeline.mark(g, propId(), OUTLINE.prop);
   g.add(blobShadow(1.3, 0.7));
   return g;

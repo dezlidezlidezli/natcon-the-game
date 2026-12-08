@@ -235,8 +235,9 @@ export function playMinigame(app: App, def: MinigameDef, opts: PlayOptions = {})
         let sx = 0;
         let sy = 0;
         if (nowS < shakeUntil) {
-          sx = (Math.floor(nowS * 40) % 2 ? 1 : -1) * shakeK;
-          sy = (Math.floor(nowS * 30) % 2 ? 1 : -1) * Math.max(0, shakeK - 1);
+          // a chunky 8 Hz shake: at 40 Hz it beat against the display refresh and read as a strobe
+          sx = (Math.floor(nowS * 16) % 2 ? 1 : -1) * shakeK;
+          sy = (Math.floor(nowS * 12) % 2 ? 1 : -1) * Math.max(0, shakeK - 1);
         }
         c.save();
         c.setTransform(1, 0, 0, 1, f.stage.x + sx, f.stage.y + sy);
@@ -294,27 +295,54 @@ export function playMinigame(app: App, def: MinigameDef, opts: PlayOptions = {})
   });
 }
 
+/** Stick base and knob sprites, painted once per radius (the per-pixel circles cost thousands of
+ * fillRects a frame). */
+const stickSprites = new Map<string, HTMLCanvasElement>();
+function stickSprite(kind: 'base' | 'knob', R: number): HTMLCanvasElement {
+  const key = `${kind}${R}`;
+  let c = stickSprites.get(key);
+  if (c) return c;
+  const r = kind === 'base' ? R + 3 : 10;
+  c = document.createElement('canvas');
+  c.width = c.height = r * 2 + 1;
+  const g = c.getContext('2d') as CanvasRenderingContext2D;
+  if (kind === 'base') paintStickBase(g, r, r, R);
+  else paintStickKnob(g, r, r);
+  stickSprites.set(key, c);
+  return c;
+}
+
 /** The floating stick, drawn in the house style (from the reference HUD). */
 export function drawStick(c: CanvasRenderingContext2D, cx: number, cy: number, kx: number, ky: number): void {
   const R = STICK_RADIUS;
-  const disc = (x0: number, y0: number, r: number, col: string): void => {
-    c.fillStyle = col;
-    for (let y = -r; y <= r; y++) for (let x = -r; x <= r; x++) if (x * x + y * y <= r * r + r * 0.8) c.fillRect(x0 + x, y0 + y, 1, 1);
-  };
-  const circle = (x0: number, y0: number, r: number, col: string, th = 1): void => {
-    c.fillStyle = col;
-    for (let y = -r - 1; y <= r + 1; y++) {
-      for (let x = -r - 1; x <= r + 1; x++) {
-        const d = Math.hypot(x, y);
-        if (d <= r + 0.5 && d > r + 0.5 - th) c.fillRect(x0 + x, y0 + y, 1, 1);
-      }
+  const b = stickSprite('base', R);
+  const k = stickSprite('knob', R);
+  if (c.imageSmoothingEnabled) c.imageSmoothingEnabled = false;
+  c.drawImage(b, Math.round(cx) - (b.width >> 1), Math.round(cy) - (b.height >> 1));
+  c.drawImage(k, Math.round(kx) - (k.width >> 1), Math.round(ky) - (k.height >> 1));
+}
+
+function disc(c: CanvasRenderingContext2D, x0: number, y0: number, r: number, col: string): void {
+  c.fillStyle = col;
+  for (let y = -r; y <= r; y++) for (let x = -r; x <= r; x++) if (x * x + y * y <= r * r + r * 0.8) c.fillRect(x0 + x, y0 + y, 1, 1);
+}
+function circle(c: CanvasRenderingContext2D, x0: number, y0: number, r: number, col: string, th = 1): void {
+  c.fillStyle = col;
+  for (let y = -r - 1; y <= r + 1; y++) {
+    for (let x = -r - 1; x <= r + 1; x++) {
+      const d = Math.hypot(x, y);
+      if (d <= r + 0.5 && d > r + 0.5 - th) c.fillRect(x0 + x, y0 + y, 1, 1);
     }
-  };
-  disc(cx, cy, R, 'rgba(23,18,14,.35)');
-  circle(cx, cy, R + 1, INK, 1);
-  circle(cx, cy, R, PAL.paper, 2);
-  circle(cx, cy, R - 2, INK, 1);
-  disc(kx, ky, 9, INK);
-  disc(kx, ky, 8, PAL.concrete[2]);
-  disc(kx - 1, ky - 1, 6, PAL.path[3]);
+  }
+}
+function paintStickBase(c: CanvasRenderingContext2D, cx: number, cy: number, R: number): void {
+  disc(c, cx, cy, R, 'rgba(23,18,14,.35)');
+  circle(c, cx, cy, R + 1, INK, 1);
+  circle(c, cx, cy, R, PAL.paper, 2);
+  circle(c, cx, cy, R - 2, INK, 1);
+}
+function paintStickKnob(c: CanvasRenderingContext2D, kx: number, ky: number): void {
+  disc(c, kx, ky, 9, INK);
+  disc(c, kx, ky, 8, PAL.concrete[2]);
+  disc(c, kx - 1, ky - 1, 6, PAL.path[3]);
 }

@@ -116,22 +116,25 @@ export function drawText(ctx: Ctx2D, s: string, x: number, y: number, col: strin
   const k = Math.max(1, Math.round(o.scale ?? 1));
   x = Math.round(x);
   y = Math.round(y);
-  const plot = (ox: number, oy: number, c: string): void => {
-    ctx.fillStyle = c;
-    let cx = x;
-    for (const ch of s) {
-      const gl = glyph(font, ch);
-      for (let r = 0; r < gl.length; r++) {
-        const row = gl[r] as string;
-        for (let c2 = 0; c2 < row.length; c2++) if (row[c2] === '#') ctx.fillRect(cx + c2 * k + ox, y + r * k + oy, k, k);
-      }
-      cx += ((gl[0] as string).length + 1) * k;
-    }
-  };
-  if (o.outline) for (const [ox, oy] of [[-1, 0], [1, 0], [0, -1], [0, 1], [-1, -1], [1, -1], [-1, 1], [1, 1]] as const) plot(ox * k, oy * k, o.outline);
-  if (o.shadow) plot(k, k, o.shadow);
-  plot(0, 0, col);
   const tw = textWidth(s, font) * k;
+  // Pixel text is hundreds of 1x1 fillRects (9x that with an outline): a line drawn again (HUD,
+  // tags, labels, popups) is blitted from a cached sprite instead. Identical pixels: plain
+  // source-over compositing is associative, so sprite-then-blit equals plotting in place (at
+  // globalAlpha 1; translucent draws plot directly).
+  const spr = s && ctx.globalAlpha === 1 && ctx.globalCompositeOperation === 'source-over' ? textSprite(s, font, k, col, o.outline ?? null, o.shadow ?? null, tw) : null;
+  if (spr) {
+    const pad = o.outline ? k : 0;
+    if (ctx.imageSmoothingEnabled) ctx.imageSmoothingEnabled = false;
+    ctx.drawImage(spr, x - pad, y - pad);
+    clipLog(ctx, s, x, y, tw, k, font, o);
+    return tw;
+  }
+  drawTextPlain(ctx, s, x, y, col, font, k, o.outline ?? null, o.shadow ?? null);
+  clipLog(ctx, s, x, y, tw, k, font, o);
+  return tw;
+}
+
+function clipLog(ctx: Ctx2D, s: string, x: number, y: number, tw: number, k: number, font: Glyphs, o: DrawTextOptions): void {
   const log = (globalThis as { __ncClip?: ClipRecord[] | null }).__ncClip;
   if (log && s.trim() && 'getTransform' in ctx) {
     const m = ctx.getTransform();
@@ -147,7 +150,70 @@ export function drawText(ctx: Ctx2D, s: string, x: number, y: number, col: strin
       tiny: font === TINY,
     });
   }
-  return tw;
+}
+
+// ------------------------------------------------------------------ text sprite cache
+type SpriteCanvas = HTMLCanvasElement | OffscreenCanvas;
+const SPRITE_MAX = 400;
+const sprites = new Map<string, SpriteCanvas>();
+/** Lines seen once: a sprite is made on the second draw, so one-off strings (a number counting up
+ * every frame) never pay for a canvas. */
+const seenOnce = new Set<string>();
+const fontIds = new Map<Glyphs, number>();
+const canMakeCanvas = (): boolean => typeof OffscreenCanvas !== 'undefined' || typeof document !== 'undefined';
+
+function textSprite(s: string, font: Glyphs, k: number, col: string, outline: string | null, shadow: string | null, tw: number): SpriteCanvas | null {
+  let fid = fontIds.get(font);
+  if (fid === undefined) {
+    fid = fontIds.size;
+    fontIds.set(font, fid);
+  }
+  const key = `${fid}|${k}|${col}|${outline ?? ''}|${shadow ?? ''}|${s}`;
+  const hit = sprites.get(key);
+  if (hit) {
+    // keep recently used lines at the young end (Map order = age)
+    sprites.delete(key);
+    sprites.set(key, hit);
+    return hit;
+  }
+  if (!seenOnce.has(key)) {
+    if (seenOnce.size > 2000) seenOnce.clear();
+    seenOnce.add(key);
+    return null;
+  }
+  if (!canMakeCanvas()) return null;
+  seenOnce.delete(key);
+  let rows = 0;
+  for (const ch of s) rows = Math.max(rows, glyph(font, ch).length);
+  const pad = outline ? k : 0;
+  const w = tw + pad * 2 + (shadow ? k : 0);
+  const h = rows * k + pad * 2 + (shadow ? k : 0);
+  if (w <= 0 || h <= 0) return null;
+  const c: SpriteCanvas = typeof OffscreenCanvas !== 'undefined' ? new OffscreenCanvas(w, h) : Object.assign(document.createElement('canvas'), { width: w, height: h });
+  const g = c.getContext('2d') as Ctx2D | null;
+  if (!g) return null;
+  drawTextPlain(g, s, pad, pad, col, font, k, outline, shadow);
+  sprites.set(key, c);
+  if (sprites.size > SPRITE_MAX) sprites.delete(sprites.keys().next().value as string);
+  return c;
+}
+
+function drawTextPlain(ctx: Ctx2D, s: string, x: number, y: number, col: string, font: Glyphs, k: number, outline: string | null, shadow: string | null): void {
+  const plot = (ox: number, oy: number, c: string): void => {
+    ctx.fillStyle = c;
+    let cx = x;
+    for (const ch of s) {
+      const gl = glyph(font, ch);
+      for (let r = 0; r < gl.length; r++) {
+        const row = gl[r] as string;
+        for (let c2 = 0; c2 < row.length; c2++) if (row[c2] === '#') ctx.fillRect(cx + c2 * k + ox, y + r * k + oy, k, k);
+      }
+      cx += ((gl[0] as string).length + 1) * k;
+    }
+  };
+  if (outline) for (const [ox, oy] of [[-1, 0], [1, 0], [0, -1], [0, 1], [-1, -1], [1, -1], [-1, 1], [1, 1]] as const) plot(ox * k, oy * k, outline);
+  if (shadow) plot(k, k, shadow);
+  plot(0, 0, col);
 }
 
 /**

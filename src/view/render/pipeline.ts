@@ -38,12 +38,68 @@ export const OUTLINE = {
   path: 0.1,
 } as const;
 
+/** Dev-only sampling hook (window.__ncPerf, used by tests/e2e/perf.cjs). */
+let perfHook: ((p: LowResPipeline, jsMs: number) => void) | null = null;
+function installPerfHook(p: LowResPipeline): void {
+  const N = 600;
+  const ms = new Float32Array(N);
+  const calls = new Float32Array(N);
+  const tris = new Float32Array(N);
+  let n = 0;
+  perfHook = (pl, jsMs) => {
+    const i = n++ % N;
+    ms[i] = jsMs;
+    calls[i] = pl.perf.frameCalls;
+    tris[i] = pl.perf.frameTris;
+  };
+  const stat = (a: Float32Array, k: number): { avg: number; p95: number; max: number } => {
+    const v = Array.from(a.subarray(0, k)).sort((x, y) => x - y);
+    const avg = v.reduce((s, x) => s + x, 0) / Math.max(1, k);
+    return { avg, p95: v[Math.floor(k * 0.95)] ?? 0, max: v[k - 1] ?? 0 };
+  };
+  (window as unknown as { __ncPerf?: unknown }).__ncPerf = {
+    reset: () => {
+      n = 0;
+    },
+    snapshot: () => {
+      const k = Math.min(n, N);
+      const mem = p.renderer.info.memory;
+      return {
+        frames: k,
+        ms: stat(ms, k),
+        calls: stat(calls, k),
+        tris: stat(tris, k),
+        programs: p.renderer.info.programs?.length ?? 0,
+        textures: mem.textures,
+        geometries: mem.geometries,
+        level: p.quality,
+        res: [p.renderW, p.renderH],
+      };
+    },
+    setQuality: (lv: number) => p.setQuality(lv, true),
+  };
+}
+
 export class LowResPipeline {
   readonly renderer: THREE.WebGLRenderer;
   readonly canvas: HTMLCanvasElement;
   grid: Grid = { s: 1, W: 4, H: 4, css: 1, safe: { top: 0, right: 0, bottom: 0, left: 0 } };
   private DW = 4;
   private DH = 4;
+  /**
+   * Adaptive quality (the governor): 0 renders at the world grid; 1 renders one integer scale
+   * coarser; 2 also renders the outline mask at half that size. `grid`, `W`, `H` and `project()`
+   * always stay on the frame's world grid (name tags line up with it), only the internal render
+   * target shrinks.
+   */
+  quality = 0;
+  /** Internal render size and its integer scale to device pixels. */
+  renderW = 4;
+  renderH = 4;
+  private rs = 1;
+  /** The governor runs only when true (off under SwiftShader, where timings are meaningless). */
+  autoQuality = true;
+  private gov = { last: 0, ema: 16.7, js: 4, slow: 0, fast: 0, steppedUp: false };
   /** True while the WebGL context is lost (the host decides whether to rebuild or reload). */
   lost = false;
   private rtColor: THREE.WebGLRenderTarget;
@@ -54,6 +110,8 @@ export class LowResPipeline {
   private postCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
   /** Turn the outline pass off (saves the mask render) for very simple scenes. */
   outlines = true;
+  /** Per-frame counters (draw calls / triangles of every render() this frame, JS ms of the frame). */
+  readonly perf = { calls: 0, tris: 0, frameCalls: 0, frameTris: 0, jsMs: 0, frames: 0 };
 
   constructor(opts: { canvas: HTMLCanvasElement; frame: Frame }) {
     this.canvas = opts.canvas;
@@ -117,6 +175,17 @@ export class LowResPipeline {
       this.lost = false;
     });
     this.resize(opts.frame);
+    // `?quality=0|1|2` pins a level; the governor is off under SwiftShader (headless tests), where
+    // frame times say nothing about a phone.
+    const q = typeof location !== 'undefined' ? new URLSearchParams(location.search).get('quality') : null;
+    if (q !== null && q !== 'auto') this.setQuality(Number(q) || 0, true);
+    else if (q !== 'auto') {
+      const gl = this.renderer.getContext();
+      const dbg = gl.getExtension('WEBGL_debug_renderer_info');
+      const name = String(dbg ? gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER));
+      if (/swiftshader|llvmpipe|software/i.test(name)) this.autoQuality = false;
+    }
+    if (import.meta.env.DEV) installPerfHook(this);
   }
 
   get W(): number {
@@ -135,10 +204,66 @@ export class LowResPipeline {
     this.DW = frame.DW;
     this.DH = frame.DH;
     this.renderer.setSize(frame.DW, frame.DH, false); // backing store only; CSS stays 100%
-    this.rtColor.setSize(g.W, g.H);
-    this.rtMask.setSize(g.W, g.H);
-    (this.post.uniforms.texel as THREE.IUniform<THREE.Vector2>).value.set(1 / g.W, 1 / g.H);
-    snapUniform.value.set(g.W / 2, g.H / 2);
+    this.applySize();
+  }
+
+  private applySize(): void {
+    const g = this.grid;
+    const rs = g.s + (this.quality >= 1 ? 1 : 0);
+    this.rs = rs;
+    this.renderW = Math.ceil(this.DW / rs);
+    this.renderH = Math.ceil(this.DH / rs);
+    this.rtColor.setSize(this.renderW, this.renderH);
+    const mw = this.quality >= 2 ? Math.ceil(this.renderW / 2) : this.renderW;
+    const mh = this.quality >= 2 ? Math.ceil(this.renderH / 2) : this.renderH;
+    this.rtMask.setSize(mw, mh);
+    (this.post.uniforms.texel as THREE.IUniform<THREE.Vector2>).value.set(1 / mw, 1 / mh);
+    snapUniform.value.set(this.renderW / 2, this.renderH / 2);
+  }
+
+  /** Set the quality level (0..2). `pin` stops the governor (dev hook, `?quality=`). */
+  setQuality(level: number, pin = false): void {
+    if (pin) this.autoQuality = false;
+    const q = Math.max(0, Math.min(2, Math.round(level)));
+    if (q === this.quality) return;
+    this.quality = q;
+    if (this.DW > 4) this.applySize();
+  }
+
+  /**
+   * The governor, fed once per drawn frame. Drops one quality step when the smoothed frame time
+   * stays over 22 ms for 2 s; steps back up at most once, after 10 s of solid 60 fps with light
+   * JS work (a 60 Hz display never reports frames under 16.7 ms, so "fast" means the frame
+   * interval holds near 16.7 ms and the JS part of the frame stays under 12 ms).
+   */
+  private govern(now: number): void {
+    const g = this.gov;
+    const dt = g.last ? now - g.last : 0;
+    g.last = now;
+    if (!this.autoQuality || dt <= 0 || dt > 250) {
+      g.slow = g.fast = 0;
+      return;
+    }
+    g.ema += (dt - g.ema) * 0.1;
+    g.js += (this.perf.jsMs - g.js) * 0.1;
+    if (g.ema > 22) {
+      g.slow += dt;
+      g.fast = 0;
+      if (g.slow > 2000 && this.quality < 2) {
+        this.setQuality(this.quality + 1);
+        g.slow = 0;
+      }
+    } else {
+      g.slow = 0;
+      if (!g.steppedUp && this.quality > 0 && g.ema < 17.5 && g.js < 12) {
+        g.fast += dt;
+        if (g.fast > 10000) {
+          this.setQuality(this.quality - 1);
+          g.steppedUp = true;
+          g.fast = 0;
+        }
+      } else g.fast = 0;
+    }
   }
 
   /** Tag every mesh under `obj` with an outline id. prio >= .5 draws ink; lower draws a soft seam. */
@@ -155,7 +280,16 @@ export class LowResPipeline {
       m = new THREE.ShaderMaterial({
         side,
         uniforms: { uSnap: snapUniform, uId: { value: id }, uPrio: { value: prio } },
-        vertexShader: `uniform vec2 uSnap; varying float vD; void main(){ vec4 mv = modelViewMatrix*vec4(position,1.); vD = -mv.z; gl_Position = projectionMatrix*mv; ${snapGlsl('mv')} }`,
+        // skinning chunks: characters are one skinned mesh each (no-ops for plain meshes)
+        vertexShader: `#include <common>
+          #include <skinning_pars_vertex>
+          uniform vec2 uSnap; varying float vD;
+          void main(){
+            vec3 transformed = position;
+            #include <skinbase_vertex>
+            #include <skinning_vertex>
+            vec4 mv = modelViewMatrix*vec4(transformed,1.); vD = -mv.z; gl_Position = projectionMatrix*mv; ${snapGlsl('mv')}
+          }`,
         fragmentShader: 'uniform float uId, uPrio; varying float vD; void main(){ gl_FragColor = vec4(uId, vD/200., uPrio, 1.); }',
       });
       this.maskMats.set(k, m);
@@ -163,12 +297,32 @@ export class LowResPipeline {
     return m;
   }
 
+  // mask-pass scratch, reused every frame (no per-frame allocation)
+  private swapped: THREE.Mesh[] = [];
+  private swappedMats: (THREE.Material | THREE.Material[])[] = [];
+  private hidden: THREE.Object3D[] = [];
+  private prevClear = new THREE.Color();
+  private collect = (o: THREE.Object3D): void => {
+    const mesh = o as THREE.Mesh;
+    if (!(mesh.isMesh || (o as THREE.Sprite).isSprite)) return;
+    const mat = mesh.material;
+    const first = (Array.isArray(mat) ? mat[0] : mat) as THREE.Material;
+    const md = o.userData.mask as MaskTag | undefined;
+    if ((o as THREE.Sprite).isSprite || o.userData.noMask || (!md && first.transparent)) {
+      this.hidden.push(o);
+      return;
+    }
+    this.swapped.push(mesh);
+    this.swappedMats.push(mat);
+    mesh.material = this.maskMat(md ? md.id : 0, md ? md.prio : 0, first.side);
+  };
+
   /** Render a scene through the pipeline to the canvas. Sets the camera aspect for you. */
   render(scene: THREE.Scene, camera: THREE.Camera): void {
     const r = this.renderer;
     if ((camera as THREE.PerspectiveCamera).isPerspectiveCamera) {
       const pc = camera as THREE.PerspectiveCamera;
-      const aspect = this.W / this.H;
+      const aspect = this.renderW / this.renderH;
       if (pc.aspect !== aspect) {
         pc.aspect = aspect;
         pc.updateProjectionMatrix();
@@ -180,54 +334,75 @@ export class LowResPipeline {
     if (sf && sf.isFog) fr.set(sf.near, sf.far);
     else fr.set(1e6, 2e6);
     if (this.lost) return;
+    const info = r.info;
+    const autoReset = info.autoReset;
+    info.autoReset = false;
+    const c0 = info.render.calls;
+    const t0 = info.render.triangles;
     r.setRenderTarget(this.rtColor);
     r.render(scene, camera);
     if (this.outlines) {
-      const swapped: [THREE.Mesh, THREE.Material | THREE.Material[]][] = [];
-      const hidden: THREE.Object3D[] = [];
+      const swapped = this.swapped;
+      const hidden = this.hidden;
       const bg = scene.background;
       const fog = scene.fog;
       scene.background = null;
       scene.fog = null;
-      scene.traverseVisible((o) => {
-        const mesh = o as THREE.Mesh;
-        if (!(mesh.isMesh || (o as THREE.Sprite).isSprite)) return;
-        const mat = mesh.material;
-        const first = (Array.isArray(mat) ? mat[0] : mat) as THREE.Material;
-        const md = o.userData.mask as MaskTag | undefined;
-        if ((o as THREE.Sprite).isSprite || o.userData.noMask || (!md && first.transparent)) {
-          hidden.push(o);
-          return;
-        }
-        swapped.push([mesh, mat]);
-        mesh.material = this.maskMat(md ? md.id : 0, md ? md.prio : 0, first.side);
-      });
-      for (const o of hidden) o.visible = false;
-      const prevClear = r.getClearColor(new THREE.Color());
+      scene.traverseVisible(this.collect);
+      for (let i = 0; i < hidden.length; i++) (hidden[i] as THREE.Object3D).visible = false;
+      r.getClearColor(this.prevClear);
       const prevAlpha = r.getClearAlpha();
       r.setClearColor(0x000000, 0);
       r.setRenderTarget(this.rtMask);
       r.clear();
+      // Same frame number as the colour pass: three then skips re-uploading skinning bones and
+      // re-checking geometry for every object (identical within one frame).
+      info.render.frame--;
       r.render(scene, camera);
-      r.setClearColor(prevClear, prevAlpha);
-      for (const [o, m] of swapped) o.material = m;
-      for (const o of hidden) o.visible = true;
+      r.setClearColor(this.prevClear, prevAlpha);
+      for (let i = 0; i < swapped.length; i++) (swapped[i] as THREE.Mesh).material = this.swappedMats[i] as THREE.Material;
+      for (let i = 0; i < hidden.length; i++) (hidden[i] as THREE.Object3D).visible = true;
+      swapped.length = 0;
+      this.swappedMats.length = 0;
+      hidden.length = 0;
       scene.background = bg;
       scene.fog = fog;
     }
     r.setRenderTarget(null);
     // Exact integer upscale, top-left aligned; overflow past the canvas is clipped (bleed).
-    const s = this.grid.s;
-    r.setViewport(0, (this.DH - this.grid.H * s) , this.grid.W * s, this.grid.H * s);
+    const s = this.rs;
+    r.setViewport(0, this.DH - this.renderH * s, this.renderW * s, this.renderH * s);
     r.render(this.postScene, this.postCam);
     r.setViewport(0, 0, this.DW, this.DH);
+    this.perf.calls += info.render.calls - c0;
+    this.perf.tris += info.render.triangles - t0;
+    info.autoReset = autoReset;
+  }
+
+  /** App loop: a new frame starts (`now` = the rAF timestamp). */
+  frameBegin(now: number): void {
+    this.govern(now);
+    this.perf.calls = 0;
+    this.perf.tris = 0;
+  }
+
+  /** App loop: the frame is done (`jsMs` = time spent in tick + UI + present). */
+  frameEnd(jsMs: number): void {
+    const p = this.perf;
+    p.frameCalls = p.calls;
+    p.frameTris = p.tris;
+    p.jsMs = jsMs;
+    p.frames++;
+    perfHook?.(this, jsMs);
   }
 
   /** Project a world point to integer world-grid pixel coordinates (NaN when off screen). */
   project(p: THREE.Vector3, camera: THREE.Camera): [number, number] {
     const v = p.clone().project(camera);
     if (Math.abs(v.x) > 1.02 || Math.abs(v.y) > 1.02 || v.z > 1) return [NaN, NaN];
-    return [Math.round((v.x * 0.5 + 0.5) * this.W), Math.round((-v.y * 0.5 + 0.5) * this.H)];
+    // the render target may be coarser than the world grid (quality > 0): map through device px
+    const k = this.rs / this.grid.s;
+    return [Math.round((v.x * 0.5 + 0.5) * this.renderW * k), Math.round((-v.y * 0.5 + 0.5) * this.renderH * k)];
   }
 
   dispose(): void {

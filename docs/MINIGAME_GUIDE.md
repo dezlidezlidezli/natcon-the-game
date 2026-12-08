@@ -202,6 +202,12 @@ resize). Check yours with `?probe=1`.
    Set `frustumCulled = false` on any mesh whose vertices you move after creation.
 6. People stand on free floor: at least 0.9 m between characters, 0.5 m from walls and props, and
    no prop or tree between the camera and a character or sign the player must read.
+7. Layers on a wall (frame, glass, sign, plate) stand >= 0.06 m proud of what is behind them and
+   use `proud(colour, layer)`; ground decals sit above the scene's tallest ground layer.
+8. Nothing flips on one frame's evidence: fades, label show/hide and camera steps need hysteresis.
+   Follow cameras move in whole world-grid pixels once the zoom is steady (see `placeCamera`).
+9. `node tests/e2e/flicker.cjs` (frame-by-frame, slow motion) must pass: no region may change
+   and change straight back. Whitelist intended one-frame effects there, with a reason.
 
 ## 5. Kit API (`src/view/kit/index.ts`)
 
