@@ -429,8 +429,8 @@ export class Ui {
           const again = { x: r.x + r.w - 8 - bw, y: by, w: bw, h: 26 };
           const campus = { x: r.x + 8, y: by, w: bw, h: 26 };
           return [
-            { id: 'res-campus', rect: this.leftHand ? campus : again, label: 'Campus', variant: 'primary', onPress: () => done('campus') },
-            { id: 'res-again', rect: this.leftHand ? again : campus, label: 'Replay', variant: 'secondary', onPress: () => done('again') },
+            { id: 'res-campus', rect: this.leftHand ? campus : again, label: 'Campus', variant: 'primary', onPress: () => { if (this.now - t0 > 0.8) done('campus'); } },
+            { id: 'res-again', rect: this.leftHand ? again : campus, label: 'Replay', variant: 'secondary', onPress: () => { if (this.now - t0 > 0.8) done('again'); } },
           ];
         },
       };
