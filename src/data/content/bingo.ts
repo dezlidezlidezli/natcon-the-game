@@ -29,15 +29,11 @@ export const MINIGAME_MOMENTS = {
   cog: {
     'signed-cog': 'Every faction signed the cog',
     'forged-signature': 'Traced a forged signature',
-    'merged-duplicate': 'Merged the duplicate motions',
   },
   bizcomm: {
     'ate-motion': 'Ate a motion',
     'tore-motion': 'Tore up a motion',
-    'sat-on-motion': 'Sat on a motion',
-    'shredded-motion': 'Shredded a motion under the table',
-    'ate-en-bloc': 'Ate the whole en bloc bundle',
-    'caught': 'Caught by the Chair (point of order)',
+    caught: 'Caught by the Chair (point of order)',
   },
   dining: {
     'hot-lunch': 'Reached the bain-marie while it was still hot',
@@ -45,19 +41,19 @@ export const MINIGAME_MOMENTS = {
     'exact-change': 'Made change for the vending machine',
   },
   media: {
-    'no-comment': 'Used the No comment chip',
-    quoted: 'Got quoted (anonymously, per the procedural)',
-    unquoted: 'Reached the doors with an empty Quote meter',
+    'no-comment': 'Spotted by student media (no comment)',
+    quoted: 'Got quoted (spotted twice)',
+    unquoted: 'Reached the doors without being spotted',
   },
   punch: {
     'punch-1145': 'Someone yelled "Punch!" at 11:45',
+    /** Still declared in punch/meta.ts (punch.test.ts keeps the two equal); the torch is gone, so no square uses it. */
     'torch-arrived': 'The security torch reached the window',
     'perfect-cup': 'Poured a cup exactly on the line',
   },
   quorum: {
     schrodinger: "Gauges level at the bell: Schrodinger's quorum",
     inquorate: 'Emptied the room below quorum',
-    'proxy-walkout': 'A proxy-holder left with five votes',
     'stood-outside': 'A bloc stopped just outside the doors',
   },
   enbloc: {
@@ -162,9 +158,6 @@ export const BINGO_SQUARES = [
   // Business committee
   { id: 'sq-ate-motion', label: 'Ate a motion', key: 'bizcomm:ate-motion', moments: ['bizcomm:ate-motion'], source: 'owner' },
   { id: 'sq-tore-motion', label: 'Tore up a motion', key: 'bizcomm:tore-motion', moments: ['bizcomm:tore-motion'], source: 'owner' },
-  { id: 'sq-sat-on-motion', label: 'Sat on a motion', key: 'bizcomm:sat-on-motion', moments: ['bizcomm:sat-on-motion'], source: 'owner' },
-  { id: 'sq-shredded', label: 'Shredded under table', key: 'bizcomm:shredded-motion', moments: ['bizcomm:shredded-motion'], source: 'owner' },
-  { id: 'sq-ate-bloc', label: 'Ate a whole bloc', key: 'bizcomm:ate-en-bloc', moments: ['bizcomm:ate-en-bloc'], source: 'owner' },
   { id: 'sq-no-motion', label: 'What motion?', key: 'bizcomm:caught', moments: ['bizcomm:caught', 'hub:heard-no-motion'], source: 'owner' },
   // Dining hall rush
   { id: 'sq-hot-lunch', label: 'Still-hot lunch', key: 'dining:hot-lunch', moments: ['dining:hot-lunch'], source: 'invented' },
@@ -176,18 +169,16 @@ export const BINGO_SQUARES = [
   { id: 'sq-unquoted', label: 'Made it unquoted', key: 'media:unquoted', moments: ['media:unquoted'], source: 'invented' },
   // Mix the punch
   { id: 'sq-punch-1145', label: 'Punch! at 11:45', key: 'punch:punch-1145', moments: ['punch:punch-1145', 'hub:heard-punch'], source: 'reported 2025' },
-  { id: 'sq-torch', label: 'Security torch', key: 'punch:torch-arrived', moments: ['punch:torch-arrived'], source: 'owner' },
   { id: 'sq-perfect-cup', label: 'Ratio: classified', key: 'punch:perfect-cup', moments: ['punch:perfect-cup'], source: 'invented' },
   // Quorum pull
   { id: 'sq-schrodinger', label: "Schrodinger's quorum", key: 'quorum:schrodinger', moments: ['quorum:schrodinger', 'hub:heard-quorum-possibly'], source: 'reported 2025' },
   { id: 'sq-inquorate', label: 'Inquorate!', key: 'quorum:inquorate', moments: ['quorum:inquorate'], source: 'reported 2025' },
-  { id: 'sq-proxy-walkout', label: 'Five proxies walk out', key: 'quorum:proxy-walkout', moments: ['quorum:proxy-walkout'], source: 'owner' },
   { id: 'sq-standing-outside', label: 'Standing outside', key: 'quorum:stood-outside', moments: ['quorum:stood-outside', 'hub:heard-standing-outside'], source: 'reported 2025' },
   // En bloc rush
   { id: 'sq-en-bloc', label: 'Moved en bloc', key: 'enbloc:moved-en-bloc', moments: ['enbloc:moved-en-bloc'], source: 'reported 2025' },
   { id: 'sq-heard-en-bloc', label: 'Whole chapter en bloc', key: 'hub:heard-en-bloc', moments: ['hub:heard-en-bloc'], source: 'reported 2025' },
   { id: 'sq-whole-chapter', label: 'A whole chapter', key: 'enbloc:whole-chapter', moments: ['enbloc:whole-chapter'], source: 'reported 2025' },
-  { id: 'sq-duplicate', label: 'Merged a duplicate', key: 'enbloc:merged-duplicate', moments: ['enbloc:merged-duplicate', 'cog:merged-duplicate'], source: 'reported 2025' },
+  { id: 'sq-duplicate', label: 'Merged a duplicate', key: 'enbloc:merged-duplicate', moments: ['enbloc:merged-duplicate'], source: 'reported 2025' },
   // Chant-off (and heard on the hub)
   { id: 'sq-six-seven', label: 'Six seven!', key: 'chant:six-seven', moments: ['chant:six-seven', 'hub:heard-six-seven'], source: 'reported 2025' },
   { id: 'sq-shame', label: 'SHAME!', key: 'hub:heard-shame', moments: ['hub:heard-shame', 'chant:shame'], source: 'reported 2025' },

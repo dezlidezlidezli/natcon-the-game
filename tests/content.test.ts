@@ -1,7 +1,5 @@
 import { describe, expect, it } from 'vitest';
 import {
-  BAG_CLUTTER,
-  BAG_FACTION_EXTRAS,
   BARKS,
   BINGO_SQUARES,
   BIZCOMM_TITLE_POOL,
@@ -16,10 +14,8 @@ import {
   CHANT_LEAD,
   CHANT_LINES,
   CHAPTERS,
-  COG_CLUES,
   CONTENT,
   DEPOSIT_REASONS,
-  DINING_PUZZLES,
   FACTIONS,
   FREE_SQUARE,
   HEADLINES,
@@ -27,13 +23,26 @@ import {
   KEYTOWEL_SPOTS,
   KIT_ITEMS,
   KIT_COPY,
-  MASTHEADS,
   MINIGAME_MOMENTS,
   MINIGAMES,
   MOTIONS,
-  PUNCH_RECIPES,
 } from '../src/data/content';
 import * as ALL from '../src/data/content';
+import { meta as bizcommMeta } from '../src/minigames/bizcomm/meta';
+import { meta as chantMeta } from '../src/minigames/chant/meta';
+import { meta as checkinMeta } from '../src/minigames/checkin/meta';
+import { meta as cogMeta } from '../src/minigames/cog/meta';
+import { meta as diningMeta } from '../src/minigames/dining/meta';
+import { meta as enblocMeta } from '../src/minigames/enbloc/meta';
+import { meta as keytowelMeta } from '../src/minigames/keytowel/meta';
+import { meta as mediaMeta } from '../src/minigames/media/meta';
+import { meta as punchMeta } from '../src/minigames/punch/meta';
+import { meta as quorumMeta } from '../src/minigames/quorum/meta';
+
+const METAS = {
+  bizcomm: bizcommMeta, chant: chantMeta, checkin: checkinMeta, cog: cogMeta, dining: diningMeta,
+  enbloc: enblocMeta, keytowel: keytowelMeta, media: mediaMeta, punch: punchMeta, quorum: quorumMeta,
+};
 
 const MINIGAME_IDS = ['checkin', 'cog', 'bizcomm', 'dining', 'media', 'punch', 'quorum', 'enbloc', 'chant', 'keytowel'] as const;
 const FACTION_IDS = FACTIONS.map((f) => f.id);
@@ -182,6 +191,12 @@ describe('bingo', () => {
     for (const k of declared) expect(k).toMatch(MOMENT);
   });
 
+  it('declares exactly the moments each game declares in its meta (parked games included)', () => {
+    for (const id of MINIGAME_IDS) {
+      expect(Object.keys(MINIGAME_MOMENTS[id]).sort(), id).toEqual(Object.keys(METAS[id].moments).sort());
+    }
+  });
+
   it('covers every minigame and the hub', () => {
     for (const id of [...MINIGAME_IDS, 'hub']) {
       expect(BINGO_SQUARES.some((s) => s.moments.some((m) => m.startsWith(`${id}:`))), id).toBe(true);
@@ -251,39 +266,11 @@ describe('minigames', () => {
   });
 
   it('has well-formed lists for each game', () => {
-    expect(BAG_CLUTTER.length).toBeGreaterThanOrEqual(15);
-    for (const s of BAG_CLUTTER) expect(s.length, s).toBeLessThanOrEqual(22);
-    for (const f of FACTION_IDS) expect(BAG_FACTION_EXTRAS[f].length, f).toBeGreaterThan(0);
-
-    for (const p of DINING_PUZZLES) {
-      expect(p.prompt.length, p.id).toBeLessThanOrEqual(40);
-      expect(p.options.length, p.id).toBe(3);
-      for (const o of p.options) expect(o.length, p.id).toBeLessThanOrEqual(14);
-      expect(new Set(p.options).size, p.id).toBe(3);
-    }
-    for (const kind of ['lanyard', 'change', 'tray', 'chant']) {
-      expect(DINING_PUZZLES.filter((p) => p.kind === kind).length, kind).toBeGreaterThanOrEqual(4);
-    }
-    expect(unique(DINING_PUZZLES.map((p) => p.id))).toEqual([]);
-
     const slots = /\{([A-Z]+)\}/g;
-    const cogKinds = ['backs', 'rejects', 'together', 'apart'] as const;
-    for (const k of cogKinds) {
-      for (const t of [...COG_CLUES[k], ...COG_CLUES.shorthand[k]]) {
-        const used = [...t.matchAll(slots)].map((x) => x[1]);
-        const want = k === 'backs' || k === 'rejects' ? ['A', 'M'] : ['A', 'B'];
-        expect([...new Set(used)].sort(), t).toEqual(want);
-      }
-    }
-
     for (const h of HEADLINES) {
       expect([...h.matchAll(slots)].every((x) => x[1] === 'NAME' || x[1] === 'FACTION'), h).toBe(true);
       expect(h.length, h).toBeLessThanOrEqual(60);
     }
-    expect(MASTHEADS.length).toBeGreaterThanOrEqual(4);
-
-    expect(PUNCH_RECIPES.length).toBeGreaterThanOrEqual(8);
-    for (const r of PUNCH_RECIPES) expect(r.ratio.every((n) => n > 0), r.id).toBe(true);
 
     for (const c of CHANT_LINES) expect(c.beats, c.id).toBeGreaterThan(0);
     for (const f of FACTION_IDS) expect(CHANT_LINES.some((c) => c.id === CHANT_LEAD[f]), f).toBe(true);
@@ -331,22 +318,10 @@ describe('political substance (DECISIONS: Motions and political substance)', () 
     expect(POLICY_MOTIONS.filter((m) => gag.test(m.title) || gag.test(m.short)).map((m) => m.id)).toEqual([]);
   });
 
-  it('feeds cog clues, BizComm titles and En Bloc duplicates from procedural motions only', () => {
+  it('feeds cog sheets, BizComm titles and En Bloc duplicates from procedural motions only', () => {
     for (const pool of [COG_MOTION_POOL, BIZCOMM_TITLE_POOL, ENBLOC_DUPLICATE_POOL]) {
       expect(pool.length).toBeGreaterThanOrEqual(16);
       for (const m of pool) expect(m.destructible, m.id).toBe(true);
-    }
-    // Every template x motion combination is procedural and none of them threatens to eat it.
-    const templates = [
-      ...COG_CLUES.backs, ...COG_CLUES.rejects,
-      ...COG_CLUES.shorthand.backs, ...COG_CLUES.shorthand.rejects,
-    ];
-    for (const t of templates) {
-      expect(/\beat/i.test(t), t).toBe(false);
-      for (const m of COG_MOTION_POOL) {
-        const filled = t.replace('{A}', 'Unity').replace('{M}', m.short);
-        expect(POLICY_MOTIONS.some((p) => filled.includes(p.short)), filled).toBe(false);
-      }
     }
   });
 
@@ -365,6 +340,26 @@ describe('political substance (DECISIONS: Motions and political substance)', () 
   it('never uses a typed name on headlines or share cards', () => {
     expect(HEADLINE_NAME_RULE.allowTypedName).toBe(false);
     expect(SHARE_CARD.allowTypedName).toBe(false);
+  });
+});
+
+describe('standing content rules', () => {
+  const copy = strings(ALL, 'content');
+
+  it('never mentions orange juice', () => {
+    expect(copy.filter(([, s]) => /orange juice|\bOJ\b/i.test(s))).toEqual([]);
+  });
+
+  it('never uses "Do. You. Fight?"', () => {
+    expect(copy.filter(([, s]) => /do\.?\s*you\.?\s*fight/i.test(s))).toEqual([]);
+  });
+
+  it('presents only CHANT_LINES as chants in the Chant-off copy', () => {
+    const norm = (t: string): string => t.toLowerCase().replace(/[^a-z0-9]/g, '');
+    const chants = new Set<string>(CHANT_LINES.map((c) => norm(c.text)));
+    const quoted = strings(MINIGAMES.chant, 'chant').flatMap(([, s]) => [...s.matchAll(/(?:^|\s)'([^']+)'/g)].map((x) => x[1] as string));
+    expect(quoted.length).toBeGreaterThan(0);
+    for (const q of quoted) expect(chants.has(norm(q)), q).toBe(true);
   });
 });
 

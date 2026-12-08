@@ -10,8 +10,8 @@
  *   never the joke and `destructible: false`.
  * - Jokes about the agenda, catering and logistics live only in the `procedural` chapter
  *   ("Conference Business"), `destructible: true`.
- * - Only PROCEDURAL_MOTIONS may be shown by title while eaten, torn, sat on, shredded, forged onto
- *   a cog, duplicated, or named in a clue about who opposes what. Anywhere else a destroyed sheet
+ * - Only PROCEDURAL_MOTIONS may be shown by title while eaten, torn, binned, signed onto a cog or
+ *   duplicated. Anywhere else a destroyed sheet
  *   shows a motion number and a faction colour stripe, never a title or a chapter.
  */
 
@@ -151,213 +151,21 @@ export const PROCEDURAL_MOTIONS = [
 
 export const MOTIONS: readonly Motion[] = [...POLICY_MOTIONS, ...PROCEDURAL_MOTIONS];
 
-/** BizComm sheets shown by title, cog clue {M} slots and En Bloc duplicates come only from here. */
+/**
+ * BizComm sheets shown by title, cog sheets and En Bloc duplicates come only from here. BizComm
+ * sheets show only a motion number and a faction colour stripe unless drawn from this pool.
+ */
 export const COG_MOTION_POOL = PROCEDURAL_MOTIONS;
 export const BIZCOMM_TITLE_POOL = PROCEDURAL_MOTIONS;
 export const ENBLOC_DUPLICATE_POOL = PROCEDURAL_MOTIONS;
 
-// ------------------------------------------------------------------ M5 Check-in
-
-export const CHECKIN_WAIT = [
-  'Hour one. The shade is generous.',
-  'Hour two. The queue moves one delegate.',
-  'Hour three. Someone starts a chant. Someone stops it.',
-  'Hour four. The shade is a rumour.',
-] as const;
-
-/** Bag clutter to drag aside (at most 22 characters each). */
-export const BAG_CLUTTER = [
-  'Phone charger',
-  'Spare phone charger',
-  'Squashed muesli bar',
-  'One sock',
-  '523-page Policy Book',
-  'Sunscreen, almost out',
-  'Sunglasses',
-  'Thermos',
-  'Earplugs',
-  'Highlighters, all dry',
-  'Packet of tissues',
-  'Bus timetable',
-  'Hoodie (Ballarat)',
-  'Water bottle',
-  'Bruised apple',
-  'Phone at 4%',
-  'Umbrella (Ballarat)',
-  'Tote bag in a tote bag',
-  'Code of Conduct',
-  'Lanyard sleeve, empty',
-] as const;
-
-/** Faction-specific bag contents (PROPOSAL M5 flavour). */
-export const BAG_FACTION_EXTRAS = {
-  salt: ['Stack of papers', 'More papers', 'Flyers (spare)'],
-  unity: ['Spare proxy forms', 'Spare navy tee', 'Caucus seating plan'],
-  left: ['Badge tin', 'More badges', 'Old cog draft'],
-  grassroots: ['Three name tags', 'Group chat printout'],
-  regional: ['Exact $50, on top', 'Car keys', 'Thermos of tea'],
-  observer: ['Glossary (wrong)', 'Map of the wrong campus'],
-  media: ['Notepad', 'Second notepad', 'Pen, other pen'],
-  liberal: ['Ironed shirt', 'Unused speaking notes'],
-} as const satisfies Record<ContentFactionId, readonly string[]>;
-
-/** Notes in the bag: one real $50, the rest decoys. Stylised notes only (no real designs). */
-export const BAG_NOTES = [
-  { id: 'fifty', label: '$50 note', real: true, value: 50 },
-  { id: 'five', label: '$5 note', real: false, value: 5 },
-  { id: 'twenty', label: '$20 note', real: false, value: 20 },
-  { id: 'board-game', label: 'Board-game fifty', real: false, value: 0 },
-  { id: 'corner', label: 'Corner of a fifty', real: false, value: 0 },
-  { id: 'raffle', label: 'Raffle ticket ($50 prize)', real: false, value: 0 },
-  { id: 'receipt', label: 'Receipt for $50', real: false, value: 0 },
-] as const;
-
-export const CHECKIN_LINES = {
-  sleeve: 'ID in the sleeve. It seals. Hands off after that.',
-  sign: 'Sign the Code of Conduct. Your real signature.',
-  handOver: 'Hand over the $50. Just the fifty.',
-  threeTwenties: "Three twenties? We'll hold the full $60.",
-  done: 'Key, towel, lanyard. You are a delegate.',
-} as const;
-
 // ------------------------------------------------------------------ M1 Cog the motions
 
-export type ClueKind = 'backs' | 'rejects' | 'together' | 'apart';
-
-/**
- * Clue sentence templates. Slots: {A} and {B} are faction short names, {M} is the `short` of a
- * motion from COG_MOTION_POOL (procedural motions only, never a policy motion).
- * 'backs' / 'rejects' use {A} and {M}; 'together' / 'apart' use {A} and {B}.
- * `shorthand` versions are for the Student media flavour (clue cards in shorthand).
- */
-export const COG_CLUES = {
-  backs: [
-    '{A} will sign {M}. They said so twice.',
-    '{A} wrote {M}. Or copied it. Either way.',
-    'Overheard at the urn: {A} likes {M}.',
-    '{A} has {M} highlighted in three colours.',
-    "{A}'s whip says yes to {M}.",
-    '{A} stuck a gold star on {M}.',
-  ],
-  rejects: [
-    '{A} wants {M} sent back to committee.',
-    '{A} walked out the last time {M} came up.',
-    "{A} says {M} needs 'another read'. Forever.",
-    "{A} has {M} under 'no' in the group chat.",
-    "{A} won't touch {M}. Not even on the table.",
-    '{A} sighed audibly at {M}.',
-  ],
-  together: [
-    '{A} and {B} are backing the same motion. Awkward.',
-    '{A} and {B} highlighted the same page. Coincidence.',
-    "{A} copied {B}'s homework. Same motion.",
-    '{A} and {B} are pretending not to agree.',
-  ],
-  apart: [
-    "{A} and {B} won't sign the same page.",
-    'Whatever {A} backs, {B} backs something else.',
-    '{A} and {B} sat at opposite ends. Different motions.',
-    "{A} and {B} agree on nothing. Not even lunch.",
-  ],
-  shorthand: {
-    backs: ['{A} sgns {M}. Cnfmd.', '{A} pro {M}.'],
-    rejects: ['{A} vs {M}. Firm no.', '{A} anti {M}.'],
-    together: ['{A}+{B} same mtn.', '{A}={B} on mtn.'],
-    apart: ['{A}/{B} diff mtns.', '{A} =/= {B}.'],
-  },
-} as const;
-
 export const COG_LINES = {
-  gridTitle: 'Who backs what?',
-  mergeBonus: 'Duplicates merged. The Policy Book lost a page.',
-  signPrompt: 'Trace the signature.',
-  forgePrompt: 'Their head wandered off. Forge it. Carefully.',
   bell: 'Ding. The cog is what it is.',
 } as const;
 
-// ------------------------------------------------------------------ M2 Business committee
-
-/**
- * Sheets on the table show only a motion number and a faction colour stripe, never a title or a
- * chapter, unless the sheet is drawn from BIZCOMM_TITLE_POOL (procedural motions).
- */
-export const BIZCOMM_LINES = {
-  chairLooking: 'The Chair looks up...',
-  chairAway: 'The Chair is reading.',
-  catches: [
-    'Point of order: is the delegate eating the agenda?',
-    'Is the delegate sitting on a motion?',
-    'Was that a tear? That sounded like a tear.',
-    'Why is there paper under the table?',
-  ],
-  denials: ['What motion? There was no motion.', 'Mm. Fibre.', 'I was stretching.'],
-  water: 'Water. For procedural reasons.',
-  enBlocBundle: 'EN BLOC: 26 MOTIONS',
-  scoreCard: 'Order paper: {n} of 418 reached',
-  /** Nameplate variants for the table (H9-style renames, no real meme names). */
-  nameplates: ['BUSINESS COMMITTEE', 'BIZCOMM', 'THE COMMITTEE', 'MEME RABBIT (BY PROCEDURAL)'],
-} as const;
-
-// ------------------------------------------------------------------ M3 Dining hall rush
-
-export type DiningPuzzleKind = 'lanyard' | 'change' | 'tray' | 'chant';
-
-export interface DiningPuzzle {
-  id: string;
-  kind: DiningPuzzleKind;
-  /** At most 40 characters. */
-  prompt: string;
-  /** Exactly three options, each at most 14 characters. */
-  options: readonly [string, string, string];
-  /** Index of the right option. */
-  answer: 0 | 1 | 2;
-}
-
-export const DINING_PUZZLES = [
-  { id: 'lan-1', kind: 'lanyard', prompt: 'Match their lanyard: GREEN', options: ['Orange', 'Green', 'Blue'], answer: 1 },
-  { id: 'lan-2', kind: 'lanyard', prompt: 'Match their lanyard: ORANGE', options: ['Orange', 'Purple', 'Green'], answer: 0 },
-  { id: 'lan-3', kind: 'lanyard', prompt: 'Match their lanyard: BLUE', options: ['Green', 'Orange', 'Blue'], answer: 2 },
-  { id: 'lan-4', kind: 'lanyard', prompt: 'Match their lanyard: PURPLE', options: ['Purple', 'Blue', 'Orange'], answer: 0 },
-  { id: 'lan-5', kind: 'lanyard', prompt: 'Their lanyard says OBSERVER. Yours?', options: ['DELEGATE', 'OBSERVER', 'MEDIA'], answer: 0 },
-  { id: 'lan-6', kind: 'lanyard', prompt: 'Lanyard tag tampered with?', options: ['Yes', 'Sealed', 'Eaten'], answer: 1 },
-  { id: 'chg-1', kind: 'change', prompt: 'Water $3.50. You paid $5. Change?', options: ['$1.50', '$2.50', '$0.50'], answer: 0 },
-  { id: 'chg-2', kind: 'change', prompt: 'Chips $4.20. You paid $5. Change?', options: ['$1.20', '$0.20', '$0.80'], answer: 2 },
-  { id: 'chg-3', kind: 'change', prompt: 'Coffee $5.60. You paid $10. Change?', options: ['$5.40', '$4.40', '$4.60'], answer: 1 },
-  { id: 'chg-4', kind: 'change', prompt: 'Juice $2.70. You paid $5. Change?', options: ['$2.30', '$3.30', '$2.70'], answer: 0 },
-  { id: 'chg-5', kind: 'change', prompt: 'Two waters at $3.50. Paid $10?', options: ['$2.00', '$3.50', '$3.00'], answer: 2 },
-  { id: 'chg-6', kind: 'change', prompt: 'Muesli bar $2.20. You paid $3?', options: ['$1.20', '$0.80', '$0.70'], answer: 1 },
-  { id: 'try-1', kind: 'tray', prompt: 'Your card says V. Which tray?', options: ['Tray GF', 'Tray V', 'Tray DF'], answer: 1 },
-  { id: 'try-2', kind: 'tray', prompt: 'Your card says GF. Which tray?', options: ['Tray GF', 'Tray VG', 'Tray H'], answer: 0 },
-  { id: 'try-3', kind: 'tray', prompt: 'Your card says VG. Which tray?', options: ['Tray V', 'Tray DF', 'Tray VG'], answer: 2 },
-  { id: 'try-4', kind: 'tray', prompt: 'Your card says DF. Which tray?', options: ['Tray DF', 'Tray GF', 'Tray NF'], answer: 0 },
-  { id: 'try-5', kind: 'tray', prompt: 'Your card says H. Which tray?', options: ['Tray V', 'Tray H', 'Tray GF'], answer: 1 },
-  { id: 'try-6', kind: 'tray', prompt: 'Your card says NF. Which tray?', options: ['Tray DF', 'Tray VG', 'Tray NF'], answer: 2 },
-  { id: 'cht-1', kind: 'chant', prompt: 'Finish it: HECS is...', options: ['best!', 'fine', 'pending'], answer: 0 },
-  { id: 'cht-2', kind: 'chant', prompt: 'Finish it: Unity...', options: ['down', 'up!', 'pending'], answer: 1 },
-  { id: 'cht-3', kind: 'chant', prompt: 'Finish it: Student Unity...', options: ['Tuesday', 'Pending', 'Forever!'], answer: 2 },
-  { id: 'cht-4', kind: 'chant', prompt: 'Chair: "Motion 4.67." Floor:', options: ['Six seven!', 'Seconded', 'Bless you'], answer: 0 },
-  { id: 'cht-5', kind: 'chant', prompt: 'Speaker says something unpopular:', options: ['Encore', 'SHAME!', 'Bless you'], answer: 1 },
-  { id: 'cht-6', kind: 'chant', prompt: 'Finish it: Why is that...', options: ['then?', 'now?', 'though?'], answer: 2 },
-] as const satisfies readonly DiningPuzzle[];
-
-export const DINING_LINES = {
-  bumped: 'Bumped back one place.',
-  slipped: 'Slipped past. Politely.',
-  traysLow: 'Trays running low.',
-  reached: 'Bain-marie reached.',
-} as const;
-
 // ------------------------------------------------------------------ M4 Avoid student media
-
-/** Fictional mastheads only. Never a real student paper. */
-export const MASTHEADS = [
-  'The Daily Procedural',
-  'Inquorate',
-  'The Gum Leaf',
-  'Lakeside Ledger',
-  'The Bain-Marie',
-  'Point of Order Weekly',
-] as const;
 
 /**
  * Headline templates for the lose card and share card. Slots: {NAME} and {FACTION} (faction
@@ -396,52 +204,6 @@ export const REPORTER_CALLS = [
   'Is that a no?',
   'Anonymously, then?',
 ] as const;
-
-export const MEDIA_LINES = {
-  meterLabel: 'Quote meter',
-  noCommentChip: 'No comment',
-  noCameraZone: 'NO CAMERA ZONE',
-} as const;
-
-// ------------------------------------------------------------------ M6 Mix the punch
-
-/** Recipes: two measured parts and one classified part. No brands, never aspirational. */
-export const PUNCH_RECIPES = [
-  { id: 'courtyard', name: 'Courtyard Classic', ratio: [3, 1] },
-  { id: 'midnight', name: 'The Midnight Procedural', ratio: [2, 1] },
-  { id: 'quiet-time', name: 'Quiet-Time Cordial', ratio: [4, 1] },
-  { id: 'caucus', name: 'Caucus Blend', ratio: [1, 1] },
-  { id: 'en-bloc', name: 'En Bloc Batch', ratio: [5, 2] },
-  { id: 'splinter', name: 'The Splinter (Less Sugar)', ratio: [3, 2] },
-  { id: 'point-of-order', name: 'Point of Order', ratio: [2, 3] },
-  { id: 'schrodinger', name: "Schrodinger's Tub", ratio: [1, 1] },
-  { id: 'reaccredit', name: 'Re-accreditation Refresher', ratio: [3, 1] },
-  { id: 'bound-vote', name: 'The Bound Vote', ratio: [4, 3] },
-  { id: 'six-seven', name: 'Six Seven Special', ratio: [6, 7] },
-  { id: 'point-of-info', name: 'Point of Information', ratio: [2, 1] },
-] as const satisfies readonly { id: string; name: string; ratio: readonly [number, number] }[];
-
-export const PUNCH_LINES = {
-  ratioFormat: '{a} : {b} : classified',
-  ingredients: ['Yellow stuff', 'Red stuff', 'Classified'],
-  clock: ['11:45', '11:50', '11:55', '11:59'],
-  noiseLabel: 'Noise',
-  torchWarn: 'A torch drifts toward the window...',
-  serve: 'Cup!',
-  shh: 'Shh!',
-} as const;
-
-// ------------------------------------------------------------------ X2 Quorum pull
-
-export const QUORUM_LINES = {
-  gaugeDelegates: 'Delegates',
-  gaugeVotes: 'Votes',
-  modeEmpty: 'Pull quorum: empty the room',
-  modeFill: 'Make quorum: fill the room',
-  proxyTag: 'PROXY x5',
-  threshold: '50%',
-  bell: 'Ding. Gauges frozen.',
-} as const;
 
 // ------------------------------------------------------------------ X15 En bloc rush
 
@@ -497,12 +259,6 @@ export const CHANT_LEAD = {
   liberal: 'libs-up',
 } as const satisfies Record<ContentFactionId, string>;
 
-export const CHANT_LINES_UI = {
-  call: 'Motion 4.67.',
-  response: 'Six seven!',
-  volumeLabel: 'Volume share',
-} as const;
-
 // ------------------------------------------------------------------ X8 Key AND towel
 
 export const KEYTOWEL_SPOTS = [
@@ -554,8 +310,8 @@ export const MINIGAMES = {
     title: 'Check-in',
     doorSign: 'CHECK-IN',
     tutorial: [
-      'Drag the clutter aside and find the real $50. Not the $5.',
-      'Seal your ID in the lanyard, hand over the fifty, sign the Code.',
+      'Drag clutter aside to dig out the real $50. Not the $5.',
+      'Drag it to the desk. Then your ID, then the signed Code.',
     ],
     win: [
       'Key, towel, lanyard. You are now legally a delegate.',
@@ -573,9 +329,9 @@ export const MINIGAMES = {
       'The $5 note was a bold choice.',
       'You handed over socks. Please hand over the Code.',
       'Lanyard sleeve fiddled. Security has thoughts.',
-      "The shade moved. You didn't.",
+      'Wrong pocket, wrong note, wrong queue. Right bag, though.',
       'Still in the queue. Hour five.',
-      'Corner of a fifty. Half marks. No marks.',
+      'A board-game fifty. Lovely artwork. Not legal tender.',
     ],
     jokeGrade: "We'll hold the full $60",
     flavour: {
@@ -595,13 +351,13 @@ export const MINIGAMES = {
     title: 'Cog the Motions',
     doorSign: 'COG TABLE',
     tutorial: [
-      'Tick who backs which motion. Obvious crosses fill themselves in.',
-      'Drag agreeing motions into the cog, then trace each signature.',
+      "Each delegate holds up the motion they want. Find it in the tray.",
+      'Drag it into the cog. Three sheets in, and everyone signs.',
     ],
     win: [
       'The cog is signed. Nobody remembers agreeing. Perfect.',
       'Every faction signed. Some of them on purpose.',
-      'Duplicates merged. The Policy Book lost four pages.',
+      'Three sheets in, three signatures. Next table, please.',
       'A cog so stable you could put a cup on it.',
       'Signatures traced. Handwriting: plausible.',
       "Signed before the bell. The table didn't even wobble.",
@@ -614,8 +370,8 @@ export const MINIGAMES = {
       'You cogged the wrong motion. It was about the cog.',
       'Bell rang. The cog is now a working document.',
       'That forgery was shaky. Nobody believes you are three people.',
-      'The duplicate motion survived. It now has a duplicate.',
-      "The clue said 'after lunch'. It is now after lunch.",
+      'The photocopier jammed. The cog waited politely.',
+      'Wrong sheet. The delegate held their sign up higher.',
       'A table leg came off. The cog is stable, ish.',
     ],
     jokeGrade: 'Stable, ish',
@@ -626,7 +382,7 @@ export const MINIGAMES = {
       grassroots: 'Your signature counts for all three of you.',
       regional: 'You sign, then explain where your campus is. Twice.',
       observer: "You sign 'Observer'. It is accepted. Nobody checks.",
-      media: "You're watching through the glass. The clues are in shorthand.",
+      media: "You're watching through the glass. You read the signs from there.",
       liberal: 'Your signature is very neat. You practised it last night.',
     },
   },
@@ -636,23 +392,23 @@ export const MINIGAMES = {
     title: 'Business Committee',
     doorSign: 'BIZCOMM',
     tutorial: [
-      "Stop the other side's motions: tear, sit on, shred or eat them.",
-      "Only while the Chair isn't looking. Let your own sheets through.",
+      'Drag the red sheets to the bin while the Chair is reading.',
+      "When the Chair looks up, hands off. Three slips and you're out.",
     ],
     win: [
       'Order paper: 3 of 418 reached. Masterful.',
       'What motion? There was no motion.',
-      'Ate a whole bloc. One page at a time.',
+      'Every fifth sheet went down with water. Fibre.',
       'Not a crumb. The Chair suspects nothing.',
       'Your sheets got through. Theirs got digested.',
-      'Sat on four motions. Very supportive chair, yours.',
-      "Shredded under the table. Filed under 'never'.",
+      'Binned between glances. The Chair never looked up in time.',
+      "Filed under 'bin'. Cross-referenced under 'never'.",
       'Clean table. Full stomach. Good governance.',
     ],
     lose: [
       'Point of order: is the delegate eating the agenda?',
       'Caught mid-chew. Ruled out of order.',
-      'You ate your own motion. Bold. Confusing.',
+      'You reached for a sheet mid-glance. Seen.',
       'Three catches. The Chair has started taking notes.',
       'Stomach full, water gone, motion carried.',
       'You tore it loudly. Everyone turned around.',
@@ -661,12 +417,12 @@ export const MINIGAMES = {
     ],
     jokeGrade: 'Ruled out of order',
     flavour: {
-      left: "Two of the other side's sheets are your splinter's. Eat gently.",
+      left: 'Some red sheets are from a rival splinter. Bin them gently.',
       unity: 'You put your feet up between sheets.',
-      salt: 'Some sheets are your own paper. You refuse to eat them.',
-      grassroots: "You're the whole committee's crossbench. Eat accordingly.",
+      salt: 'You keep offering the red sheets a flyer. Bin them instead.',
+      grassroots: "You're the whole committee's crossbench. Bin accordingly.",
       regional: 'Your motion is on page 498. Guard it with your life.',
-      observer: 'Someone told you this is normal. It is not. Eat anyway.',
+      observer: 'Someone told you this is normal. It is not. Bin anyway.',
       media: 'Reporting on BizComm from inside BizComm. Conflict noted.',
       liberal: 'You raise a point of order about the catering budget.',
     },
@@ -677,8 +433,8 @@ export const MINIGAMES = {
     title: 'Dining Hall Rush',
     doorSign: 'FUNCTION RM 3',
     tutorial: [
-      'Solve the puzzle over the person ahead to slip past them.',
-      'Miss it and you are bumped back. Lunch is at twelve. So is everyone.',
+      'Tap the right answer over the person ahead to slip past them.',
+      'Wrong, and you are bumped back a place. Reach the bain-marie.',
     ],
     win: [
       'Still-hot lunch. Historians will hear of this.',
@@ -696,7 +452,7 @@ export const MINIGAMES = {
       'Lunch: a bread roll and a lesson.',
       'Reached the bain-marie at 12:59. Empty. Judging you.',
       "Re-accreditation's at one. You're still in the lunch queue.",
-      'Mismatched the lanyard. Back you go.',
+      'Miscounted the queue. Back you go.',
       'The queue moved. You were finishing a chant.',
       'Cold chips. The bain-marie did its best.',
     ],
@@ -717,17 +473,17 @@ export const MINIGAMES = {
     title: 'Avoid Student Media',
     doorSign: 'FOOTBRIDGE',
     tutorial: [
-      'Get from the food court to the Auditorium doors unquoted.',
-      "Hide behind gums, signs and crowds. 'No comment' buys a moment.",
+      'Steer from the food court to the Auditorium doors, unquoted.',
+      "Keep out of the reporters' cones. Gums and noticeboards hide you.",
     ],
     win: [
-      'Reached the No Camera Zone. Quote meter: pristine.',
+      'Reached the No Camera Zone. Not one sighting.',
       "The live-blog says 'delegate sighted, briefly'. That's all.",
       'You crossed the footbridge like a rumour.',
       'No comment, no headline, no problem.',
       'The reporters filed about the duck instead.',
       'Unquoted. Unseen. Slightly damp.',
-      'You used a passing bloc as cover. They never noticed.',
+      'You kept a gum between you and every notepad.',
       'Made it. The notepad is still blank.',
     ],
     lose: [
@@ -757,25 +513,25 @@ export const MINIGAMES = {
     title: 'Mix the Punch',
     doorSign: 'COMMON ROOM',
     tutorial: [
-      'Hold to pour, release at the line. Tap to serve the red cups.',
-      "It's 11:45 and well past quiet time. Keep the noise down.",
+      'Hold to pour. Let go in the shaded band around the line.',
+      'Six cups before midnight. The third part stays classified.',
     ],
     win: [
       'Midnight. Every cup within tolerance. Contents classified.',
       'Precise ratios, zero spills. Quiet time respected. Ish.',
-      'The torch passed by. Nothing here but a tub and good order.',
-      'Twelve cups, one tub, no noise complaint.',
+      'Every pour in the band. Nothing here but good order.',
+      'Six cups, one tub, zero complaints.',
       'Recipe followed exactly. Recipe remains classified.',
       'Served before midnight. Off to your room, quietly.',
       'Not a drop on the carpet. FedLiving thanks you.',
       'Ratios so precise the Secretariat checked them twice.',
     ],
     lose: [
-      "The torch arrived. 'Quiet time, mate.'",
+      'Over the line again. The tub sighs.',
       'Spilled the tub. The carpet now has a position.',
-      'Too loud. Security would like a word. Several.',
+      'Under the line. The cup looks disappointed.',
       'The card said 3 : 1 : classified. You did 1 : 3 : chaos.',
-      'Midnight. Seven cups, all wrong. Very democratic.',
+      'Midnight. Six cups, all wrong. Very democratic.',
       'One cup clinked. Then all of them did.',
       'Overflowed. The tub has moved to adjourn.',
       "It's 12:01. The punch is a matter for tomorrow.",
@@ -783,8 +539,8 @@ export const MINIGAMES = {
     flavour: {
       left: 'Halfway through, a new splinter wants less sugar.',
       unity: 'You put your feet up between cups. At 11:50. Bold.',
-      salt: 'You chant while you pour. The noise meter notices.',
-      grassroots: 'Three cups. One each. Done by 11:46.',
+      salt: 'You pour with one hand and hand out flyers with the other.',
+      grassroots: 'Three of you, six cups. Two each. Done by 11:46.',
       regional: 'You measure by eye. Six hours of driving builds focus.',
       observer: "Someone said the ratio is 'vibes'. It isn't.",
       media: 'You take notes on the ratios. They are classified.',
@@ -797,23 +553,23 @@ export const MINIGAMES = {
     title: 'Quorum Pull',
     doorSign: 'AUDITORIUM',
     tutorial: [
-      'Herd delegates through the doors. Watch both: people AND votes.',
-      'Cross 50% first. Proxy-holders carry up to five votes each.',
+      'Walk up to delegates and they follow you, up to three at a time.',
+      'Lead them out the lit doors. Get the room under five by the bell.',
     ],
     win: [
       'Inquorate! The Chair stares at the empty seats.',
-      'Quorum restored. The floor sighs and sits down.',
-      'The votes gauge crashed first. You took the proxies for a walk.',
+      'Out the doors in a neat little line. Very orderly walkout.',
+      'Three at a time, out the lit doors. The gauge dropped.',
       'Fifty percent plus one. Democracy, technically.',
       'Room emptied in record time. Even the Chair left.',
-      'Room filled. Somebody even sat at the front.',
+      'The Chair counted twice. Still four.',
       'The doors are yours. Nothing ever happens. Now.',
       "Quorum pulled. Everyone's outside, looking pleased.",
     ],
     lose: [
       "Schrodinger's quorum. Present and absent. Bell.",
       'Delegates wandered back for the air-con.',
-      'The proxy-holder stayed. Five votes, sitting there.',
+      'Your line trailed off. The stragglers sat back down.',
       "You herded them in a circle. They're dizzy and present.",
       'Gauges level at the bell. Physics is confused.',
       'Can we have quorum, please? Anyone? ...No.',
@@ -838,8 +594,8 @@ export const MINIGAMES = {
     title: 'En Bloc Rush',
     doorSign: 'STUDENT HQ',
     tutorial: [
-      'Flick each motion card into its chapter tray.',
-      'Full trays move en bloc with a gavel. Pass them before dinner.',
+      'Drag each motion card into its matching chapter tray.',
+      'Duplicates go in MERGE. Full trays move en bloc with the gavel.',
     ],
     win: [
       'Whole trays passed before dinner. Procedure, perfected.',
@@ -865,11 +621,11 @@ export const MINIGAMES = {
       left: 'Some cards are duplicates from rival splinters. Spot them.',
       unity: 'You move blocs with a nod. The nod is bound.',
       salt: "You want a speaker for every card. There isn't time.",
-      grassroots: "You're voting unbound. It's still just flicking cards.",
-      regional: 'You flick from the back row. Long range. Accurate.',
+      grassroots: "You're voting unbound. It's still just sorting cards.",
+      regional: 'You sort from the back row. Long reach. Accurate.',
       observer: 'You think en bloc is French. It sort of is.',
       media: "You count the motions as they fly. 'Zero of 418' is outdated.",
-      liberal: 'You flick each card with a straight wrist. Ironed technique.',
+      liberal: 'You drag each card with a straight wrist. Ironed technique.',
     },
   },
   chant: {
@@ -878,8 +634,8 @@ export const MINIGAMES = {
     title: 'Chant-off',
     doorSign: 'THE PADDOCK',
     tutorial: [
-      'Tap on the beat to out-volume the other bloc.',
-      "When someone reads motion 4.67, the floor says 'Six seven!'",
+      'Tap as each word of your chant hits the ring.',
+      "When the chair reads motion 4.67, the floor says 'Six seven!'",
     ],
     win: [
       'Out-chanted the paddock. The duck joined your side.',
@@ -904,7 +660,7 @@ export const MINIGAMES = {
     flavour: {
       left: "Your bloc can't agree on a chant. Try 'Left up!'",
       unity: "Your line leads: 'Student Unity Forever!'",
-      salt: "Your bloc leads with 'Why is that though?' At volume.",
+      salt: "Your bloc leads with 'SHAME! SHAME! SHAME!' At volume.",
       grassroots: 'Three voices. Lovely harmony. Very little volume.',
       regional: "You've practised in the car for six hours.",
       observer: 'You learn the chants during the chant-off.',
@@ -919,7 +675,7 @@ export const MINIGAMES = {
     doorSign: 'FEDLIVING',
     tutorial: [
       'Find your room key AND your towel. Tap spots to search them.',
-      "Hand both back before the 12:30 bus. Key alone won't do.",
+      "Tap the door to hand both in before the 12:30 bus. Key alone won't do.",
     ],
     win: [
       'Key AND towel. Deposit returned. Weep with joy.',

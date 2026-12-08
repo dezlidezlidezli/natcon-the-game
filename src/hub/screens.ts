@@ -13,7 +13,7 @@ import { LOOKS } from '../view/render/looks';
 import { FACTIONS, SETUP_ORDER, type ContentFactionId } from '../data/content/factions';
 import { TITLE_SCREEN, SETUP, NAME_SYLLABLES, PAUSE_MENU, BINGO_UI } from '../data/content/ui';
 import { KIT_COPY } from '../data/content/collectibles';
-import { DOOR_ORDER, DOORS } from '../data/hub';
+import { DOOR_ORDER } from '../data/hub';
 import { locationById } from '../data/locations';
 import { METAS, isBuilt } from '../minigames/registry';
 import { GRADE_LABELS } from '../sim/minigame';
@@ -395,11 +395,39 @@ export function menuScreen(app: App, a: MenuActions): Screen {
 
 // ------------------------------------------------------------------ map list
 
-const GRADE_SHORT: Record<string, string> = { unanimous: 'Unanimous', carried: 'Carried', amended: 'Amended', lapsed: 'Lapsed' };
+
+/** The result card's 9x9 star (same shape as src/view/kit/ui.ts), three in a row, `n` filled. */
+const STAR = ['....#....', '...###...', '...###...', '#########', '.#######.', '..#####..', '..##.##..', '.##...##.', '.#.....#.'];
+const GRADE_RANK = ['lapsed', 'amended', 'carried', 'unanimous'];
+function drawStars(ctx: Ctx, x: number, y: number, n: number): void {
+  const at = (r: number, c: number): boolean => r >= 0 && r < 9 && c >= 0 && c < 9 && STAR[r]![c] === '#';
+  for (let k = 0; k < 3; k++) {
+    const ox = x + k * 12;
+    const on = k < n;
+    for (let r = 0; r < 9; r++) {
+      for (let c = 0; c < 9; c++) {
+        if (!at(r, c)) continue;
+        const rim = !at(r - 1, c) || !at(r + 1, c) || !at(r, c - 1) || !at(r, c + 1);
+        fill(ctx, ox + c, y + r, 1, 1, rim ? (on ? INK : PAL.metal[1]) : on ? PAL.marker[1] : PAL.ui.paperDim);
+      }
+    }
+  }
+}
+/** A small grey padlock (7x8). */
+function drawLock(ctx: Ctx, x: number, y: number): void {
+  fill(ctx, x + 1, y, 5, 1, PAL.metal[0]);
+  fill(ctx, x + 1, y, 1, 4, PAL.metal[0]);
+  fill(ctx, x + 5, y, 1, 4, PAL.metal[0]);
+  fill(ctx, x, y + 3, 7, 5, PAL.metal[0]);
+  fill(ctx, x + 3, y + 5, 1, 2, PAL.metal[2]);
+}
 
 export function mapScreen(app: App, current: MinigameId | null, onPick: (id: MinigameId) => void, onClose: () => void): Screen {
   const rowH = 24;
+  // open games first (in door order), parked "Soon" ones at the bottom
+  const order = (): MinigameId[] => [...DOOR_ORDER.filter((id) => isBuilt(id)), ...DOOR_ORDER.filter((id) => !isBuilt(id))];
   const rectFor = (f: Frame): Rect => app.ui.cardRect(f, 36 + DOOR_ORDER.length * (rowH + 2) + 34, 180);
+  const rowRect = (r: Rect, i: number): Rect => ({ x: r.x + 6, y: r.y + 36 + i * (rowH + 2), w: r.w - 12, h: rowH });
   let sc: Screen | null = null;
   const close = (): void => {
     sc?.close();
@@ -416,41 +444,50 @@ export function mapScreen(app: App, current: MinigameId | null, onPick: (id: Min
     },
     hits: (f) => {
       const r = rectFor(f);
-      const hs: HitSpec[] = DOOR_ORDER.map((id, i) => ({
-        id: `map-${id}`,
-        rect: { x: r.x + 6, y: r.y + 36 + i * (rowH + 2), w: r.w - 12, h: rowH },
-        label: METAS.get(id)?.title ?? id,
-        variant: 'secondary',
-        onPress: () => {
-          sc?.close();
-          onPick(id);
-        },
-      }));
+      const hs: HitSpec[] = [];
+      order().forEach((id, i) => {
+        if (!isBuilt(id)) return; // "Soon" rows are not tappable
+        hs.push({
+          id: `map-${id}`,
+          rect: rowRect(r, i),
+          label: METAS.get(id)?.title ?? id,
+          variant: 'secondary',
+          onPress: () => {
+            sc?.close();
+            onPick(id);
+          },
+        });
+      });
       hs.push({ id: 'map-close', rect: { x: r.x + 6, y: r.y + r.h - 30, w: r.w - 12, h: 25 }, label: 'Close', variant: 'ghost', onPress: close });
       return hs;
     },
     top: (ctx, _t, f) => {
       const r = rectFor(f);
       const save = loadSave();
-      DOOR_ORDER.forEach((id, i) => {
-        const row = { x: r.x + 6, y: r.y + 36 + i * (rowH + 2), w: r.w - 12, h: rowH };
+      order().forEach((id, i) => {
+        const row = rowRect(r, i);
+        const title = METAS.get(id)?.title ?? titleFor(id);
+        const ty = row.y + Math.floor((row.h - 7) / 2);
+        if (!isBuilt(id)) {
+          // parked: flat grey, a padlock and "Soon" only (no tick, no grade, no red)
+          panel(ctx, row, PAL.ui.paperDim, { border: PAL.metal[1] });
+          drawLock(ctx, row.x + 4, ty - 1);
+          drawText(ctx, title, row.x + 14, ty, PAL.metal[0]);
+          drawText(ctx, 'Soon', row.x + row.w - 4 - textWidth('Soon'), ty, PAL.metal[0]);
+          return;
+        }
         // every row on a light face (dark text stays readable); the current target gets a marker stripe
         button(ctx, row, '', 'secondary');
         if (id === current) {
           fill(ctx, row.x + 2, row.y + 2, 3, row.h - 5, PAL.marker[1]);
           fill(ctx, row.x + 2, row.y + row.h - 4, row.w - 4, 1, PAL.marker[1]);
         }
-        const title = METAS.get(id)?.title ?? titleFor(id);
+        drawText(ctx, title, row.x + 8, ty, INK);
         const played = (save.plays[id] ?? 0) > 0;
-        const ty = row.y + Math.floor((row.h - 7) / 2);
-        drawText(ctx, played ? '✓' : '·', row.x + 4, ty, played ? PAL.ui.goodDark : PAL.metal[0]);
-        drawText(ctx, title, row.x + 12, ty, INK);
-        const g = bestGrade(id);
-        const best = save.best[id];
-        const right = !isBuilt(id) ? 'Soon' : g ? GRADE_SHORT[g] ?? '' : best !== undefined ? `Best ${best}` : locationById(DOORS.find((d) => d.minigame === id)!.loc).sign.replace(/^[A-Z] /, '');
-        let rt = right;
-        while (rt.length > 3 && textWidth(rt) + textWidth(title) + 22 > row.w) rt = rt.slice(0, -1);
-        drawText(ctx, rt, row.x + row.w - 4 - textWidth(rt), ty, g === 'lapsed' ? PAL.ui.badDark : g ? PAL.ui.goodDark : PAL.metal[0]);
+        if (played) {
+          const g = bestGrade(id);
+          drawStars(ctx, row.x + row.w - 5 - 33, row.y + Math.floor((row.h - 9) / 2), g ? Math.max(0, GRADE_RANK.indexOf(g)) : 0);
+        } else drawText(ctx, 'New', row.x + row.w - 4 - textWidth('New'), ty, PAL.ui.accentDark);
       });
     },
   });
