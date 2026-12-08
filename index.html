@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en-AU">
+  <head>
+    <!-- <head> tags are owned by the PWA agent (manifest, icons, iOS meta). -->
+    <meta charset="utf-8" />
+    <!-- PWA:start (owned by the PWA agent) -->
+    <meta name="viewport" content="width=device-width, initial-scale=1, minimum-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-title" content="NatCon" />
+    <!-- Status bar: opaque "black", as Whiteout shipped: with "black-translucent" its Home Screen app got a
+         viewport short by the status-bar height, and enlarging the page blurred content under the bar
+         (docs/IOS_LESSONS.md 1.2). Switch only after the probe test in docs/PWA_DEVICE_TESTS.md section 1. -->
+    <meta name="apple-mobile-web-app-status-bar-style" content="black" />
+    <meta name="theme-color" content="#17120e" />
+    <meta name="color-scheme" content="dark" />
+    <meta name="format-detection" content="telephone=no" />
+    <link rel="manifest" href="./manifest.webmanifest" />
+    <link rel="apple-touch-icon" href="./icons/apple-touch-icon-180.png" />
+    <link rel="icon" type="image/png" sizes="32x32" href="./icons/favicon-32.png" />
+    <!-- PWA:end -->
+    <title>NatCon: The Game</title>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script type="module" src="./src/main.ts"></script>
+  </body>
+</html>

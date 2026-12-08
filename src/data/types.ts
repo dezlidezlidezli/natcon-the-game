@@ -19,11 +19,18 @@ export interface FactionDef {
   blurb: string;
 }
 
-/** Who says a bark. Hub NPC kinds map onto these. */
-export type SpeakerGroup =
-  | 'unity' | 'left' | 'salt' | 'grassroots' | 'liberal' | 'media'
-  | 'secretariat' | 'chair' | 'security' | 'fedliving' | 'checkin' | 'driver'
-  | 'crowd' | 'duck' | 'sign' | 'screen';
+/**
+ * Non-faction people. reporter, secretariat, guard and local are first-class NPC kinds in the
+ * character builder (src/view/render/looks.ts); 'security' is an alias of 'guard'.
+ */
+export type NpcRole = 'reporter' | 'secretariat' | 'guard' | 'security' | 'local';
+export const NPC_ROLES: readonly NpcRole[] = ['reporter', 'secretariat', 'guard', 'security', 'local'];
+
+/** Voices with no body of their own (a person at a desk, a sign, the crowd...). */
+export type VoiceRole = 'chair' | 'fedliving' | 'checkin' | 'driver' | 'crowd' | 'duck' | 'sign' | 'screen';
+
+/** Who says a bark: any of the eight factions, an NPC role, or a voice. */
+export type SpeakerGroup = FactionId | NpcRole | VoiceRole;
 
 /** One line of the bark bank (PROPOSAL section 6). */
 export interface BarkDef {

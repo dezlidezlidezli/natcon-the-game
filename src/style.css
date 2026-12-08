@@ -1,0 +1,63 @@
+/* App shell (docs/IOS_LESSONS.md). The PWA layer has its own src/pwa/pwa.css. */
+html,
+body {
+  position: fixed;
+  inset: 0;
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100vh;
+  height: 100dvh;
+  overflow: hidden;
+  overscroll-behavior: none;
+  touch-action: none;
+  background: #17120e;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+  -webkit-tap-highlight-color: transparent;
+  -webkit-text-size-adjust: 100%;
+}
+
+#app,
+.nc-app {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  touch-action: none;
+}
+
+/* Canvases are sized by CSS only; JS sets the backing store, never style width/height. */
+.nc-layer {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
+}
+
+#nc-hit {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+#nc-hit [data-ui] {
+  position: absolute;
+  pointer-events: auto;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: transparent;
+  font-size: 1px;
+  -webkit-appearance: none;
+  appearance: none;
+  touch-action: none;
+}
+
+#nc-hit [data-ui]:focus-visible {
+  outline: 2px solid #f4d36a;
+}

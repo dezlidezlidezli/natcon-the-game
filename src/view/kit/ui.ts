@@ -1,0 +1,520 @@
+/**
+ * The shared UI kit (D1): everything is painted on the UI-grid PixelLayer in the house pixel
+ * style; each interactive element is backed by a transparent DOM <button data-ui> at the same
+ * place, for hit-testing, keyboard and VoiceOver. Minigames never restyle these widgets.
+ *
+ * Components (all promise based): tutorialCard, countdown, resultCard, pauseSheet, settingsSheet,
+ * infoCard, plus toast() and the HUD (timer, score, meter, status, pause button).
+ */
+import { INK, PAL } from '../render/palette';
+import { BODY, LINE_H, drawText, textWidth, wrapText } from '../render/font';
+import type { PixelLayer } from '../render/layer';
+import { getFrame, type Frame } from '../frame';
+import type { HudState, MinigameMeta, MinigameResult } from '../../sim/minigame';
+import { GRADE_LABELS } from '../../sim/minigame';
+import type { Settings } from '../../sim/save';
+import { button, card, centredText, chip, fill, meter, panel, type ButtonVariant, type Ctx, type Rect } from './draw';
+import { play } from '../../audio/index';
+import { haptic } from './haptics';
+
+export interface HitSpec {
+  id: string;
+  rect: Rect;
+  label: string;
+  variant?: ButtonVariant;
+  /** Draw as a toggle row (label left, ON/OFF right). */
+  toggle?: boolean;
+  on?: boolean;
+  onPress: () => void;
+}
+
+export interface Overlay {
+  /** Blocks game input and dims the scene. */
+  modal: boolean;
+  draw(ctx: Ctx, t: number, f: Frame): void;
+  hits(f: Frame): HitSpec[];
+}
+
+interface Toast {
+  text: string;
+  tone: 'info' | 'good' | 'bad';
+  until: number;
+}
+
+const CONTROL_WORDS: Record<string, string> = {
+  tap: 'TAP', drag: 'DRAG', trace: 'TRACE', hold: 'HOLD', swipe: 'SWIPE', pinch: 'PINCH', stick: 'STICK', mash: 'MASH',
+};
+
+export class Ui {
+  private overlays: Overlay[] = [];
+  private toasts: Toast[] = [];
+  private buttons = new Map<string, HTMLButtonElement>();
+  private pressed = new Set<string>();
+  private blocker: HTMLDivElement;
+  private now = 0;
+  reduceMotion = false;
+  leftHand = false;
+
+  constructor(
+    readonly layer: PixelLayer,
+    private hitRoot: HTMLElement,
+  ) {
+    this.blocker = document.createElement('div');
+    this.blocker.dataset.ui = 'blocker';
+    this.blocker.style.cssText = 'position:absolute;inset:0;display:none;touch-action:none';
+    hitRoot.appendChild(this.blocker);
+  }
+
+  get modalOpen(): boolean {
+    return this.overlays.some((o) => o.modal);
+  }
+
+  push(o: Overlay): void {
+    this.overlays.push(o);
+  }
+
+  remove(o: Overlay): void {
+    this.overlays = this.overlays.filter((x) => x !== o);
+  }
+
+  clearOverlays(): void {
+    this.overlays = [];
+  }
+
+  /** Non-modal message under the HUD for ~2 s. */
+  toast(text: string, tone: Toast['tone'] = 'info', seconds = 2.2): void {
+    this.toasts = this.toasts.filter((t) => t.until > this.now).slice(-1);
+    this.toasts.push({ text, tone, until: this.now + seconds });
+  }
+
+  /** Paint overlays and toasts and sync hit buttons. Call after the scene/HUD is drawn. */
+  render(t: number): void {
+    this.now = t;
+    const f = getFrame();
+    const ctx = this.layer.ctx;
+    const hits: HitSpec[] = [];
+    for (const o of this.overlays) {
+      if (o.modal) {
+        ctx.fillStyle = 'rgba(23,18,14,0.55)';
+        ctx.fillRect(0, 0, this.layer.W, this.layer.H);
+      }
+      o.draw(ctx, t, f);
+      const hs = o.hits(f);
+      for (const h of hs) this.paintHit(ctx, h);
+      hits.push(...hs);
+    }
+    this.drawToasts(ctx, f);
+    this.sync(hits, f);
+  }
+
+  /** Extra hit specs not owned by an overlay (e.g. the HUD pause button). */
+  private extra: HitSpec[] = [];
+  setExtraHits(h: HitSpec[]): void {
+    this.extra = h;
+  }
+
+  paintHit(ctx: Ctx, h: HitSpec): void {
+    if (h.toggle) {
+      const r = h.rect;
+      panel(ctx, r, PAL.path[2], { hi: PAL.path[3], lo: PAL.path[0] });
+      drawText(ctx, h.label, r.x + 6, r.y + Math.floor((r.h - 7) / 2), INK);
+      const pill = { x: r.x + r.w - 34, y: r.y + 4, w: 28, h: r.h - 8 };
+      panel(ctx, pill, h.on ? PAL.ui.good : PAL.metal[1]);
+      centredText(ctx, h.on ? 'ON' : 'OFF', pill.x + pill.w / 2, pill.y + Math.floor((pill.h - 7) / 2), h.on ? PAL.paper : INK);
+    } else button(ctx, h.rect, h.label, h.variant ?? 'primary', this.pressed.has(h.id));
+  }
+
+  private drawToasts(ctx: Ctx, f: Frame): void {
+    this.toasts = this.toasts.filter((x) => x.until > this.now);
+    let y = f.uiSafe.y + 26;
+    for (const tt of this.toasts) {
+      const lines = wrapText(tt.text, Math.min(f.uiSafe.w - 12, 170));
+      const w = Math.max(...lines.map((l) => textWidth(l))) + 10;
+      const h = lines.length * LINE_H + 6;
+      const x = Math.floor(f.uiSafe.x + (f.uiSafe.w - w) / 2);
+      const fillC = tt.tone === 'good' ? PAL.ui.good : tt.tone === 'bad' ? PAL.ui.bad : PAL.ui.chip;
+      panel(ctx, { x, y, w, h }, fillC, { hi: tt.tone === 'info' ? PAL.ui.chipHi : undefined, shadow: true });
+      lines.forEach((l, i) => drawText(ctx, l, x + 5, y + 4 + i * LINE_H, PAL.paper));
+      y += h + 3;
+    }
+  }
+
+  private sync(hits: HitSpec[], f: Frame): void {
+    const all = [...hits, ...this.extra];
+    const seen = new Set<string>();
+    const k = f.ui.css;
+    for (const h of all) {
+      seen.add(h.id);
+      let b = this.buttons.get(h.id);
+      if (!b) {
+        b = document.createElement('button');
+        b.type = 'button';
+        b.dataset.ui = h.id;
+        b.className = 'nc-hit';
+        const id = h.id;
+        b.addEventListener('pointerdown', (e) => {
+          e.preventDefault();
+          this.pressed.add(id);
+          play('tap');
+          haptic('light');
+        });
+        b.addEventListener('pointerup', () => this.pressed.delete(id));
+        b.addEventListener('pointerleave', () => this.pressed.delete(id));
+        b.addEventListener('pointercancel', () => this.pressed.delete(id));
+        this.hitRoot.appendChild(b);
+        this.buttons.set(h.id, b);
+      }
+      b.onclick = (e) => {
+        e.preventDefault();
+        this.pressed.delete(h.id);
+        h.onPress();
+      };
+      b.setAttribute('aria-label', h.toggle ? `${h.label}: ${h.on ? 'on' : 'off'}` : h.label);
+      const st = b.style;
+      st.left = `${h.rect.x * k}px`;
+      st.top = `${h.rect.y * k}px`;
+      st.width = `${h.rect.w * k}px`;
+      st.height = `${h.rect.h * k}px`;
+    }
+    for (const [id, b] of this.buttons) {
+      if (!seen.has(id)) {
+        b.remove();
+        this.buttons.delete(id);
+        this.pressed.delete(id);
+      }
+    }
+    this.blocker.style.display = this.modalOpen ? 'block' : 'none';
+  }
+
+  dispose(): void {
+    for (const b of this.buttons.values()) b.remove();
+    this.buttons.clear();
+    this.blocker.remove();
+  }
+
+  // ------------------------------------------------------------------ layout helpers
+
+  /** Card rect centred in the safe area for a given content height. */
+  cardRect(f: Frame, contentH: number, w = 172): Rect {
+    const cw = Math.min(w, f.uiSafe.w);
+    const h = Math.min(contentH, f.uiSafe.h);
+    const x = Math.floor(f.uiSafe.x + (f.uiSafe.w - cw) / 2);
+    const y = Math.floor(f.uiSafe.y + (f.uiSafe.h - h) / 2);
+    return { x, y, w: cw, h };
+  }
+
+  /** Stepped slide-in offset (0 when reduce motion is on). */
+  private slide(t0: number): number {
+    if (this.reduceMotion) return 0;
+    const k = Math.min(1, (this.now - t0) / 0.2);
+    return Math.round((1 - Math.ceil(k * 4) / 4) * 40);
+  }
+
+  // ------------------------------------------------------------------ components
+
+  /** The one tutorial card: title, body, controls, Play / Not now. */
+  tutorialCard(meta: Pick<MinigameMeta, 'title' | 'tutorial' | 'code'>): Promise<'play' | 'later'> {
+    return new Promise((resolve) => {
+      const t0 = this.now;
+      const bodyLines = (f: Frame): string[] => wrapText(meta.tutorial.body, Math.min(172, f.uiSafe.w) - 16);
+      const o: Overlay = {
+        modal: true,
+        draw: (ctx, _t, f) => {
+          const lines = bodyLines(f);
+          const h = 36 + lines.length * LINE_H + 22 + 40;
+          const r = this.cardRect(f, h);
+          r.y += this.slide(t0);
+          card(ctx, r);
+          fill(ctx, r.x + 1, r.y + 1, r.w - 2, 26, PAL.ui.chip);
+          drawText(ctx, meta.title.toUpperCase(), r.x + 8, r.y + 7, PAL.marker[2], { scale: 2 });
+          lines.forEach((l, i) => drawText(ctx, l, r.x + 8, r.y + 34 + i * LINE_H, INK));
+          let cx = r.x + 8;
+          const cy = r.y + 36 + lines.length * LINE_H + 4;
+          for (const c of meta.tutorial.controls) {
+            const cr = chip(ctx, cx, cy, CONTROL_WORDS[c] ?? c.toUpperCase(), { fill: PAL.unity[0], hi: PAL.unity[1] });
+            cx += cr.w + 3;
+          }
+        },
+        hits: (f) => {
+          const lines = bodyLines(f);
+          const h = 36 + lines.length * LINE_H + 22 + 40;
+          const r = this.cardRect(f, h);
+          r.y += this.slide(t0);
+          const by = r.y + r.h - 34;
+          const bw = Math.floor((r.w - 22) / 2);
+          const play = { x: r.x + r.w - 8 - bw, y: by, w: bw, h: 26 };
+          const later = { x: r.x + 8, y: by, w: bw, h: 26 };
+          return [
+            { id: 'tut-play', rect: this.leftHand ? later : play, label: 'Play', variant: 'primary', onPress: () => done('play') },
+            { id: 'tut-later', rect: this.leftHand ? play : later, label: 'Not now', variant: 'secondary', onPress: () => done('later') },
+          ];
+        },
+      };
+      const done = (v: 'play' | 'later'): void => {
+        this.remove(o);
+        resolve(v);
+      };
+      this.push(o);
+    });
+  }
+
+  /** 3-2-1 countdown (about 2.4 s; 1.2 s with reduce motion). */
+  countdown(): Promise<void> {
+    return new Promise((resolve) => {
+      const t0 = this.now;
+      const step = this.reduceMotion ? 0.4 : 0.7;
+      let last = -1;
+      const o: Overlay = {
+        modal: true,
+        draw: (ctx, t, f) => {
+          const i = Math.floor((t - t0) / step);
+          if (i !== last && i < 3) {
+            last = i;
+            play('tick');
+          }
+          if (i >= 3) {
+            if (i === 3 && last !== 3) {
+              last = 3;
+              play('good');
+            }
+            if (t - t0 >= step * 3 + 0.3) {
+              this.remove(o);
+              resolve();
+              return;
+            }
+          }
+          const label = i < 3 ? String(3 - i) : 'GO';
+          const scale = 6;
+          const w = textWidth(label) * scale;
+          const cx = Math.floor(f.uiSafe.x + f.uiSafe.w / 2);
+          const cy = Math.floor(f.stage.y + f.stage.h / 2) - 21;
+          drawText(ctx, label, cx - Math.floor(w / 2), cy, PAL.marker[2], { scale, outline: INK });
+        },
+        hits: () => [],
+      };
+      this.push(o);
+    });
+  }
+
+  /** Result card: score, best, grade stamp, quip, stats, Play again / Back to campus. */
+  resultCard(o: {
+    title: string;
+    result: MinigameResult;
+    best: number;
+    newBest: boolean;
+    numbers: number;
+    deposit?: number;
+  }): Promise<'again' | 'campus'> {
+    return new Promise((resolve) => {
+      const t0 = this.now;
+      const r0 = o.result;
+      const gradeText = r0.gradeLabel ?? GRADE_LABELS[r0.grade];
+      const stats = (r0.stats ?? []).slice(0, 3);
+      const layout = (f: Frame): { r: Rect; quip: string[]; grade: string[] } => {
+        const quip = wrapText(r0.quip, Math.min(172, f.uiSafe.w) - 16);
+        const grade = wrapText(gradeText.toUpperCase(), Math.min(172, f.uiSafe.w) - 24);
+        const h = 30 + 30 + grade.length * LINE_H + 10 + quip.length * LINE_H + 6 + stats.length * LINE_H + 14 + 22 + 36;
+        const r = this.cardRect(f, h);
+        r.y += this.slide(t0);
+        return { r, quip, grade };
+      };
+      const ov: Overlay = {
+        modal: true,
+        draw: (ctx, t, f) => {
+          const { r, quip, grade } = layout(f);
+          card(ctx, r);
+          fill(ctx, r.x + 1, r.y + 1, r.w - 2, 24, PAL.ui.chip);
+          drawText(ctx, o.title.toUpperCase(), r.x + 8, r.y + 9, PAL.marker[2]);
+          let y = r.y + 30;
+          const sc = String(r0.score);
+          drawText(ctx, sc, r.x + 8, y, INK, { scale: 3 });
+          if (o.newBest && Math.floor((t - t0) * 3) % 2 === 0) chip(ctx, r.x + r.w - 62, y + 4, 'NEW BEST', { fill: PAL.ui.good, hi: PAL.flyer[4] });
+          else drawText(ctx, `Best ${o.best}`, r.x + r.w - 8 - textWidth(`Best ${o.best}`), y + 7, PAL.metal[0]);
+          y += 28;
+          // grade stamp: colour plus a symbol, never colour alone
+          const stampC = r0.grade === 'lapsed' ? PAL.ui.bad : r0.grade === 'amended' ? PAL.ui.accentDark : PAL.ui.good;
+          const sh = grade.length * LINE_H + 6;
+          panel(ctx, { x: r.x + 6, y, w: r.w - 12, h: sh }, PAL.ui.paper, { border: stampC });
+          fill(ctx, r.x + 7, y + 1, r.w - 14, 1, stampC);
+          grade.forEach((l, i) => drawText(ctx, (i === 0 ? (r0.grade === 'lapsed' ? '✗ ' : '✓ ') : '  ') + l, r.x + 10, y + 4 + i * LINE_H, stampC));
+          y += sh + 6;
+          quip.forEach((l, i) => drawText(ctx, l, r.x + 8, y + i * LINE_H, INK));
+          y += quip.length * LINE_H + 4;
+          for (const s of stats) {
+            drawText(ctx, s.label, r.x + 8, y, PAL.metal[0]);
+            drawText(ctx, s.value, r.x + r.w - 8 - textWidth(s.value), y, INK);
+            y += LINE_H;
+          }
+          y += 2;
+          fill(ctx, r.x + 8, y, r.w - 16, 1, PAL.path[1]);
+          y += 4;
+          const nums = `Numbers +${o.numbers}`;
+          drawText(ctx, nums, r.x + 8, y, PAL.ui.goodDark);
+          if (o.deposit !== undefined) {
+            const d = `Deposit $${o.deposit}`;
+            drawText(ctx, d, r.x + r.w - 8 - textWidth(d), y, o.deposit < 50 ? PAL.ui.bad : PAL.metal[0]);
+          }
+        },
+        hits: (f) => {
+          const { r } = layout(f);
+          const by = r.y + r.h - 32;
+          const bw = Math.floor((r.w - 22) / 2);
+          const again = { x: r.x + r.w - 8 - bw, y: by, w: bw, h: 26 };
+          const campus = { x: r.x + 8, y: by, w: bw, h: 26 };
+          return [
+            { id: 'res-again', rect: this.leftHand ? campus : again, label: 'Play again', variant: 'primary', onPress: () => done('again') },
+            { id: 'res-campus', rect: this.leftHand ? again : campus, label: 'Campus', variant: 'secondary', onPress: () => done('campus') },
+          ];
+        },
+      };
+      const done = (v: 'again' | 'campus'): void => {
+        this.remove(ov);
+        resolve(v);
+      };
+      this.push(ov);
+    });
+  }
+
+  /** Settings rows as toggles (shared by the pause sheet and the hub's pause menu). */
+  settingsHits(r: Rect, y0: number, settings: Settings, change: (k: keyof Settings, v: boolean) => void): HitSpec[] {
+    const rows: [keyof Settings, string][] = [
+      ['sound', 'Sound'],
+      ['haptics', 'Vibration'],
+      ['reduceMotion', 'Reduce motion'],
+      ['leftHand', 'Left-handed'],
+      ['extraTime', '+50% time'],
+    ];
+    return rows.map(([k, label], i) => ({
+      id: `set-${k}`,
+      rect: { x: r.x + 8, y: y0 + i * 24, w: r.w - 16, h: 22 },
+      label,
+      toggle: true,
+      on: settings[k],
+      onPress: () => change(k, !settings[k]),
+    }));
+  }
+
+  /** Pause sheet: Resume / Restart / Campus plus settings. */
+  pauseSheet(o: { title: string; settings: () => Settings; change: (k: keyof Settings, v: boolean) => void }): Promise<'resume' | 'restart' | 'campus'> {
+    return new Promise((resolve) => {
+      const H = 26 + 3 * 30 + 8 + 5 * 24 + 8;
+      const ov: Overlay = {
+        modal: true,
+        draw: (ctx, _t, f) => {
+          const r = this.cardRect(f, H);
+          card(ctx, r);
+          fill(ctx, r.x + 1, r.y + 1, r.w - 2, 22, PAL.ui.chip);
+          drawText(ctx, `PAUSED · ${o.title.toUpperCase()}`, r.x + 8, r.y + 8, PAL.marker[2]);
+        },
+        hits: (f) => {
+          const r = this.cardRect(f, H);
+          const b = (i: number): Rect => ({ x: r.x + 8, y: r.y + 28 + i * 30, w: r.w - 16, h: 26 });
+          return [
+            { id: 'p-resume', rect: b(0), label: 'Resume', variant: 'primary', onPress: () => done('resume') },
+            { id: 'p-restart', rect: b(1), label: 'Restart', variant: 'secondary', onPress: () => done('restart') },
+            { id: 'p-campus', rect: b(2), label: 'Back to campus', variant: 'secondary', onPress: () => done('campus') },
+            ...this.settingsHits(r, r.y + 28 + 3 * 30 + 6, o.settings(), o.change),
+          ];
+        },
+      };
+      const done = (v: 'resume' | 'restart' | 'campus'): void => {
+        this.remove(ov);
+        resolve(v);
+      };
+      this.push(ov);
+    });
+  }
+
+  /** Settings on their own (hub pause menu can embed settingsHits instead). */
+  settingsSheet(o: { settings: () => Settings; change: (k: keyof Settings, v: boolean) => void }): Promise<void> {
+    return new Promise((resolve) => {
+      const H = 26 + 5 * 24 + 40;
+      const ov: Overlay = {
+        modal: true,
+        draw: (ctx, _t, f) => {
+          const r = this.cardRect(f, H);
+          card(ctx, r);
+          fill(ctx, r.x + 1, r.y + 1, r.w - 2, 22, PAL.ui.chip);
+          drawText(ctx, 'SETTINGS', r.x + 8, r.y + 8, PAL.marker[2]);
+        },
+        hits: (f) => {
+          const r = this.cardRect(f, H);
+          return [
+            ...this.settingsHits(r, r.y + 28, o.settings(), o.change),
+            { id: 's-done', rect: { x: r.x + 8, y: r.y + r.h - 32, w: r.w - 16, h: 26 }, label: 'Done', variant: 'primary', onPress: () => done() },
+          ];
+        },
+      };
+      const done = (): void => {
+        this.remove(ov);
+        resolve();
+      };
+      this.push(ov);
+    });
+  }
+
+  /** A simple message card with one button (e.g. "Opening soon"). */
+  infoCard(title: string, body: string, buttonLabel = 'OK'): Promise<void> {
+    return new Promise((resolve) => {
+      const lines = (f: Frame): string[] => wrapText(body, Math.min(172, f.uiSafe.w) - 16);
+      const rectFor = (f: Frame): Rect => this.cardRect(f, 30 + lines(f).length * LINE_H + 44);
+      const ov: Overlay = {
+        modal: true,
+        draw: (ctx, _t, f) => {
+          const r = rectFor(f);
+          card(ctx, r);
+          fill(ctx, r.x + 1, r.y + 1, r.w - 2, 22, PAL.ui.chip);
+          drawText(ctx, title.toUpperCase(), r.x + 8, r.y + 8, PAL.marker[2]);
+          lines(f).forEach((l, i) => drawText(ctx, l, r.x + 8, r.y + 30 + i * LINE_H, INK));
+        },
+        hits: (f) => {
+          const r = rectFor(f);
+          return [{ id: 'info-ok', rect: { x: r.x + 8, y: r.y + r.h - 32, w: r.w - 16, h: 26 }, label: buttonLabel, variant: 'primary', onPress: () => done() }];
+        },
+      };
+      const done = (): void => {
+        this.remove(ov);
+        resolve();
+      };
+      this.push(ov);
+    });
+  }
+}
+
+// ------------------------------------------------------------------ HUD
+
+/** Paint the minigame HUD (timer, score, status, meter) and return the pause button spec. */
+export function drawHud(ctx: Ctx, f: Frame, hud: HudState, o: { leftHand: boolean; onPause: () => void; warnAt?: number }): HitSpec {
+  const top = f.uiSafe.y;
+  const left = f.uiSafe.x;
+  const right = f.uiSafe.x + f.uiSafe.w;
+  const pauseW = 24;
+  const pauseRect = { x: o.leftHand ? left : right - pauseW, y: top - 1, w: pauseW, h: 20 };
+  let x = o.leftHand ? left + pauseW + 4 : left;
+  if (hud.timeLeft !== null) {
+    const s = Math.max(0, Math.ceil(hud.timeLeft));
+    const txt = `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+    const warn = s <= (o.warnAt ?? 10);
+    const r = chip(ctx, x, top, txt, { dot: warn ? PAL.ui.bad : PAL.marker[1], fill: warn ? PAL.ui.badDark : PAL.ui.chip, minW: 38 });
+    x += r.w + 3;
+  }
+  if (hud.score !== null) {
+    const r = chip(ctx, x, top, String(Math.round(hud.score)), { fill: PAL.ui.numbers, hi: PAL.ui.numbersHi, minW: 30 });
+    x += r.w + 3;
+  }
+  if (hud.status) {
+    const maxRight = o.leftHand ? right : right - pauseW - 3;
+    const room = maxRight - x;
+    if (room > 30) {
+      let s = hud.status;
+      while (s.length > 3 && textWidth(s) + 8 > room) s = s.slice(0, -1);
+      chip(ctx, x, top, s, { fill: PAL.ui.chip });
+    }
+  }
+  if (hud.meter) {
+    meter(ctx, { x: left, y: top + 15, w: f.uiSafe.w - pauseW - 3, h: 9 }, hud.meter.value, hud.meter.label, hud.meter.tone);
+  }
+  return { id: 'hud-pause', rect: pauseRect, label: '⏸', variant: 'ghost', onPress: o.onPause };
+}
+
+export { BODY };

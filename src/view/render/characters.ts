@@ -25,31 +25,12 @@ import { decalTex, px, rect } from './textures';
 import { col, step } from './materials';
 import { LowResPipeline, OUTLINE } from './pipeline';
 import { blobShadow } from './props';
+import { KIND_TAGS, LOOKS, type CharacterKind, type TagSpec } from './looks';
 
-export type CharacterKind = FactionId | 'secretariat' | 'security' | 'delegate';
+export { KIND_TAGS, LOOKS, type CharacterKind, type TagSpec };
+
 export type Pose = 'idle' | 'walk' | 'argue' | 'placard' | 'notepad' | 'papers' | 'wave' | 'cheer';
 export type Mouth = 'smile' | 'flat' | 'shout' | 'o';
-
-export interface TagSpec {
-  text: string;
-  bg: string;
-  fg: string;
-}
-
-/** Default name tag per kind (pixel tags over heads). */
-export const KIND_TAGS: Record<CharacterKind, TagSpec | null> = {
-  unity: { text: 'UNITY', bg: PAL.unity[1], fg: PAL.paper },
-  left: { text: 'LEFT', bg: PAL.left[2], fg: PAL.paper },
-  salt: { text: 'SALT', bg: INK, fg: PAL.paper },
-  grassroots: { text: 'INDIE', bg: PAL.grassroots[1], fg: PAL.paper },
-  regional: { text: 'REGIONAL', bg: PAL.regional[1], fg: PAL.paper },
-  observer: { text: 'OBSERVER', bg: PAL.observer[1], fg: INK },
-  media: { text: 'MEDIA', bg: PAL.media[1], fg: PAL.paper },
-  liberal: { text: 'LIBERAL', bg: PAL.liberal[0], fg: PAL.paper },
-  secretariat: { text: 'SECRETARIAT', bg: PAL.vest[1], fg: INK },
-  security: { text: 'SECURITY', bg: PAL.guard[1], fg: PAL.paper },
-  delegate: null,
-};
 
 export interface CharacterOptions {
   kind: CharacterKind;
@@ -96,25 +77,7 @@ const allocId = (): number => {
   return id;
 };
 
-const SHIRT: Record<CharacterKind, { base: string; dark: string }> = {
-  unity: { base: PAL.unity[1], dark: PAL.unity[0] },
-  left: { base: PAL.left[1], dark: PAL.left[0] },
-  salt: { base: PAL.salt[1], dark: PAL.salt[0] },
-  grassroots: { base: PAL.grassroots[1], dark: PAL.grassroots[0] },
-  regional: { base: PAL.regional[1], dark: PAL.regional[0] },
-  observer: { base: PAL.observer[1], dark: PAL.observer[0] },
-  media: { base: PAL.media[1], dark: PAL.media[0] },
-  liberal: { base: PAL.liberal[1], dark: PAL.liberal[0] },
-  secretariat: { base: PAL.vest[1], dark: PAL.vest[0] },
-  security: { base: PAL.guard[1], dark: PAL.guard[0] },
-  delegate: { base: PAL.flyer[2], dark: PAL.unity[0] },
-};
-
-const PANTS: Record<CharacterKind, string> = {
-  unity: PAL.pants[0], left: PAL.pants[2], salt: PAL.pants[0], grassroots: PAL.pants[1],
-  regional: PAL.pants[2], observer: PAL.pants[1], media: PAL.pants[0], liberal: PAL.wood[2],
-  secretariat: PAL.pants[1], security: PAL.guard[0], delegate: PAL.pants[1],
-};
+const SHIRT = (k: CharacterKind): { base: string; dark: string } => ({ base: LOOKS[k].shirt, dark: LOOKS[k].dark });
 
 interface FaceSpec {
   skin: string;
@@ -186,7 +149,7 @@ const tinyFont = TINY;
 function shirtFront(kind: CharacterKind): THREE.CanvasTexture {
   return cached(`shirt:${kind}`, () =>
     decalTex(24, 24, (g) => {
-      const { base, dark } = SHIRT[kind];
+      const { base, dark } = SHIRT(kind);
       rect(g, 0, 0, 24, 24, base);
       rect(g, 9, 0, 6, 2, dark);
       rect(g, 10, 2, 4, 1, dark);
@@ -220,6 +183,7 @@ function shirtFront(kind: CharacterKind): THREE.CanvasTexture {
           drawText(g, 'OBS', 7, 12, INK, { font: tinyFont });
           break;
         case 'media':
+        case 'reporter':
           rect(g, 3, 7, 8, 9, PAL.paper);
           rect(g, 3, 7, 8, 2, PAL.flyer[0]);
           rect(g, 4, 11, 6, 1, INK);
@@ -238,6 +202,7 @@ function shirtFront(kind: CharacterKind): THREE.CanvasTexture {
           drawText(g, 'BE KIND', 0, 16, INK, { font: tinyFont });
           break;
         case 'security':
+        case 'guard':
           rect(g, 3, 6, 6, 4, PAL.marker[1]);
           rect(g, 0, 20, 24, 2, INK);
           break;
@@ -291,7 +256,7 @@ export function makeCharacter(o: CharacterOptions): Character {
   const body = new THREE.Group();
   root.add(body);
   const skin = col(skinC);
-  const pants = col(PANTS[kind]);
+  const pants = col(LOOKS[kind].pants);
   const shoe = col(INK);
   const leg = (sx: number): THREE.Group => {
     const p = new THREE.Group();
@@ -303,7 +268,7 @@ export function makeCharacter(o: CharacterOptions): Character {
   };
   const legL = leg(-1);
   const legR = leg(1);
-  const { base } = SHIRT[kind];
+  const { base } = SHIRT(kind);
   const shirt = col(base);
   const front = step({ map: shirtFront(kind) });
   box(0.72, 0.72, 0.4, [shirt, shirt, shirt, shirt, front, shirt], 0, 1.16, 0, body);
@@ -337,12 +302,12 @@ export function makeCharacter(o: CharacterOptions): Character {
     box(0.34, 0.4, 0.08, kM, 0.18, 1.28, -0.22, body);
     for (let i = 0; i < 4; i++) box(0.04, 0.1, 0.04, col(INK), -0.28 + i * 0.08, 0.93, 0.25, body);
   }
-  if (kind === 'media' || kind === 'security') {
+  if (kind === 'media' || kind === 'reporter' || kind === 'security' || kind === 'guard') {
     const capM = col(kind === 'media' ? PAL.media[0] : PAL.guard[0]);
     box(0.72, 0.14, 0.68, capM, 0, 0.36, 0, head);
     box(0.56, 0.06, 0.32, capM, 0, 0.3, 0.44, head);
   }
-  if (kind === 'media') {
+  if (kind === 'media' || kind === 'reporter') {
     armL.rotation.x = -0.8;
     box(0.28, 0.36, 0.05, col(PAL.paper), 0, -0.64, 0.14, armL).rotation.x = 0.6;
     box(0.28, 0.07, 0.06, col(PAL.media[0]), 0, -0.49, 0.2, armL).rotation.x = 0.6;
@@ -469,7 +434,7 @@ export function makeCharacter(o: CharacterOptions): Character {
         case 'papers':
           break;
         default:
-          if (kind !== 'media') {
+          if (kind !== 'media' && kind !== 'reporter') {
             armL.rotation.x = 0;
             armR.rotation.x = 0;
           }

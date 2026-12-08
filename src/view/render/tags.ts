@@ -7,7 +7,7 @@ import * as THREE from 'three';
 import { INK, PAL } from './palette';
 import { BODY, drawText, textWidth, wrapText } from './font';
 import type { PixelLayer } from './layer';
-import type { TagSpec } from './characters';
+import type { TagSpec } from './looks';
 
 export interface TagItem {
   anchor: THREE.Object3D;
