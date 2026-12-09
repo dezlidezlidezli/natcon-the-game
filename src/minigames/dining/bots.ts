@@ -3,7 +3,8 @@
  * bot reads the puzzle for a moment before tapping.
  */
 import type { Bot } from '../../sim/minigame';
-import { LAYOUT, type DiningInput, type DiningState } from './sim';
+import { LAYOUT, type DiningInput, type DiningState, type Puzzle } from './sim';
+import { dishByName, fits } from './questions';
 
 type B = Bot<DiningState, DiningInput>;
 
@@ -12,19 +13,33 @@ const tapButton = (i: number): DiningInput[] => {
   return [{ t: 'down', x: b.x + b.w / 2, y: b.y + b.h / 2 }];
 };
 
+/**
+ * The right button, worked out the way a player would: for a dish order, the one dish whose tags
+ * fit every need on the card (from the tag table, not the sim's answer key).
+ */
+export function solve(p: Readonly<Puzzle>): number {
+  if (!p.needs) return p.answer;
+  return p.options.findIndex((o) => fits(dishByName.get(o)!, p.needs!));
+}
+
 /** Reads each puzzle for ~1.2 s, then taps the right answer. */
 export const win: B = (s) => {
   const p = s.puzzle;
   if (!p || s.tick - p.t0 < 72) return [];
-  return tapButton(p.answer);
+  return tapButton(solve(p));
 };
 
-/** A plausible human: 4 s a question, wrong about one time in five. */
+/**
+ * A careful first-timer: 4.5 s a question (6 s for a two-need dish order); wrong about one time in
+ * eight, one time in four on two-need orders.
+ */
 export const human: B = (s, rng) => {
   const p = s.puzzle;
-  if (!p || s.tick - p.t0 < 240) return [];
-  if (s.tick - p.t0 === 240) return tapButton(rng.chance(0.2) ? (p.answer + 1) % 3 : p.answer);
-  return [];
+  const two = (p?.needs?.length ?? 0) > 1;
+  const read = two ? 360 : 270;
+  if (!p || s.tick - p.t0 !== read) return [];
+  const right = solve(p);
+  return tapButton(rng.chance(two ? 0.25 : 0.12) ? (right + 1) % 3 : right);
 };
 
 /** Slow reader (5 s a puzzle), wrong about one time in three: gains ground, rarely reaches. */

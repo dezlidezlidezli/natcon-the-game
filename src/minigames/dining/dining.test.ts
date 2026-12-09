@@ -2,7 +2,10 @@ import { describe, expect, it } from 'vitest';
 import { contractProblems, runHeadless } from '../../sim/headless';
 import { FACTION_IDS } from '../../sim/ids';
 import { diningSim, MAX_QUESTIONS, START_AHEAD } from './sim';
-import { QUESTIONS } from './questions';
+import { DISHES, NEED_LABEL, ONE_NEEDS, QUESTIONS, TWO_NEEDS, dishByName, dishQuestion, fails, fits, type Need } from './questions';
+import { createRng } from '../../sim/rng';
+import { LAYOUT, GOOD_GAP_TICKS, type DiningState } from './sim';
+import { createContext } from '../../sim/headless';
 import { bots } from './bots';
 import { meta } from './meta';
 
@@ -104,11 +107,10 @@ describe('dining sim', () => {
   });
 
   it('difficulty: first two simple, a careful human mostly 1-2 stars, 3 stars only when clean and quick', () => {
-    const byId = new Map(QUESTIONS.map((q) => [q.id, q]));
     const grades: Record<string, number> = {};
     for (let seed = 1; seed <= 40; seed++) {
       const run = runHeadless(diningSim, { seed, bot: bots.human });
-      expect(run.state.deck.slice(0, 2).some((id) => byId.get(id)!.hard)).toBe(false);
+      expect(run.state.deck.slice(0, 2).some((q) => q.hard)).toBe(false);
       grades[run.result.grade] = (grades[run.result.grade] ?? 0) + 1;
       if (run.result.grade === 'unanimous') expect(run.state.wrong).toBe(0);
     }
@@ -134,9 +136,8 @@ describe('dining sim', () => {
   });
 
   it('never the same type twice in a row, and at most one maths question in three', () => {
-    const byId = new Map(QUESTIONS.map((q) => [q.id, q]));
     for (let seed = 1; seed <= 60; seed++) {
-      const deck = runHeadless(diningSim, { seed, bot: bots.idle }).state.deck.map((id) => byId.get(id)!);
+      const deck = runHeadless(diningSim, { seed, bot: bots.idle }).state.deck;
       expect(deck.length).toBe(MAX_QUESTIONS);
       for (let i = 1; i < deck.length; i++) {
         expect(deck[i]!.kind).not.toBe(deck[i - 1]!.kind);
@@ -150,7 +151,67 @@ describe('dining sim', () => {
     for (let seed = 1; seed <= 20; seed++) secs.push(runHeadless(diningSim, { seed, bot: bots.human }).seconds);
     secs.sort((a, b) => a - b);
     const median = secs[10] as number;
-    expect(median).toBeGreaterThanOrEqual(20);
-    expect(median).toBeLessThanOrEqual(45);
+    expect(median).toBeGreaterThanOrEqual(36);
+    expect(median).toBeLessThanOrEqual(50);
+  });
+
+  it('dish table: every false tag says why in at most four words; names fit a button', () => {
+    for (const d of DISHES) {
+      expect(d.name.length).toBeLessThanOrEqual(22);
+      for (const n of Object.keys(d.tags) as Need[]) {
+        if (d.tags[n] === false) {
+          expect(d.why[n]).toBeTruthy();
+          expect(d.why[n]!.split(' ').length).toBeLessThanOrEqual(4);
+        } else expect(d.why[n]).toBeUndefined();
+      }
+    }
+  });
+
+  it('every generated dish question has exactly one fitting dish; two-need ones a close miss', () => {
+    for (let seed = 1; seed <= 300; seed++) {
+      const rng = createRng(seed);
+      const needs: Need[] = seed % 3 === 0 ? [rng.pick(ONE_NEEDS)] : [...rng.pick(TWO_NEEDS)];
+      const q = dishQuestion(rng, needs, 'x');
+      const ds = q.options.map((o) => dishByName.get(o)!);
+      expect(new Set(q.options).size).toBe(3);
+      expect(ds.filter((d) => fits(d, needs)).length).toBe(1);
+      expect(fits(ds[q.answer]!, needs)).toBe(true);
+      ds.forEach((d, i) => {
+        if (i === q.answer) return expect(q.why![i]).toBe('');
+        expect(fails(d, needs).length).toBeGreaterThan(0); // plainly wrong, never a recipe guess
+        expect(q.why![i]).toBe(d.why[fails(d, needs)[0]!]);
+      });
+      if (needs.length === 2) expect(ds.some((d) => fails(d, needs).length === 1)).toBe(true);
+      expect(q.prompt).toBe(`Your card says ${needs.map((n) => NEED_LABEL[n]).join(' and ')}. Which dish?`);
+    }
+  });
+
+  it('the first two dish orders in a round need one thing; later ones two', () => {
+    for (let seed = 1; seed <= 40; seed++) {
+      const dishes = runHeadless(diningSim, { seed, bot: bots.idle }).state.deck.filter((q) => q.kind === 'dish');
+      expect(dishes.length).toBeGreaterThanOrEqual(4);
+      expect(dishes[0]!.needs!.length).toBe(1);
+      expect(dishes[1]!.needs!.length).toBe(1);
+      expect(dishes.slice(2).every((q) => q.needs!.length === 2)).toBe(true);
+    }
+  });
+
+  it('no tap is eaten: a right tap on the very tick a new question shows is taken; taps during feedback do nothing', () => {
+    const ctx = createContext(9, 'unity', { extraTime: false, onFx: () => {} });
+    const s: DiningState = diningSim.init(ctx);
+    const tap = (i: number) => {
+      const b = LAYOUT.buttons[i]!;
+      return [{ t: 'down' as const, x: b.x + b.w / 2, y: b.y + b.h / 2 }];
+    };
+    // the first tap of the round (tick 0) counts
+    diningSim.step(s, tap(s.puzzle!.answer), ctx);
+    expect(s.correct).toBe(1);
+    // taps while the tick shows do nothing (no double answer)
+    for (let i = 0; i < GOOD_GAP_TICKS - 1 && !s.puzzle; i++) diningSim.step(s, tap(0), ctx);
+    expect(s.correct + s.wrong).toBe(1);
+    while (!s.puzzle) diningSim.step(s, [], ctx);
+    // the step right after the question appears takes the tap
+    diningSim.step(s, tap(s.puzzle!.answer), ctx);
+    expect(s.correct).toBe(2);
   });
 });

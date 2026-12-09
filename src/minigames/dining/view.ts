@@ -27,13 +27,6 @@ const slotZ = (k: number): number => k * SLOT;
 const LOOK_STAGE_Y = 100;
 const CAM_OFF = new THREE.Vector3(0, 15, 16);
 
-const SWATCH: Record<string, string> = {
-  Orange: PAL.marker[0],
-  Green: PAL.grassroots[1],
-  Blue: PAL.flyer[2],
-  Purple: PAL.media[1],
-};
-
 // A pointing hand for the ghost demo (o outline, p skin, s cuff).
 const HAND = sprite(
   [
@@ -123,28 +116,6 @@ function mergeStatic(parts: THREE.Object3D, id: number, prio: number): THREE.Gro
     geos.forEach((g) => g.dispose());
   }
   return out;
-}
-
-/** A lanyard (two straps and a big card) to hang on the person ahead. */
-function makeLanyard(): { root: THREE.Group; setColour(c: string): void } {
-  const root = new THREE.Group();
-  // Palette materials are shared and cached: swap materials, never recolour one.
-  const straps = [
-    box(0.08, 0.46, 0.05, col(PAL.paper), -0.14, 1.33, 0.22, root),
-    box(0.08, 0.46, 0.05, col(PAL.paper), 0.14, 1.33, 0.22, root),
-  ];
-  (straps[0] as THREE.Mesh).rotation.z = -0.35;
-  (straps[1] as THREE.Mesh).rotation.z = 0.35;
-  // A big card in the lanyard's colour, so the colour reads from across the room.
-  const card = box(0.56, 0.5, 0.05, col(PAL.paper), 0, 0.98, 0.24, root) as THREE.Mesh;
-  LowResPipeline.mark(root, propId(), OUTLINE.prop);
-  return {
-    root,
-    setColour(c) {
-      for (const m of straps) m.material = col(c);
-      card.material = col(c);
-    },
-  };
 }
 
 export function createDiningView(host: ViewHost): MinigameView<DiningState, DiningInput> {
@@ -248,7 +219,6 @@ export function createDiningView(host: ViewHost): MinigameView<DiningState, Dini
   }
   scene.add(mergeStatic(room, propId(), OUTLINE.prop));
   scene.add(mergeStatic(shadows, 0, 0));
-  const lanyard = makeLanyard();
 
   const ring = youRing();
   scene.add(ring);
@@ -344,15 +314,6 @@ export function createDiningView(host: ViewHost): MinigameView<DiningState, Dini
         a.posed = true;
       }
     }
-    // The person ahead wears the lanyard the puzzle is about.
-    const aheadP = s.line[you - 1];
-    const lanyardOn = s.puzzle?.kind === 'lanyard' && aheadP ? actors.get(aheadP.id) : undefined;
-    if (lanyardOn) {
-      const m = /: ([A-Z]+)$/.exec(s.puzzle!.prompt);
-      const name = m ? (m[1] as string).charAt(0) + (m[1] as string).slice(1).toLowerCase() : '';
-      lanyard.setColour(SWATCH[name] ?? PAL.metal[2]);
-      if (lanyard.root.parent !== lanyardOn.ch.body) lanyardOn.ch.body.add(lanyard.root);
-    } else lanyard.root.removeFromParent();
     server.update(t, 0);
     const me = actors.get(0);
     if (me) {
@@ -397,12 +358,17 @@ export function createDiningView(host: ViewHost): MinigameView<DiningState, Dini
     const opts = p ? p.options : showLast ? last.options : null;
     void t;
     if (!opts) return;
-    const allBig = opts.every((o) => textWidth(fitText(o, LAYOUT.buttons[0]!.w - 24)) * 2 <= LAYOUT.buttons[0]!.w - (SWATCH[o] ? 44 : 20));
+    const allBig = opts.every((o) => textWidth(fitText(o, LAYOUT.buttons[0]!.w - 24)) * 2 <= LAYOUT.buttons[0]!.w - 20);
     LAYOUT.buttons.forEach((r0, i) => {
       let r = r0;
       let face: string = PAL.paper;
       let fg: string = INK;
       let pressed = false;
+      // Before the first step (during the 3-2-1) taps are not taken: the buttons look disabled.
+      if (p && s.tick === 0) {
+        face = PAL.path[1];
+        fg = PAL.path[0];
+      }
       if (showLast && last) {
         if (i === last.answer) {
           face = PAL.ui.good;
@@ -417,7 +383,7 @@ export function createDiningView(host: ViewHost): MinigameView<DiningState, Dini
         pressed = i === last.picked;
       }
       // pulsing marker outline on live answers
-      if (p) {
+      if (p && s.tick > 0) {
         const c = PAL.marker[1];
         fill(ctx, r.x - 2, r.y - 1, r.w + 4, r.h + 3, c);
         fill(ctx, r.x - 1, r.y - 2, r.w + 2, r.h + 5, c);
@@ -428,15 +394,9 @@ export function createDiningView(host: ViewHost): MinigameView<DiningState, Dini
       if (!pressed) fill(ctx, r.x + 1, r.y + r.h, r.w - 2, 2, INK);
       panel(ctx, { x: r.x, y, w: r.w, h: r.h }, face, { hi: showLast ? undefined : PAL.path[3], lo: showLast ? undefined : PAL.path[1] });
       const label = fitText(opts[i] as string, r.w - 24);
-      const sw = SWATCH[label];
       // One text size for all three, so a long label never gives the answer away.
       const scale = allBig ? 2 : 1;
-      const tw = textWidth(label) * scale + (sw ? 20 : 0);
-      let x = r.x + ((r.w - tw) >> 1);
-      if (sw) {
-        panel(ctx, { x, y: y + 7, w: 14, h: 14 }, sw);
-        x += 20;
-      }
+      const x = r.x + ((r.w - textWidth(label) * scale) >> 1);
       drawText(ctx, label, x, y + ((r.h - 7 * scale) >> 1), fg, { scale });
       if (showLast && last && i === last.answer) drawText(ctx, '✓', r.x + r.w - 14, y + 10, PAL.paper);
       if (showLast && last && i === last.picked && i !== last.answer) drawText(ctx, '✗', r.x + r.w - 14, y + 10, PAL.paper);
@@ -489,7 +449,14 @@ export function createDiningView(host: ViewHost): MinigameView<DiningState, Dini
       const scale = textWidth(full) * 2 <= r.w - 12 ? 2 : 1;
       const txt = fitText(full, (r.w - 12) / scale);
       const fg = last.kind === 'slip' ? PAL.ui.good : PAL.ui.bad;
-      drawText(ctx, txt, r.x + ((r.w - textWidth(txt) * scale) >> 1), r.y + ((r.h - 7 * scale) >> 1), fg, { scale });
+      if (last.kind === 'bump' && last.why) {
+        // A wrong dish says why (e.g. "Naan has gluten"), then which dish it was.
+        const ws = textWidth(last.why) * 2 <= r.w - 12 ? 2 : 1;
+        const why = fitText(last.why, (r.w - 12) / ws);
+        drawText(ctx, why, r.x + ((r.w - textWidth(why) * ws) >> 1), r.y + 7, PAL.ui.bad, { scale: ws });
+        const sub = fitText(`It was ${last.options[last.answer]}`, r.w - 12);
+        drawText(ctx, sub, r.x + ((r.w - textWidth(sub)) >> 1), r.y + r.h - 14, INK);
+      } else drawText(ctx, txt, r.x + ((r.w - textWidth(txt) * scale) >> 1), r.y + ((r.h - 7 * scale) >> 1), fg, { scale });
     }
   }
 
@@ -561,8 +528,6 @@ export function createDiningView(host: ViewHost): MinigameView<DiningState, Dini
     },
 
     dispose() {
-      lanyard.root.removeFromParent();
-      lanyard.root.traverse((o) => (o as THREE.Mesh).geometry?.dispose());
       for (const a of actors.values()) a.ch.dispose();
       actors.clear();
       server.dispose();
