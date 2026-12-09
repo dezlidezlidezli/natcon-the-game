@@ -22,34 +22,44 @@ export function solve(p: Readonly<Puzzle>): number {
   return p.options.findIndex((o) => fits(dishByName.get(o)!, p.needs!));
 }
 
-/** Reads each puzzle for ~1.2 s, then taps the right answer. */
+/** A quick, clean player: reads each puzzle for ~1.2 s, then taps the right answer. */
 export const win: B = (s) => {
   const p = s.puzzle;
   if (!p || s.tick - p.t0 < 72) return [];
   return tapButton(solve(p));
 };
 
-/**
- * A careful first-timer: 4.5 s a question (6 s for a two-need dish order); wrong about one time in
- * eight, one time in four on two-need orders.
- */
-export const human: B = (s, rng) => {
-  const p = s.puzzle;
-  const two = (p?.needs?.length ?? 0) > 1;
-  const read = two ? 360 : 270;
-  if (!p || s.tick - p.t0 !== read) return [];
-  const right = solve(p);
-  return tapButton(rng.chance(two ? 0.25 : 0.12) ? (right + 1) % 3 : right);
+/** A per-question number in 0..n-1 that stays fixed while the question is up. */
+const roll = (s: Readonly<DiningState>, salt: number, n: number): number => {
+  let h = (s.puzzlesDealt * 2654435761 + s.quipRoll * 40503 + salt * 97) >>> 0;
+  h ^= h >>> 13;
+  h = Math.imul(h, 1274126177) >>> 0;
+  return ((h ^ (h >>> 16)) >>> 0) % n;
 };
 
-/** Slow reader (5 s a puzzle), wrong about one time in three: gains ground, rarely reaches. */
+/** A careful first-timer: reads each question for 3-4 s, right about 85% of the time. */
+export const human: B = (s) => {
+  const p = s.puzzle;
+  if (!p || s.tick - p.t0 !== 180 + roll(s, 1, 61)) return [];
+  const right = solve(p);
+  return tapButton(roll(s, 2, 100) < 15 ? (right + 1) % 3 : right);
+};
+
+/** Always right, but waits 6 s on every question: the queue moves on and it never gets served. */
+export const wait6: B = (s) => {
+  const p = s.puzzle;
+  if (!p || s.tick - p.t0 !== 360) return [];
+  return tapButton(solve(p));
+};
+
+/** Slow reader (5 s a puzzle), wrong about one time in three: gains a little, never reaches. */
 export const dawdle: B = (s, rng) => {
   const p = s.puzzle;
   if (!p || s.tick - p.t0 !== 300) return [];
   return tapButton(rng.chance(0.3) ? (p.answer + 2) % 3 : p.answer);
 };
 
-/** Always taps a wrong answer: bumped to the back, the trays run out. Lapses. */
+/** Always taps a wrong answer: bumped to the back of the queue. Lapses. */
 export const fail: B = (s) => {
   const p = s.puzzle;
   if (!p || s.tick - p.t0 < 60) return [];
@@ -65,4 +75,4 @@ export const chaos: B = (_s, rng, tick) => {
   return [{ t: 'down', x: rng.range(0, 180), y: rng.range(0, 288) }];
 };
 
-export const bots = { win, human, dawdle, fail, idle, chaos };
+export const bots = { win, human, wait6, dawdle, fail, idle, chaos };

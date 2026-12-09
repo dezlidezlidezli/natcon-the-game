@@ -24,29 +24,76 @@ export interface DiningQuestion {
   why?: readonly string[];
 }
 
-export const QUESTIONS: readonly DiningQuestion[] = [
-  // Change: plain arithmetic, always with the word "Change?".
-  // Round sums only: whole dollars or 50c.
-  { id: 'chg-water', kind: 'change', maths: true, prompt: 'Water $3.50. You paid $5. Change?', options: ['$1.50', '$2.50', '$0.50'], answer: 0 },
-  { id: 'chg-chips', kind: 'change', maths: true, prompt: 'Chips $4. You paid $5. Change?', options: ['$2', '$3', '$1'], answer: 2 },
-  { id: 'chg-coffee', kind: 'change', maths: true, prompt: 'Coffee $6. You paid $10. Change?', options: ['$3', '$4', '$5'], answer: 1 },
-  { id: 'chg-muesli', kind: 'change', maths: true, prompt: 'Muesli bar $2.50. You paid $3. Change?', options: ['$1.50', '$0.50', '$1'], answer: 1 },
-  { id: 'chg-sandwich', kind: 'change', maths: true, prompt: 'Sandwich $7. You paid $10. Change?', options: ['$4', '$3', '$2'], answer: 1 },
-  { id: 'chg-coffees', kind: 'change', maths: true, hard: true, prompt: 'Two coffees, $4 each. You paid $10. Change?', options: ['$6', '$2', '$4'], answer: 1 },
-  { id: 'chg-two', kind: 'change', maths: true, prompt: 'Two waters, $3 each. You paid $10. Change?', options: ['$7', '$6', '$4'], answer: 2 },
+/**
+ * The non-dish questions are generated, never fixed: each needs a moment's thought (a fraction, a
+ * half-plus-one, an abstention, a two-item sum, an off-by-one) and all three options sit close
+ * together, so none can be ruled out at a glance. The procedure is the subject, never a cause.
+ */
+export type ProcKind = 'thirds' | 'quorum' | 'abstain' | 'change2' | 'speakers';
+export const PROC_KINDS: readonly ProcKind[] = ['thirds', 'quorum', 'abstain', 'change2', 'speakers'];
+/** Gentle enough for the second question of a round (no fractions or abstentions). */
+export const EASY_PROC: readonly ProcKind[] = ['change2', 'speakers'];
 
-  // Queues: counting and plain logic.
-  { id: 'q-leave', kind: 'queue', maths: true, prompt: 'Six people ahead. Two leave. How many ahead now?', options: ['4', '8', '3'], answer: 0 },
-  { id: 'q-cut', kind: 'queue', maths: true, hard: true, prompt: 'Eight people ahead. Three leave, then one cuts in. How many ahead now?', options: ['5', '6', '4'], answer: 1 },
-  { id: 'q-wait', kind: 'queue', maths: true, prompt: 'Lunch opens at 12:00. It is 11:45. Minutes to wait?', options: ['45', '15', '5'], answer: 1 },
-  { id: 'q-speak', kind: 'queue', prompt: 'You are 3rd on the speakers list. How many go first?', options: ['3', '2', '1'], answer: 1 },
+interface ProcRng {
+  int(lo: number, hi: number): number;
+  pick<T>(a: readonly T[]): T;
+  shuffle<T>(a: readonly T[]): T[];
+}
 
-  // Meeting procedure: counting votes and following the chair.
-  { id: 'v-quorum', kind: 'vote', maths: true, prompt: 'Quorum is 50 and 47 are here. How many short?', options: ['3', '7', '13'], answer: 0 },
-  { id: 'v-pass', kind: 'vote', prompt: 'Needs a majority. 9 yes, 4 no. Result?', options: ['Lost', 'Passed', 'Tied'], answer: 1 },
-  { id: 'v-thirds', kind: 'vote', maths: true, hard: true, prompt: 'Needs two thirds. 7 yes, 5 no. Result?', options: ['Passed', 'Lost', 'Tied'], answer: 1 },
-  { id: 'v-lost', kind: 'vote', prompt: 'Needs a majority. 6 yes, 8 no. Result?', options: ['Passed', 'Tied', 'Lost'], answer: 2 },
-];
+const money = (c: number): string => (c % 100 === 0 ? `$${c / 100}` : `$${(c / 100).toFixed(2)}`);
+
+/** Three distinct options around `ans`: one below and one above, or two on one side. */
+function near(rng: ProcRng, ans: number, step: number, lo: number): number[] {
+  const shapes = [[-1, 1], [-2, -1], [1, 2]].filter((sh) => ans + sh[0]! * step >= lo);
+  const sh = rng.pick(shapes);
+  return [ans, ans + sh[0]! * step, ans + sh[1]! * step];
+}
+
+function proc(kind: DiningKind, id: string, prompt: string, vals: number[], fmt: (n: number) => string, hard: boolean): DiningQuestion {
+  return { id, kind, maths: true, hard, prompt, options: [fmt(vals[0]!), fmt(vals[1]!), fmt(vals[2]!)], answer: 0 };
+}
+
+/** A generated arithmetic / procedure question (the right option is index 0; the sim shuffles). */
+export function procQuestion(rng: ProcRng, kind: ProcKind, id: string): DiningQuestion {
+  const n = String;
+  switch (kind) {
+    case 'thirds': {
+      // 13 to 31 voting; two-thirds rounded up (20 -> 14), the tempting slip is one either side.
+      const v = rng.int(13, 31);
+      const ans = Math.ceil((2 * v) / 3);
+      return proc('vote', id, `Two-thirds needed. ${v} voting. Fewest yes votes to pass?`, near(rng, ans, 1, 1), n, true);
+    }
+    case 'quorum': {
+      // Even memberships only, so "half plus one" is unambiguous.
+      const m = 2 * rng.int(12, 28);
+      return proc('vote', id, `Quorum is half plus one. ${m} members. How many make quorum?`, near(rng, m / 2 + 1, 1, 1), n, true);
+    }
+    case 'abstain': {
+      // Majority of those voting: the trap is counting the abstainers (majority of everyone present).
+      const present = rng.int(24, 40);
+      let abst = rng.int(3, 6);
+      if ((present - abst) % 2) abst++;
+      const voting = present - abst;
+      const ans = voting / 2 + 1;
+      const trap = Math.floor(present / 2) + 1;
+      const third = rng.pick([ans - 1, ans + 1].filter((x) => x !== trap));
+      return proc('vote', id, `${present} present, ${abst} abstain. Majority of those voting. Yes votes needed?`, [ans, trap, third], n, true);
+    }
+    case 'change2': {
+      const items: readonly [string, number][] = [['Tea', 250], ['Coffee', 350], ['Muffin', 400], ['Water', 300], ['Wrap', 750], ['Soup', 650], ['Banana', 150], ['Slice', 450]];
+      const [a, b] = rng.shuffle(items) as [[string, number], [string, number]];
+      const cost = a[1] + b[1];
+      const paid = cost < 1000 ? 1000 : 2000;
+      return proc('change', id, `${a[0]} ${money(a[1])}, ${b[0].toLowerCase()} ${money(b[1])}. You paid ${money(paid)}. Change?`, near(rng, paid - cost, rng.pick([50, 100]), 50), money, false);
+    }
+    case 'speakers': {
+      const pos = rng.int(6, 11);
+      const gone = rng.int(1, 3);
+      const ord = pos === 11 ? '11th' : `${pos}th`;
+      return proc('queue', id, `You are ${ord} on the speakers list. ${gone === 1 ? 'One' : gone === 2 ? 'Two' : 'Three'} ahead withdraw. How many speak first?`, near(rng, pos - 1 - gone, 1, 1), n, false);
+    }
+  }
+}
 
 // ------------------------------------------------------------------ dishes
 

@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { contractProblems, runHeadless } from '../../sim/headless';
 import { FACTION_IDS } from '../../sim/ids';
-import { diningSim, MAX_QUESTIONS, START_AHEAD } from './sim';
-import { DISHES, NEED_LABEL, ONE_NEEDS, QUESTIONS, TWO_NEEDS, dishByName, dishQuestion, fails, fits, type Need } from './questions';
+import { diningSim, MAX_QUESTIONS, ROUND_SECONDS, START_AHEAD, slipTicks } from './sim';
+import { DISHES, NEED_LABEL, ONE_NEEDS, PROC_KINDS, TWO_NEEDS, dishByName, dishQuestion, fails, fits, procQuestion, type DiningQuestion, type Need } from './questions';
 import { createRng } from '../../sim/rng';
 import { LAYOUT, GOOD_GAP_TICKS, type DiningState } from './sim';
 import { createContext } from '../../sim/headless';
@@ -41,27 +41,27 @@ describe('dining sim', () => {
     expect(ok).toBeGreaterThanOrEqual(17);
   });
 
-  it('idling lapses in 60 s with nothing gained', () => {
+  it('idling lapses at the clock with nothing gained', () => {
     for (const faction of FACTION_IDS) {
       const run = runHeadless(diningSim, { seed: 5, faction, bot: bots.idle });
       expect(run.result.grade).toBe('lapsed');
       expect(run.result.score).toBe(0);
-      expect(Math.round(run.seconds)).toBe(60);
+      expect(Math.round(run.seconds)).toBe(ROUND_SECONDS);
     }
   });
 
   it('the fail bot is bumped back and lapses', () => {
     const run = runHeadless(diningSim, { seed: 3, bot: bots.fail });
     expect(run.result.grade).toBe('lapsed');
-    expect(run.state.ahead).toBe(START_AHEAD); // never pushed behind the start
+    expect(run.state.ahead).toBeGreaterThan(START_AHEAD); // pushed back behind the start
     expect(run.result.score).toBe(0);
   });
 
   it('extra time stretches the clock by half', () => {
     const run = runHeadless(diningSim, { seed: 5 });
     const slow = runHeadless(diningSim, { seed: 5, extraTime: true });
-    expect(run.seconds).toBeCloseTo(60, 0);
-    expect(slow.seconds).toBeCloseTo(90, 0);
+    expect(run.seconds).toBeCloseTo(ROUND_SECONDS, 0);
+    expect(slow.seconds).toBeCloseTo(ROUND_SECONDS * 1.5, 0);
   });
 
   it('survives random input on many seeds', () => {
@@ -94,19 +94,42 @@ describe('dining sim', () => {
     expect([...seen].sort()).toEqual([...declared].sort());
   });
 
-  it('the question list is clean: three distinct options, change prompts say Change, no juice', () => {
-    for (const q of QUESTIONS) {
-      expect(q.options.length).toBe(3);
-      expect(new Set(q.options).size).toBe(3);
-      expect(q.answer).toBeGreaterThanOrEqual(0);
-      expect(q.answer).toBeLessThan(3);
-      expect(/juice/i.test(q.prompt + q.options.join(' '))).toBe(false);
-      if (q.kind === 'change') expect(q.prompt).toMatch(/Change\?$/);
+  it('every generated non-dish question has exactly one right option and close distractors', () => {
+    const num = (o: string): number => Number(o.replace('$', ''));
+    const words: Record<string, number> = { One: 1, Two: 2, Three: 3 };
+    for (let seed = 1; seed <= 400; seed++) {
+      const rng = createRng(seed);
+      for (const kind of PROC_KINDS) {
+        const q: DiningQuestion = procQuestion(rng, kind, 'x');
+        expect(new Set(q.options).size).toBe(3);
+        expect(q.prompt.length).toBeLessThanOrEqual(80);
+        // Worked out from the words on screen, not from the answer key.
+        const ns = (q.prompt.match(/\$?\d+(\.\d+)?/g) ?? []).map(num);
+        let ans: number;
+        if (kind === 'thirds') ans = Math.ceil((2 * ns[0]!) / 3);
+        else if (kind === 'quorum') {
+          expect(ns[0]! % 2).toBe(0); // "half plus one" is unambiguous
+          ans = ns[0]! / 2 + 1;
+        } else if (kind === 'abstain') {
+          expect((ns[0]! - ns[1]!) % 2).toBe(0);
+          ans = (ns[0]! - ns[1]!) / 2 + 1;
+        } else if (kind === 'change2') {
+          expect(q.prompt).toMatch(/Change\?$/);
+          ans = Math.round((ns[2]! - ns[0]! - ns[1]!) * 100) / 100;
+        } else ans = ns[0]! - 1 - words[q.prompt.match(/(One|Two|Three) ahead/)![1]!]!;
+        const vals = q.options.map(num);
+        expect(vals.filter((v) => Math.abs(v - ans) < 1e-9).length).toBe(1);
+        expect(vals[q.answer]).toBeCloseTo(ans, 9);
+        for (const v of vals) {
+          expect(v).toBeGreaterThan(0);
+          // Close together: within two steps, or (abstentions) the count-everyone trap.
+          expect(Math.abs(v - ans)).toBeLessThanOrEqual(kind === 'abstain' ? Math.max(2, 0.35 * ans) : 2);
+        }
+      }
     }
-    expect(new Set(QUESTIONS.map((q) => q.id)).size).toBe(QUESTIONS.length);
   });
 
-  it('difficulty: first two simple, a careful human mostly 1-2 stars, 3 stars only when clean and quick', () => {
+  it('difficulty: first two simple, a careful first-timer mostly 1-2 stars, 3 only when clean and quick', () => {
     const grades: Record<string, number> = {};
     for (let seed = 1; seed <= 40; seed++) {
       const run = runHeadless(diningSim, { seed, bot: bots.human });
@@ -114,8 +137,40 @@ describe('dining sim', () => {
       grades[run.result.grade] = (grades[run.result.grade] ?? 0) + 1;
       if (run.result.grade === 'unanimous') expect(run.state.wrong).toBe(0);
     }
-    expect((grades.amended ?? 0) + (grades.carried ?? 0)).toBeGreaterThanOrEqual(28);
-    expect(grades.unanimous ?? 0).toBeLessThanOrEqual(4);
+    expect((grades.amended ?? 0) + (grades.carried ?? 0)).toBeGreaterThanOrEqual(34);
+    expect(grades.unanimous ?? 0).toBeLessThanOrEqual(2);
+  });
+
+  it('a quick clean player gets 3 stars; one deliberate miss costs the third star', () => {
+    for (let seed = 1; seed <= 20; seed++) expect(runHeadless(diningSim, { seed, bot: bots.win }).result.grade).toBe('unanimous');
+    const missOnce: typeof bots.win = (s, rng, tick) => {
+      const p = s.puzzle;
+      if (p && s.puzzlesDealt === 3) return s.tick - p.t0 === 72 ? bots.fail(s, rng, tick) : [];
+      return bots.win(s, rng, tick);
+    };
+    for (let seed = 1; seed <= 20; seed++) expect(runHeadless(diningSim, { seed, bot: missOnce }).result.grade).not.toBe('unanimous');
+  });
+
+  it('the queue moves on: waiting 6 s a question never reaches the front; quick answers are never passed', () => {
+    for (let seed = 1; seed <= 40; seed++) {
+      const slow = runHeadless(diningSim, { seed, bot: bots.wait6 });
+      expect(slow.state.arrivedAt).toBe(-1);
+      expect(slow.state.slips).toBeGreaterThanOrEqual(3);
+      expect(runHeadless(diningSim, { seed, bot: bots.win }).state.slips).toBe(0);
+    }
+    // Doing nothing: the first person slips past at about 6.5 s, and the gap tightens to 5 s.
+    const ctx = createContext(4, 'unity', { extraTime: false, onFx: () => {} });
+    const s: DiningState = diningSim.init(ctx);
+    const at: number[] = [];
+    while (!diningSim.done(s)) {
+      const before = s.slips;
+      diningSim.step(s, [], ctx);
+      if (s.slips > before) at.push(s.tick);
+    }
+    expect(at[0]!).toBeGreaterThan(6 * 60);
+    expect(at[0]!).toBeLessThanOrEqual(7 * 60);
+    expect(slipTicks(s)).toBe(5 * 60);
+    expect(s.ahead).toBe(s.line.length - 1); // never past the back of the line
   });
 
   it('random mashing with no places gained scores 0 (no star)', () => {
@@ -125,7 +180,7 @@ describe('dining sim', () => {
     }
   });
 
-  it('a question is up from the first tick, and never more than ten a round', () => {
+  it('a question is up from the first tick, and never more than MAX_QUESTIONS a round', () => {
     for (const bot of [bots.win, bots.human, bots.fail, bots.chaos]) {
       for (let seed = 1; seed <= 10; seed++) {
         const run = runHeadless(diningSim, { seed, bot });
@@ -135,24 +190,28 @@ describe('dining sim', () => {
     }
   });
 
-  it('never the same type twice in a row, and at most one maths question in three', () => {
+  it('two in three are dish orders; never two other questions in a row or the same kind twice', () => {
     for (let seed = 1; seed <= 60; seed++) {
       const deck = runHeadless(diningSim, { seed, bot: bots.idle }).state.deck;
       expect(deck.length).toBe(MAX_QUESTIONS);
-      for (let i = 1; i < deck.length; i++) {
-        expect(deck[i]!.kind).not.toBe(deck[i - 1]!.kind);
-        if (deck[i]!.maths) expect(deck.slice(Math.max(0, i - 2), i).some((q) => q.maths)).toBe(false);
-      }
+      for (const n of [9, 10, MAX_QUESTIONS]) expect(deck.slice(0, n).filter((q) => q.kind === 'dish').length / n).toBeGreaterThanOrEqual(0.6);
+      const others = deck.filter((q) => q.kind !== 'dish').map((q) => q.id.split('-')[0]);
+      expect(new Set(others).size).toBe(others.length);
+      for (let i = 1; i < deck.length; i++) if (deck[i]!.kind !== 'dish') expect(deck[i - 1]!.kind).toBe('dish');
     }
   });
 
-  it('a plausible human finishes in 30-45 s; a perfect fast one well inside the clock', () => {
+  it('a careful first-timer takes 35-50 s; a quick clean one well inside the clock', () => {
     const secs: number[] = [];
-    for (let seed = 1; seed <= 20; seed++) secs.push(runHeadless(diningSim, { seed, bot: bots.human }).seconds);
+    for (let seed = 1; seed <= 40; seed++) secs.push(runHeadless(diningSim, { seed, bot: bots.human }).seconds);
     secs.sort((a, b) => a - b);
-    const median = secs[10] as number;
-    expect(median).toBeGreaterThanOrEqual(36);
-    expect(median).toBeLessThanOrEqual(50);
+    expect(secs[20]!).toBeGreaterThanOrEqual(35);
+    expect(secs[20]!).toBeLessThanOrEqual(50);
+    const mean = secs.reduce((a, b) => a + b, 0) / secs.length;
+    expect(mean).toBeGreaterThanOrEqual(35);
+    expect(mean).toBeLessThanOrEqual(50);
+    expect(secs.filter((x) => x >= 30).length).toBeGreaterThanOrEqual(24); // only clean runs are quicker
+    expect(runHeadless(diningSim, { seed: 3, bot: bots.win }).seconds).toBeLessThan(15);
   });
 
   it('dish table: every false tag says why in at most four words; names fit a button', () => {

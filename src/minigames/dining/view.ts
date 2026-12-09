@@ -13,7 +13,7 @@ import {
   LowResPipeline, OUTLINE, TEX, blobShadow, box, col, flat, groundPlane, makeCharacter, propId, step, tex, worldTex, rect, px, youRing,
   placeLabel, type Character, type TagRect,
 } from '../../view/render';
-import { LAYOUT, START_AHEAD, TRAYS, traysLeft, type DiningInput, type DiningState, type Person } from './sim';
+import { LAYOUT, START_AHEAD, TRAYS, slipBar, traysLeft, type DiningInput, type DiningState, type Person } from './sim';
 
 
 // ------------------------------------------------------------------ world layout (metres)
@@ -422,8 +422,19 @@ export function createDiningView(host: ViewHost): MinigameView<DiningState, Dini
     return { x: 90 - (w >> 1), y: TOP_Y, w, h: 22 };
   }
 
+  /** When the count changes the chip eases in from 3 px (down when you lose a place): no flash. */
+  let shownAhead = -1;
+  let changedAt = -1;
+  let changeDir = 0;
   function counterPanel(ctx: Ctx, s: Readonly<DiningState>): void {
-    const r = counterRect(s);
+    if (shownAhead >= 0 && s.ahead !== shownAhead) {
+      changeDir = s.ahead > shownAhead ? 1 : -1;
+      changedAt = s.tick;
+    }
+    shownAhead = s.ahead;
+    const k = changedAt < 0 || host.settings.reduceMotion ? 1 : Math.min(1, (s.tick - changedAt) / 24);
+    const r0 = counterRect(s);
+    const r = { ...r0, y: r0.y - Math.round(changeDir * 3 * (1 - k) * (1 - k)) };
     panel(ctx, r, PAL.ui.chip, { hi: PAL.ui.chipHi });
     const txt = counterText(s);
     const scale = textWidth(txt) * 2 <= r.w - 6 ? 2 : 1;
@@ -443,6 +454,13 @@ export function createDiningView(host: ViewHost): MinigameView<DiningState, Dini
       const lines = wrapText(s.puzzle.prompt, r.w - 12).slice(0, 3);
       const y0 = r.y + ((r.h - lines.length * 11 + 4) >> 1);
       lines.forEach((l, i) => drawText(ctx, l, r.x + ((r.w - textWidth(l)) >> 1), y0 + i * 11, INK));
+      // The one quiet pressure cue: a thin bar that drains until someone behind slips past.
+      if (s.tick > 0) {
+        const full = r.w - 12;
+        const w = Math.round(full * slipBar(s));
+        fill(ctx, r.x + 6, r.y + r.h - 5, full, 2, PAL.path[2]);
+        if (w > 0) fill(ctx, r.x + 6, r.y + r.h - 5, w, 2, PAL.ui.chip);
+      }
     } else if (last) {
       // Feedback between questions: "Right!" or "It was $4" (with the green / red buttons below).
       const full = last.kind === 'slip' ? 'Right!' : `It was ${last.options[last.answer]}`;
@@ -514,6 +532,9 @@ export function createDiningView(host: ViewHost): MinigameView<DiningState, Dini
         k.haptic('medium');
       } else if (name === 'stray') {
         k.popup(90, LAYOUT.buttons[0]!.y - 8, 'Tap an answer', 'info');
+      } else if (name === 'passed') {
+        // The queue moved on: the overtaker steps past in 3D and the count eases down; no popup.
+        k.haptic('light');
       } else if (name === 'deal') {
         // quiet: a new puzzle arrives without a sound
       } else if (name === 'flavour') {

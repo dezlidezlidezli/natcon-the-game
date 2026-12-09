@@ -1,28 +1,37 @@
 /**
  * M3 Dining hall rush: the pure sim.
  *
- * One verb: TAP one of three big answers. A question shows above the buttons: every other one is a
- * dish order (pick the one dish that fits the needs on your card), between them change, queue and
- * vote questions. Right: you slip past the person ahead. Wrong: the right answer and the reason
- * are shown and you are bumped back one place (never behind the start). At most MAX_QUESTIONS
- * questions; reach the bain-marie to finish. The clock is only a backstop.
+ * One verb: TAP one of three big answers. A question shows above the buttons: two in three are dish
+ * orders (pick the one dish that fits the needs on your card), between them a generated change,
+ * speakers-list or vote question. Right: you slip past the person ahead. Wrong: the right answer
+ * and the reason are shown and you are bumped back one place.
+ *
+ * The queue moves on its own: while a question is up a quiet bar on the card drains, and when it
+ * runs out someone from behind slips past you (one place back). It refills when you move forward
+ * or are passed. It starts at 7 s and tightens to 5 s. Reach the bain-marie before the clock.
  */
 import { STEP_HZ, gradeFor, roundTicks, type MinigameContext, type MinigameResult, type MinigameSim, type HudState } from '../../sim/minigame';
 import type { FactionId, MomentKey } from '../../sim/ids';
 import { MINIGAMES } from '../../data/content/minigames';
-import { ONE_NEEDS, QUESTIONS, TWO_NEEDS, dishQuestion, type DiningKind, type DiningQuestion, type Need } from './questions';
+import { EASY_PROC, ONE_NEEDS, PROC_KINDS, TWO_NEEDS, dishQuestion, procQuestion, type DiningKind, type DiningQuestion, type Need, type ProcKind } from './questions';
 
 // ------------------------------------------------------------------ tuning
 
-/** Backstop clock only: a typical round ends at the bain-marie in 30-45 s. */
-export const ROUND_SECONDS = 60;
+/** The clock: a careful round ends at the bain-marie in 35-45 s, a slow one runs out. */
+export const ROUND_SECONDS = 48;
+/** Someone slips past you after this long without progress: 7 s at first, 5 s from 25 s on. */
+export const SLIP_START = 7;
+export const SLIP_END = 5;
+export const SLIP_TIGHTEN_SECONDS = 25;
+/** A right answer tops the bar up by this much (a full bar is 7 s, later 5 s). */
+export const REFILL_SECONDS = 3.5;
 /** People ahead of you at the start, and behind you (so a bump is visible). */
 export const START_AHEAD = 6;
 export const BEHIND = 3;
 /** Never more than this many questions in a round. */
-export const MAX_QUESTIONS = 10;
-/** After a right answer: the tick shows briefly, then the next question is up (0.25 s). */
-export const GOOD_GAP_TICKS = 15;
+export const MAX_QUESTIONS = 14;
+/** After a right answer: the tick shows briefly, then the next question is up (0.4 s). */
+export const GOOD_GAP_TICKS = 24;
 /** After a wrong answer: the red X, the green right answer and "It was ..." show for 1 s. */
 export const BAD_GAP_TICKS = 60;
 /** Pause at the bain-marie before the round ends (arrival animation). */
@@ -30,16 +39,16 @@ export const ARRIVE_TICKS = 70;
 /** Pause after the last question when the bain-marie was not reached. */
 export const OUT_TICKS = 40;
 /** Seconds left on arrival that still count as a hot lunch. */
-export const HOT_SECONDS = 20;
+export const HOT_SECONDS = 15;
 export const TRAYS = 8;
 /** Points for reaching the bain-marie (plus 5 a second left). */
 export const ARRIVE_BONUS = 300;
 /**
- * Points come only from places gained (0 places = 0 = lapsed, so mashing earns nothing). Carried
- * needs the bain-marie: the most without it is 350 (five places), the least with it is 600.
- * Unanimous needs a clean, quick round: six right in a row (740) and 35+ s left on the clock.
+ * Points come only from new places gained (0 places = 0 = lapsed, so mashing earns nothing).
+ * Carried needs the bain-marie: the most without it is 440, the least with it is 600. Unanimous
+ * needs a clean, quick round: six right in a row (740) and 32+ s left on the clock.
  */
-export const THRESHOLDS: readonly [number, number, number] = [50, 600, 915];
+export const THRESHOLDS: readonly [number, number, number] = [50, 600, 900];
 
 // ------------------------------------------------------------------ layout (stage px)
 
@@ -86,7 +95,8 @@ export interface Puzzle {
   why?: string[];
 }
 
-export type LastKind = 'slip' | 'bump';
+/** slip: you passed someone; bump: a wrong answer; passed: the queue moved on and someone passed you. */
+export type LastKind = 'slip' | 'bump' | 'passed';
 
 export interface DiningState {
   tick: number;
@@ -112,6 +122,12 @@ export interface DiningState {
   correct: number;
   wrong: number;
   bumps: number;
+  /** Ticks a question has been up since you last moved (forward, or were passed). */
+  wait: number;
+  /** Times someone slipped past you because the bar ran out. */
+  slips: number;
+  /** Clock stretch (1, or more with extra time): the slip interval stretches with it. */
+  pace: number;
   /** Tick the out phase started, or -1. */
   outAt: number;
   /** Last resolved answer (for the view's animation and popups). */
@@ -135,13 +151,21 @@ export type DiningInput = { t: 'down'; x: number; y: number };
 
 export const ticksLeft = (s: Readonly<DiningState>): number => Math.max(0, s.end - s.tick);
 
-/** Trays left on the bain-marie: one question's worth goes with every answer. */
+/** Ticks without progress before someone slips past you (7 s tightening to 5 s). */
+export function slipTicks(s: Readonly<DiningState>): number {
+  const k = Math.min(1, s.tick / (SLIP_TIGHTEN_SECONDS * STEP_HZ * s.pace));
+  return Math.round((SLIP_START + (SLIP_END - SLIP_START) * k) * STEP_HZ * s.pace);
+}
+
+/** How full the queue bar on the card is (1 = just refilled, 0 = someone slips past). */
+export const slipBar = (s: Readonly<DiningState>): number => Math.max(0, 1 - s.wait / slipTicks(s));
+
+/** Trays left on the bain-marie: they empty as the clock runs. */
 export function traysLeft(s: Readonly<DiningState>): number {
-  const left = Math.ceil((TRAYS * Math.max(0, MAX_QUESTIONS - s.correct - s.wrong)) / MAX_QUESTIONS);
+  const left = Math.ceil((TRAYS * ticksLeft(s)) / Math.max(1, s.end));
   return s.arrivedAt >= 0 ? Math.max(1, left) : left;
 }
 
-const PUZZLES = QUESTIONS;
 
 function addMoment(s: DiningState, ctx: MinigameContext, slug: 'hot-lunch' | 'bumped-back' | 'exact-change'): void {
   const key: MomentKey = `dining:${slug}`;
@@ -187,6 +211,7 @@ function answer(s: DiningState, ctx: MinigameContext, picked: number): void {
     const passed = s.line[s.ahead - 1]?.id ?? -1;
     swap(s, s.ahead - 1, s.ahead);
     s.ahead--;
+    s.wait = Math.max(0, s.wait - Math.round(REFILL_SECONDS * STEP_HZ * s.pace));
     // Only new ground scores, and it scores at once.
     let points = 0;
     if (s.ahead < s.bestAhead) {
@@ -204,8 +229,8 @@ function answer(s: DiningState, ctx: MinigameContext, picked: number): void {
   s.combo = 0;
   s.wrong++;
   let passed = -1;
-  // Bumped back one place, but never behind where you started: the queue always reads 5 at most.
-  if (s.ahead < START_AHEAD && s.ahead < s.line.length - 1) {
+  // Bumped back one place (while anyone is behind you).
+  if (s.ahead < s.line.length - 1) {
     passed = (s.line[s.ahead + 1] as Person).id;
     swap(s, s.ahead, s.ahead + 1);
     s.ahead++;
@@ -214,6 +239,20 @@ function answer(s: DiningState, ctx: MinigameContext, picked: number): void {
   }
   s.last = { kind: 'bump', tick: s.tick, picked, answer: p.answer, passed, points: 0, puzzle: p.kind, options: p.options, why: p.why?.[picked] ?? '' };
   ctx.fx('bad', { why: p.kind });
+}
+
+/** The bar ran out: the next person behind slips past you. */
+function slipPast(s: DiningState, ctx: MinigameContext): void {
+  s.wait = 0;
+  const p = s.puzzle;
+  if (!p || s.ahead >= s.line.length - 1) return;
+  const passed = (s.line[s.ahead + 1] as Person).id;
+  swap(s, s.ahead, s.ahead + 1);
+  s.ahead++;
+  s.slips++;
+  s.combo = 0;
+  s.last = { kind: 'passed', tick: s.tick, picked: -1, answer: p.answer, passed, points: 0, puzzle: p.kind, options: p.options, why: '' };
+  ctx.fx('passed', {});
 }
 
 function arrive(s: DiningState, ctx: MinigameContext): void {
@@ -242,22 +281,31 @@ export const diningSim: MinigameSim<DiningState, DiningInput> = {
       line.push({ id: i + 1, kind: k, seed: rng.int(1, 99999) });
     }
     line.splice(START_AHEAD, 0, { id: 0, kind: ctx.faction, seed: 0 });
-    // Every other delegate is a dish order: the first ones need one thing (obvious misses), later
-    // ones two things (one close miss). Between them: change, queue and vote questions, never two
-    // of a kind in a row, at most one maths question in any three, nothing hard in the first two.
-    const pool = ctx.rng.shuffle([...PUZZLES]);
+    // Two in three are dish orders (positions 0, 2, 3, 5, 6, ...): the first two need one thing
+    // (obvious misses), later ones two things (one close miss), never the same card twice running.
+    // Between them a generated procedure question, never the same type twice in a round where
+    // avoidable; the first one (question two) is a gentle one.
     const deck: DiningQuestion[] = [];
+    let procs: ProcKind[] = [];
+    let lastNeeds = '';
+    let dishes = 0;
     while (deck.length < MAX_QUESTIONS) {
-      const prev = deck.slice(-2);
-      if (deck[deck.length - 1]?.kind !== 'dish') {
-        const needs: Need[] = deck.length < 3 ? [ctx.rng.pick(ONE_NEEDS)] : [...ctx.rng.pick(TWO_NEEDS)];
-        deck.push(dishQuestion(ctx.rng, needs, `dish-${deck.length}`));
+      const i = deck.length;
+      if (i % 3 !== 1) {
+        let needs: Need[] = [];
+        for (let k = 0; k < 4; k++) {
+          needs = dishes < 2 ? [ctx.rng.pick(ONE_NEEDS)] : [...ctx.rng.pick(TWO_NEEDS)];
+          if (needs.join() !== lastNeeds) break;
+        }
+        lastNeeds = needs.join();
+        dishes++;
+        deck.push(dishQuestion(ctx.rng, needs, `dish-${i}`));
         continue;
       }
-      const simple = (q: DiningQuestion): boolean => !(q.hard && deck.length < 2);
-      let i = pool.findIndex((q) => simple(q) && !(q.maths && prev.some((r) => r.maths)));
-      if (i < 0) i = pool.findIndex(simple);
-      deck.push(pool.splice(i, 1)[0] as DiningQuestion);
+      if (!procs.length) procs = ctx.rng.shuffle([...PROC_KINDS]);
+      const j = i === 1 ? procs.findIndex((k) => EASY_PROC.includes(k)) : 0;
+      const kind = procs.splice(Math.max(0, j), 1)[0] as ProcKind;
+      deck.push(procQuestion(ctx.rng, kind, `${kind}-${i}`));
     }
     const s: DiningState = {
       tick: 0,
@@ -278,6 +326,9 @@ export const diningSim: MinigameSim<DiningState, DiningInput> = {
       correct: 0,
       wrong: 0,
       bumps: 0,
+      wait: 0,
+      slips: 0,
+      pace: 1,
       outAt: -1,
       last: null,
       arrivedAt: -1,
@@ -288,6 +339,7 @@ export const diningSim: MinigameSim<DiningState, DiningInput> = {
       moments: [],
       quipRoll: ctx.rng.int(0, 999),
     };
+    s.pace = s.end / roundTicks(ROUND_SECONDS, false);
     // The first question is up the moment the round starts: never a blank button.
     deal(s, ctx);
     return s;
@@ -317,6 +369,10 @@ export const diningSim: MinigameSim<DiningState, DiningInput> = {
     if (s.phase !== 'play') {
       s.tick++;
       return;
+    }
+    if (s.puzzle && s.tick > 0) {
+      s.wait++;
+      if (s.wait >= slipTicks(s)) slipPast(s, ctx);
     }
     if (!s.puzzle) {
       if (s.gap > 0) s.gap--;
@@ -363,7 +419,7 @@ export const diningSim: MinigameSim<DiningState, DiningInput> = {
     if (hot) pool = [copy.win[0], copy.win[1], copy.win[4], copy.win[5]];
     else if (reached) pool = [copy.win[3], copy.win[6]];
     else if (s.correct === 0 || s.outAt < 0) pool = [copy.lose[4], copy.lose[2]];
-    else if (s.bumps > 0) pool = [copy.lose[0], copy.lose[1], copy.lose[6]];
+    else if (s.bumps + s.slips > 0) pool = [copy.lose[0], copy.lose[1], copy.lose[6]];
     else pool = [copy.lose[0], copy.lose[2], copy.lose[4]];
     const quip = pool[s.quipRoll % pool.length] as string;
     const stats = [
