@@ -41,7 +41,7 @@ export const guess: B = (s, rng) => {
   return closed.length ? tapSlot(rng.pick(closed).slot) : [];
 };
 /** Chance a human follows each shove correctly, per room. */
-export const TRACK_P = [0.9, 0.9, 0.9, 0.8, 0.7];
+export const TRACK_P = [0.9, 0.9, 0.9, 0.85, 0.8];
 
 /**
  * A human tracker: sees the tidy room, then follows each shove correctly with probability
@@ -60,7 +60,7 @@ export function makeTracker(): B {
     if (s.phase === 'swap') {
       for (; seen < s.swapsDone; seen++) {
         const w = s.swaps[seen]!;
-        if (rng.next() >= (TRACK_P[s.room] ?? 0.7)) continue; // lost this one
+        if (rng.next() >= (TRACK_P[s.room] ?? 0.8)) continue; // lost this one
         for (const k of ['key', 'towel'] as const) belief[k] = belief[k] === w.a ? w.b : belief[k] === w.b ? w.a : belief[k];
       }
       return [];

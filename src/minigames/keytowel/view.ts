@@ -13,7 +13,7 @@ import {
 import { makeCharacter, pixelPanel, placeLabel, youRing, blobShadow, type Character, type TagRect } from '../../view/render';
 import { coverProp, disposeTree, roomShell } from './props3d';
 import {
-  DROP_FALL_SECONDS, LAYOUT, ROOMS, coverPos, dropDelayTicks, slotCentre,
+  DROP_FALL_SECONDS, LAYOUT, MATE_BACK_SECONDS, ROOMS, coverPos, dropDelayTicks, matePos, slotCentre,
   type Item, type KeytowelInput, type KeytowelState, type Spot,
 } from './sim';
 
@@ -94,8 +94,13 @@ export function createKeytowelView(host: ViewHost): MinigameView<KeytowelState, 
   let covers = new Map<Item, THREE.Group>();
   let builtRoom = -1;
   let fitRev = -1;
-  let mateAt = { x: LAYOUT.door.x, y: LAYOUT.door.y };
-  let lastT = 0;
+  /** Time the characters' idle pose is frozen at while the covers are still or moving (Calm). */
+  let stillT = -1;
+  /** View-level check: frames in the shuffle where the roommate's drawn box met a cover's. */
+  const occlusion = { frames: 0, hits: 0 };
+  (globalThis as { __keytowelOcclusion?: typeof occlusion }).__keytowelOcclusion = occlusion;
+  const box = new THREE.Box3();
+  const corner = new THREE.Vector3();
   let youTag: TagRect = { x: 0, y: 0, w: 0, h: 11 };
   const tmp = new THREE.Vector3();
 
@@ -153,6 +158,23 @@ export function createKeytowelView(host: ViewHost): MinigameView<KeytowelState, 
       scene.add(g);
       covers.set(sp.item, g);
     }
+  }
+
+  /** Screen box (stage px) of a 3D object's drawn bounds. */
+  function stageBox(o: THREE.Object3D): { x0: number; y0: number; x1: number; y1: number } {
+    const f = frameNow();
+    box.setFromObject(o);
+    const r = { x0: Infinity, y0: Infinity, x1: -Infinity, y1: -Infinity };
+    for (let i = 0; i < 8; i++) {
+      corner.set(i & 1 ? box.max.x : box.min.x, i & 2 ? box.max.y : box.min.y, i & 4 ? box.max.z : box.min.z).project(camera);
+      const x = ((corner.x * 0.5 + 0.5) * f.cssW) / f.ui.css - f.stage.x;
+      const y = ((-corner.y * 0.5 + 0.5) * f.cssH) / f.ui.css - f.stage.y;
+      r.x0 = Math.min(r.x0, x);
+      r.x1 = Math.max(r.x1, x);
+      r.y0 = Math.min(r.y0, y);
+      r.y1 = Math.max(r.y1, y);
+    }
+    return r;
   }
 
   // ------------------------------------------------------------ timing helpers
@@ -243,8 +265,6 @@ export function createKeytowelView(host: ViewHost): MinigameView<KeytowelState, 
       fit();
       buildCovers(s);
       const reduce = host.settings.reduceMotion;
-      const dt = Math.min(0.1, Math.max(0, t - lastT));
-      lastT = t;
 
       // --- covers (3D)
       s.spots.forEach((sp: Spot) => {
@@ -272,42 +292,50 @@ export function createKeytowelView(host: ViewHost): MinigameView<KeytowelState, 
       const reaching = s.phase === 'fetch' && s.tick - s.meTick < 0.35 * STEP_HZ && s.taps > 0;
       me.root.rotation.y = Math.PI;
       me.pose = reaching ? 'argue' : s.phase === 'outro' && s.allDone ? 'cheer' : 'idle';
-      me.update(t, k < 1 ? 1 : 0);
+      // Calm: from the moment the roommate is back in the doorway until you may tap, nothing but
+      // the covers moves. Both characters hold one frozen pose.
+      const hush = s.phase === 'swap' || (s.phase === 'drop' && s.phaseTick >= MATE_BACK_SECONDS * STEP_HZ);
+      if (hush) {
+        if (stillT < 0) stillT = t;
+      } else stillT = -1;
+      me.update(hush ? stillT : t, hush ? 0 : k < 1 ? 1 : 0);
       ring.position.set(at.x, ring.position.y, at.z);
       meShadow.position.set(at.x, meShadow.position.y, at.z);
 
-      // --- the roommate: bursts in on the drop, shoves during swaps, leaves when you fetch
-      let goal: { x: number; y: number } | null = null;
-      let shoving = false;
-      if (s.phase === 'drop') goal = { x: 90, y: 151 };
-      else if (s.phase === 'swap') {
-        const w = s.swaps.find((v) => s.phaseTick >= v.start - 8 && s.phaseTick < v.start + v.dur) ?? s.swaps[s.swaps.length - 1];
-        if (w) {
-          const a = slotCentre(w.a);
-          const b = slotCentre(w.b);
-          goal = { x: Math.max(20, Math.min(160, (a.x + b.x) / 2)), y: 151 };
-          shoving = s.phaseTick >= w.start && s.phaseTick < w.start + w.dur;
-        }
-      } else if (s.phase === 'fetch' && s.phaseTick < 0.6 * STEP_HZ) goal = { ...LAYOUT.door };
-      if (s.phase === 'drop' && s.phaseTick < 2) mateAt = { ...LAYOUT.door };
-      mate.root.visible = goal !== null;
-      mateShadow.visible = goal !== null;
-      let mateMoving = 0;
-      if (goal) {
-        const f = reduce ? 1 : 1 - Math.exp(-dt * 10);
-        const nx = mateAt.x + (goal.x - mateAt.x) * f;
-        const ny = mateAt.y + (goal.y - mateAt.y) * f;
-        mateMoving = Math.hypot(nx - mateAt.x, ny - mateAt.y) > 0.3 ? 1 : 0;
-        const from = stageToFloor(mateAt.x, mateAt.y);
-        mateAt = { x: nx, y: ny };
-        const pos = stageToFloor(nx, ny);
-        if (mateMoving) mate.root.rotation.y = Math.atan2(pos.x - from.x, pos.z - from.z);
-        else mate.root.rotation.y = 0;
+      // --- the roommate: bursts in on the drop, throws the covers and steps back out of the door
+      // before the still beat. The covers slide on their own; nobody stands over them.
+      const mp = matePos(s);
+      mate.root.visible = mp !== null;
+      mateShadow.visible = mp !== null;
+      if (mp) {
+        const pos = stageToFloor(mp.x, mp.y);
+        const ahead = matePos({ phase: s.phase, phaseTick: s.phaseTick + 1 });
+        const moving = ahead !== null && Math.hypot(ahead.x - mp.x, ahead.y - mp.y) > 0.05;
+        if (moving && ahead) {
+          const to = stageToFloor(ahead.x, ahead.y);
+          // stepping back: keep facing the room (a backwards shuffle), never show the back
+          mate.root.rotation.y = to.z < pos.z ? 0 : Math.atan2(to.x - pos.x, to.z - pos.z);
+        } else mate.root.rotation.y = 0;
         mate.root.position.copy(pos);
         mateShadow.position.set(pos.x, mateShadow.position.y, pos.z);
+        mate.pose = s.phase === 'drop' && s.phaseTick < MATE_BACK_SECONDS * STEP_HZ ? 'wave' : 'idle';
+        mate.update(hush ? stillT : t, hush || reduce ? 0 : moving ? 1 : 0);
       }
-      mate.pose = shoving ? 'argue' : s.phase === 'drop' ? 'wave' : 'idle';
-      mate.update(t, mateMoving);
+
+      // View-level check: during the shuffle the roommate's drawn box never meets a cover's.
+      if (s.phase === 'swap') occlusion.frames++;
+      if (s.phase === 'swap' && mp && mate.root.visible) {
+        mate.root.updateMatrixWorld(true);
+        const m = stageBox(mate.root);
+        let hit = false;
+        for (const g of covers.values()) {
+          if (!g.visible) continue;
+          g.updateMatrixWorld(true);
+          const c = stageBox(g);
+          if (m.x0 < c.x1 && c.x0 < m.x1 && m.y0 < c.y1 && c.y0 < m.y1) hit = true;
+        }
+        if (hit) occlusion.hits++;
+      }
 
       host.gl().render(scene, camera);
 
@@ -333,40 +361,49 @@ export function createKeytowelView(host: ViewHost): MinigameView<KeytowelState, 
         if (show) item(ctx, sp.item, c.x, c.y - lift);
       });
 
-      // YOU tag above your head
-      const placed: TagRect[] = [];
-      const head = worldToStage(me.anchor);
-      const w = textWidth('YOU') + 6;
-      youTag = placeLabel(head.x - Math.round(w / 2), head.y - 13, w, 11, placed, STAGE_BOUNDS) ?? { x: head.x - 12, y: head.y - 13, w, h: 11 };
-      pixelPanel(ctx, youTag.x, youTag.y, youTag.w, 11, PAL.you[1]);
-      drawText(ctx, 'YOU', youTag.x + 3, youTag.y + 2, INK);
-      fill(ctx, youTag.x + Math.floor(youTag.w / 2) - 1, youTag.y + 11, 3, 2, PAL.you[1]);
-
+      // YOU tag above your head (not while the covers drop and slide: nothing over a cover then)
+      if (s.phase !== 'drop' && s.phase !== 'swap') youTagDraw(ctx);
       guide(ctx, s);
       counter(ctx, s);
       ghostHand(ctx, s, t);
     },
-
     fx(name, data, s) {
-      // Calm feedback: one small popup per event, no shake, few sounds.
-      const k = host.kit;
-      const x = typeof data?.x === 'number' ? data.x : s.ptr.x;
-      const y = typeof data?.y === 'number' ? data.y : s.ptr.y;
-      if (name === 'good') k.popup(x, y, data?.item === 'key' ? 'Key!' : 'Towel!', 'good');
-      else if (name === 'nope') k.popup(x, y, String(data?.text ?? 'Not it'), 'bad');
-      else if (name === 'wait') k.popup(x, y - 8, 'Wait', 'info');
-      else if (name === 'checked') k.popup(s.ptr.x, s.ptr.y - 8, 'Checked that', 'info');
-      else if (name === 'burst') tone({ freq: 150, dur: 0.12, type: 'triangle', gain: 0.12 });
-      else if (name === 'horn') tone({ freq: 196, dur: 0.45, type: 'triangle', gain: 0.16 });
+      fxImpl(name, data, s);
     },
-
     dispose() {
-      for (const g of covers.values()) disposeTree(g);
-      covers = new Map();
-      me.dispose();
-      mate.dispose();
-      disposeTree(scene);
-      scene.clear();
+      disposeAll();
     },
   };
+
+  function youTagDraw(ctx: Ctx): void {
+    const placed: TagRect[] = [];
+    const head = worldToStage(me.anchor);
+    const w = textWidth('YOU') + 6;
+    youTag = placeLabel(head.x - Math.round(w / 2), head.y - 13, w, 11, placed, STAGE_BOUNDS) ?? { x: head.x - 12, y: head.y - 13, w, h: 11 };
+    pixelPanel(ctx, youTag.x, youTag.y, youTag.w, 11, PAL.you[1]);
+    drawText(ctx, 'YOU', youTag.x + 3, youTag.y + 2, INK);
+    fill(ctx, youTag.x + Math.floor(youTag.w / 2) - 1, youTag.y + 11, 3, 2, PAL.you[1]);
+  }
+
+  function fxImpl(name: string, data: Record<string, unknown> | undefined, s: Readonly<KeytowelState>): void {
+    // Calm feedback: one small popup per event, no shake, few sounds.
+    const k = host.kit;
+    const x = typeof data?.x === 'number' ? data.x : s.ptr.x;
+    const y = typeof data?.y === 'number' ? data.y : s.ptr.y;
+    if (name === 'good') k.popup(x, y, data?.item === 'key' ? 'Key!' : 'Towel!', 'good');
+    else if (name === 'nope') k.popup(x, y, String(data?.text ?? 'Not it'), 'bad');
+    else if (name === 'wait') k.popup(x, y - 8, 'Wait', 'info');
+    else if (name === 'checked') k.popup(s.ptr.x, s.ptr.y - 8, 'Checked that', 'info');
+    else if (name === 'burst') tone({ freq: 150, dur: 0.12, type: 'triangle', gain: 0.12 });
+    else if (name === 'horn') tone({ freq: 196, dur: 0.45, type: 'triangle', gain: 0.16 });
+  }
+
+  function disposeAll(): void {
+    for (const g of covers.values()) disposeTree(g);
+    covers = new Map();
+    me.dispose();
+    mate.dispose();
+    disposeTree(scene);
+    scene.clear();
+  }
 }

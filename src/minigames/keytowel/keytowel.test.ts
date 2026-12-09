@@ -4,7 +4,8 @@ import { FACTION_IDS } from '../../sim/ids';
 import { STAGE_H, STAGE_W, STEP_HZ } from '../../sim/minigame';
 import { createRng } from '../../sim/rng';
 import {
-  LAYOUT, ROOMS, SPOTS_BY_ROOM, SWAPS_BY_ROOM, coverPos, dropDelayTicks, keytowelSim, needed, slotCentre, slotOf,
+  DROP_FALL_SECONDS, DROP_TICKS, LAYOUT, ROOMS, SPOTS_BY_ROOM, SWAPS_BY_ROOM, coverBounds, coverPos, dropDelayTicks, keytowelSim,
+  matePos, mateBounds, needed, passesOver, slotCentre, slotOf,
   type KeytowelState,
 } from './sim';
 import { bots, makeTracker } from './bots';
@@ -53,9 +54,13 @@ describe('keytowel sim', () => {
         expect(s.spots.filter((p) => p.item === 'towel')).toHaveLength(1);
         expect(s.spots).toHaveLength(SPOTS_BY_ROOM[s.room] as number);
         expect(s.swaps).toHaveLength(SWAPS_BY_ROOM[s.room] as number);
-        // distinct covers in rooms 1-3, two look-alike pairs in room 4, all alike in room 5
+        // distinct covers in rooms 1-3, one look-alike pair in room 4, two pairs + one in room 5
         const kinds = new Set(s.spots.map((p) => p.cover)).size;
-        expect(kinds).toBe(s.room < 3 ? s.spots.length : s.room === 3 ? 3 : 1);
+        expect(kinds).toBe(s.room < 3 ? s.spots.length : s.room === 3 ? 4 : 3);
+        if (s.room === 4) {
+          const counts = [...new Set(s.spots.map((p) => p.cover))].map((c) => s.spots.filter((p) => p.cover === c).length).sort();
+          expect(counts).toEqual([1, 2, 2]);
+        }
         seen.add(s.room);
       });
       expect(seen.size).toBe(ROOMS);
@@ -91,7 +96,7 @@ describe('keytowel sim', () => {
     }
   });
 
-  it('room 1 shove moves the key or towel; rooms 1-3 never key against towel; one overlap, in room 5 only', () => {
+  it('room 1 shove moves the key or towel; rooms 1-3 never key against towel; shoves never overlap', () => {
     for (let seed = 1; seed <= 40; seed++) {
       walk(seed, bots.win, (s) => {
         if (s.phase !== 'drop' || s.phaseTick !== 1) return;
@@ -103,21 +108,51 @@ describe('keytowel sim', () => {
           if (s.room <= 2) expect(has(key) && has(towel)).toBe(false);
           key = key === w.a ? w.b : key === w.b ? w.a : key;
           towel = towel === w.a ? w.b : towel === w.b ? w.a : towel;
-          // no overlaps except one pair in room 5; otherwise a rest between shoves
+          // never along a row over a third cover
+          expect(passesOver(w.a, w.b, s.spots.map((p) => p.slot))).toBe(false);
+          // never two shoves at once: a rest between each
           const prev = s.swaps[i - 1];
-          if (prev) {
-            if (s.room === ROOMS - 1 && i === 1) expect(w.start).toBe(prev.start);
-            else expect(w.start).toBeGreaterThanOrEqual(prev.start + prev.dur + Math.round(0.15 * STEP_HZ));
-          }
+          if (prev) expect(w.start).toBeGreaterThanOrEqual(prev.start + prev.dur + Math.round(0.15 * STEP_HZ));
         });
         if (s.room === ROOMS - 1) expect(s.spots.some((p) => p.item === 'pillow')).toBe(true);
         // 0.8 s in room 1 down to 0.6 s in room 5
         for (const w of s.swaps) expect(w.dur / STEP_HZ).toBeCloseTo([0.8, 0.75, 0.7, 0.65, 0.6][s.room]!, 1);
+        expect(s.swaps.length).toBe([1, 2, 3, 3, 4][s.room]);
         // the key and towel covers land last, a beat after the others
         const delay = (it: string): number => dropDelayTicks(s, s.spots.find((p) => p.item === it)!);
         const others = Math.max(...s.spots.filter((p) => p.item !== 'key' && p.item !== 'towel').map((p) => dropDelayTicks(s, p)));
         expect(Math.min(delay('key'), delay('towel'))).toBeGreaterThanOrEqual(others + Math.round(0.2 * STEP_HZ));
         expect(Math.max(delay('key'), delay('towel')) / STEP_HZ + 0.3).toBeLessThanOrEqual(1.0);
+      });
+    }
+  });
+
+  it('a still beat of at least 0.5 s after the last cover lands (and the roommate stops) before the first shove', () => {
+    for (let seed = 1; seed <= 30; seed++) {
+      walk(seed, bots.win, (s) => {
+        if (s.phase !== 'drop' || s.phaseTick !== 1) return;
+        const landed = Math.max(...s.spots.map((p) => dropDelayTicks(s, p))) + Math.round(DROP_FALL_SECONDS * STEP_HZ);
+        expect(landed).toBeLessThanOrEqual(DROP_TICKS);
+        // the roommate has left through the door before the covers have all landed
+        let mateGone = 0;
+        for (let t = DROP_TICKS; t >= 0 && matePos({ phase: 'drop', phaseTick: t }) === null; t--) mateGone = t;
+        expect(mateGone).toBeGreaterThan(0);
+        const firstShove = DROP_TICKS + s.swaps[0]!.start;
+        expect(firstShove - Math.max(landed, mateGone)).toBeGreaterThanOrEqual(0.5 * STEP_HZ);
+      });
+    }
+  });
+
+  it('the roommate never stands over a cover during the shuffle (they have left; on the way out, never over a cover)', () => {
+    const overlap = (a: { x: number; y: number; w: number; h: number }, b: typeof a): boolean =>
+      a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+    for (let seed = 1; seed <= 20; seed++) {
+      walk(seed, bots.win, (s) => {
+        if (s.phase === 'swap') expect(matePos(s)).toBeNull();
+        // on the way out (covers landed and still), the roommate stays clear of every cover
+        const m = matePos(s);
+        if (s.phase === 'drop' && m && m.y <= LAYOUT.mateThrow.y)
+          for (const sp of s.spots) expect(overlap(mateBounds(m), coverBounds(coverPos(s, sp)))).toBe(false);
       });
     }
   });
@@ -146,7 +181,7 @@ describe('keytowel sim', () => {
     expect(grades.lapsed ?? 0).toBeLessThanOrEqual(4);
   });
 
-  it('a human tracker (follows each shove with p 0.9/0.9/0.9/0.8/0.7) averages about 2 stars', () => {
+  it('a human tracker (follows each shove with p 0.9/0.9/0.9/0.85/0.8) averages at least 2 stars', () => {
     const stars = { unanimous: 3, carried: 2, amended: 1, lapsed: 0 } as const;
     let sum = 0;
     const n = 60;
@@ -155,8 +190,8 @@ describe('keytowel sim', () => {
       expect(run.result.grade).not.toBe('lapsed');
       sum += stars[run.result.grade];
     }
-    expect(sum / n).toBeGreaterThanOrEqual(1.6);
-    expect(sum / n).toBeLessThanOrEqual(2.5);
+    expect(sum / n).toBeGreaterThanOrEqual(2);
+    expect(sum / n).toBeLessThanOrEqual(2.7);
   });
 
   it('a slow finisher with 6 wrong spots gets 1 star inside the clock, not a lapse', () => {
@@ -209,13 +244,17 @@ describe('keytowel sim', () => {
     expect(s.wasted).toBe(1);
   });
 
-  it('guessing gets at most 1 star on most seeds', () => {
+  it('guessing gets at most 1 star on most seeds and averages at most 1.2', () => {
+    const stars = { unanimous: 3, carried: 2, amended: 1, lapsed: 0 } as const;
     let low = 0;
+    let sum = 0;
     for (let seed = 1; seed <= 40; seed++) {
       const g = runHeadless(keytowelSim, { seed, bot: bots.guess }).result.grade;
       if (g === 'amended' || g === 'lapsed') low++;
+      sum += stars[g];
     }
     expect(low).toBeGreaterThanOrEqual(32);
+    expect(sum / 40).toBeLessThanOrEqual(1.2);
   });
 
   it('soft-lock free: every fetch state has a closed cover hiding something you need', () => {

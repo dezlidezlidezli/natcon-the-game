@@ -34,19 +34,26 @@ export const ROOMS = 5;
 /** Per room (index 0..4). */
 export const SPOTS_BY_ROOM: readonly number[] = [3, 4, 4, 5, 5];
 /** Look time: a base plus a little per spot. */
-export const LOOK_BASE_SECONDS = 1.2;
+export const LOOK_BASE_SECONDS = 1.1;
 export const LOOK_PER_SPOT_SECONDS = 0.5;
 export const SWAPS_BY_ROOM: readonly number[] = [1, 2, 3, 3, 4];
 export const SWAP_SECONDS: readonly number[] = [0.8, 0.75, 0.7, 0.65, 0.6];
-/** A rest between shoves. Only room 5 has one overlapping pair. */
+/** Look-alike covers per room: rooms 1-3 all different, room 4 one pair, room 5 two pairs. */
+export const LOOKALIKE_PAIRS: readonly number[] = [0, 0, 0, 1, 2];
+/** A rest between shoves. Shoves never overlap: one moving pair at a time. */
 export const SWAP_GAP_SECONDS = 0.15;
+/**
+ * The still beat: after the last cover has landed (and the roommate has stepped back to the
+ * doorway) everything holds still this long before the first shove.
+ */
+export const STILL_SECONDS = 0.6;
 export const DROP_SECONDS = 1.0;
 /** Covers fall one by one; the key and towel covers land last, a beat after the rest. */
 export const DROP_STAGGER_SECONDS = 0.08;
 export const DROP_BEAT_SECONDS = 0.2;
 export const DROP_FALL_SECONDS = 0.3;
 /** After the second find: the room is shown done, then the covers lift away. */
-export const CLEAR_SECONDS = 1.0;
+export const CLEAR_SECONDS = 0.8;
 export const OUTRO_SECONDS = 1.2;
 export const WRONG_PENALTY_SECONDS = 1.0;
 export const FIND_POINTS = 50;
@@ -72,9 +79,23 @@ export const LAYOUT = {
   door: { x: 90, y: 76 } as Pt,
   /** Where the back wall meets the floor. */
   wallY: 72,
-  start: { x: 90, y: 248 } as Pt,
+  start: { x: 90, y: 260 } as Pt,
   hitPad: 3,
+  /** Where the roommate steps back to (the doorway) and leaves the room before the shuffle. */
+  mateSwap: { x: 90, y: 70 } as Pt,
+  /** Where the roommate stops just inside the door to throw the covers. */
+  mateThrow: { x: 90, y: 82 } as Pt,
 };
+
+/** Generous stage-px bounds of a cover drawn at a stage point (the 3D prop is set 10 px lower). */
+export const coverBounds = (p: Pt): Rect => ({ x: p.x - 26, y: p.y - 30, w: 52, h: 62 });
+/** Generous stage-px bounds of a standing character whose feet are at p (the body rises above). */
+export const mateBounds = (p: Pt): Rect => ({ x: p.x - 14, y: p.y - 30, w: 28, h: 34 });
+
+/** Roommate timeline in the drop phase (seconds): in, throw, back to the doorway, then still. */
+export const MATE_IN_SECONDS = 0.25;
+export const MATE_BACK_FROM_SECONDS = 0.55;
+export const MATE_BACK_SECONDS = 0.8;
 /** Which slots a room with n spots uses. */
 export const SLOTS_BY_COUNT: Record<number, readonly number[]> = {
   3: [0, 2, 4],
@@ -92,6 +113,27 @@ export const reachPoint = (slot: number): Pt => {
   const r = LAYOUT.slots[slot] as Rect;
   return { x: r.x + r.w / 2, y: r.y + r.h + 12 };
 };
+
+/**
+ * Where the roommate's feet are (stage px), pure from the state, or null when they are not in the
+ * room. Burst in on the drop, throw the covers, step back out through the door before the still
+ * beat. During the shuffle they are gone: the covers slide on their own, nothing stands over them.
+ */
+export function matePos(s: Readonly<{ phase: Phase; phaseTick: number }>): Pt | null {
+  const door = LAYOUT.door;
+  const sec = s.phaseTick / STEP_HZ;
+  const lerp = (a: Pt, b: Pt, k: number): Pt => {
+    const e = Math.max(0, Math.min(1, k));
+    const q = e * e * (3 - 2 * e);
+    return { x: a.x + (b.x - a.x) * q, y: a.y + (b.y - a.y) * q };
+  };
+  if (s.phase === 'drop') {
+    if (sec < MATE_IN_SECONDS) return lerp(door, LAYOUT.mateThrow, sec / MATE_IN_SECONDS);
+    if (sec < MATE_BACK_FROM_SECONDS) return { ...LAYOUT.mateThrow };
+    if (sec < MATE_BACK_SECONDS) return lerp(LAYOUT.mateThrow, LAYOUT.mateSwap, (sec - MATE_BACK_FROM_SECONDS) / (MATE_BACK_SECONDS - MATE_BACK_FROM_SECONDS));
+  }
+  return null;
+}
 
 /** What can sit on a spot. 'pillow' is the towel-coloured decoy (room 5 only). */
 export type Item = 'key' | 'towel' | 'htv' | 'lanyards' | 'sock' | 'cup' | 'book' | 'flyers' | 'pillow';
@@ -218,6 +260,10 @@ function setPhase(s: KeytowelState, p: Phase): void {
 
 const swapped = (x: number, w: { a: number; b: number }): number => (x === w.a ? w.b : x === w.b ? w.a : x);
 
+/** A shove along a row over a third cover in between (it would hide the shove): never planned. */
+export const passesOver = (a: number, b: number, slots: readonly number[]): boolean =>
+  Math.floor(a / 3) === Math.floor(b / 3) && Math.abs(a - b) === 2 && slots.includes((a + b) / 2);
+
 /** Plan the room's shoves on the slots in use, tracking where the key and the towel go. */
 function planSwaps(room: number, slots: readonly number[], keyAt: number, towelAt: number, ctx: MinigameContext): Swap[] {
   const n = SWAPS_BY_ROOM[room] ?? 1;
@@ -226,19 +272,17 @@ function planSwaps(room: number, slots: readonly number[], keyAt: number, towelA
   const out: Swap[] = [];
   let key = keyAt;
   let towel = towelAt;
-  let t = 0;
+  // The still beat: nothing moves before the first shove.
+  let t = Math.round(STILL_SECONDS * STEP_HZ);
   for (let i = 0; i < n; i++) {
-    // Room 5: the second shove starts with the first (on other slots), so two run at once.
     const prev = out[out.length - 1];
-    const overlap = room === ROOMS - 1 && i === 1 && prev !== undefined;
-    const free = overlap && prev ? slots.filter((x) => x !== prev.a && x !== prev.b) : slots;
-    // While two shoves overlap, positions are tracked as if the first had already landed.
     let a = -1;
     let b = -1;
     for (let tries = 0; tries < 60; tries++) {
-      const pair = ctx.rng.shuffle(free).slice(0, 2);
+      const pair = ctx.rng.shuffle(slots).slice(0, 2);
       a = pair[0] as number;
       b = pair[1] as number;
+      if (passesOver(a, b, slots)) continue;
       const has = (x: number): boolean => x === a || x === b;
       const tracked = has(key) || has(towel);
       // Room 1 teaches: its one shove moves the key or the towel. Rooms 1-3: never key against towel.
@@ -246,11 +290,13 @@ function planSwaps(room: number, slots: readonly number[], keyAt: number, towelA
       if (room <= 2 && has(key) && has(towel)) continue;
       // Most shoves matter: from room 2, every other shove moves a tracked thing.
       if (room > 0 && i % 2 === 0 && !tracked) continue;
+      // Never the same pair twice running (it reads as a jiggle, not a shove).
+      if (prev && ((prev.a === a && prev.b === b) || (prev.a === b && prev.b === a)) && tries < 50) continue;
       break;
     }
-    const w = { a, b, start: overlap && prev ? prev.start : t, dur };
+    const w = { a, b, start: t, dur };
     out.push(w);
-    if (!overlap) t += dur + gap;
+    t += dur + gap;
     key = swapped(key, w);
     towel = swapped(towel, w);
   }
@@ -262,10 +308,12 @@ function buildRoom(s: KeytowelState, ctx: MinigameContext): void {
   const slots = SLOTS_BY_COUNT[n] ?? (SLOTS_BY_COUNT[6] as readonly number[]);
   const order = ctx.rng.shuffle(slots);
   const gags = ctx.rng.shuffle(GAG_ITEMS);
-  // Rooms 1-3: every cover looks different. Room 4: two pairs of look-alikes. Room 5: all alike.
+  // Rooms 1-3: every cover looks different. Room 4: one look-alike pair. Room 5: two pairs.
   const kinds = ctx.rng.shuffle(COVERS);
-  const covers: Cover[] =
-    s.room < 3 ? kinds : s.room === 3 ? [kinds[0], kinds[0], kinds[1], kinds[1], kinds[2]].map((c) => c as Cover) : Array.from({ length: n }, () => kinds[0] as Cover);
+  const pairs = LOOKALIKE_PAIRS[s.room] ?? 0;
+  const covers: Cover[] = [];
+  for (let i = 0; i < pairs; i++) covers.push(kinds[i] as Cover, kinds[i] as Cover);
+  for (let i = pairs; covers.length < n; i++) covers.push(kinds[i % kinds.length] as Cover);
   const coverOrder = ctx.rng.shuffle(covers);
   const decoy = s.room === ROOMS - 1;
   s.spots = order.map((slot, i) => ({
