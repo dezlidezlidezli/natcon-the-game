@@ -18,7 +18,7 @@ $P hold X Y --for MS          # press, keep still MS, release
 $P drag X1 Y1 X2 Y2 --over MS # press, slide over MS, release
 $P down X Y | move X Y [--over MS] | up   # keep a finger down across several looks (steering)
 $P wait MS                    # let MS of game time pass, hands off
-$P film [X Y] --for MS --every MS   # contact sheet of frames (holding at X Y if given)
+$P film [X Y] --for MS --every MS [--crop X,Y,W,H] [--trail [N]]  # watch (holding at X Y if given)
 $P mark [NAME] | restore [NAME]     # rewind: replays your input log from the seed
 $P log | state | stop
 ```
@@ -32,9 +32,18 @@ Use `PT_SESSION=<your-name>` so parallel testers get separate browsers (files go
   look; press/release times and `--after` get ±60 ms jitter; positions get ±6 px. It is seeded,
   so a run is reproducible, but you cannot act with machine precision. `--precise` on `start`
   turns it off: developers only, never for a verdict.
-- `film` is how you watch and act at once: film a hold, read the stamps under each frame
-  (`+ms` since the press, timer, score), `restore` to a mark, then do the real `hold --for`.
-  Treat rewinds like practice rounds and say how many you used.
+- `tap`/`hold`/`drag`/`down`/`up` print `input`: where it really landed and the real press/release
+  game ms after jitter (`pressedAt`, `releasedAt`, `heldMs`, `afterLookMs`). `up` with no finger
+  down is a no-op with a `note`. On the result screen `state.ended` says if the timer ran out (the
+  game itself exposes no other end reason; read the card).
+- `film` is how you watch and act at once. Sheets: <= 12 tiles each, >= 240 px wide, split into
+  several files (`sheets`, in order); each tile is stamped `#n t=<game s> +<s since your last
+  input>`, timer and score. `--crop X,Y,W,H` (CSS px) films just that region, bigger. `--trail [N]`
+  instead returns ONE image (`trail`): the last frame crisp with thick red outlines (END), N
+  ghosts of earlier frames (default 6) outlined blue -> yellow -> red with frame numbers, and dots
+  tracing what moved. If the screen changes (e.g. the result card) filming stops at once
+  (`stoppedEarly`); a held finger is lifted as a cancel, so nothing on the new screen is pressed.
+- Treat rewinds (`restore`) like practice rounds and say how many you used.
 
 ## Worked example (punch pour)
 ```
@@ -45,6 +54,14 @@ $P film 200 600 --for 2000 --every 250    # sheet: fill crosses the line between
 $P restore try
 $P hold 200 600 --for 1850                # held 1790-1910 ms, pressed ~250 ms after your look
 ```
+
+## Motion games (shuffles, chases, anything you must follow)
+- Watch each movement ONCE, as a player would: no `mark`/`restore` to re-watch a shuffle.
+- `look` first and note which object is which, then film only the play area: e.g.
+  `$P film --for 2400 --every 100 --crop 0,280,390,360 --trail 5`, and/or the same without
+  `--trail` for numbered sheets (open every file in `sheets`, in order).
+- Say honestly when you could not follow (and whether it was the game or the tool); never guess
+  from `state` or code.
 
 ## Limits
 - Sound: WebAudio plays in real time when triggered; you hear nothing headless anyway.

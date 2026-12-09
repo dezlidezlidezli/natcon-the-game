@@ -4,7 +4,8 @@
  * (a) with ?step=1 the round timer does not move across 3 s of wall time
  * (b) `wait 1000` moves it by exactly 1.0 s
  * (c) the same command sequence with the same seed, twice, gives identical __ncState
- * (d) mark / restore replays the input log back to the marked state */
+ * (d) mark / restore replays the input log back to the marked state
+ * (e) a long film splits into sheets of <= 12 tiles; `up` with no finger down is a no-op */
 'use strict';
 const { execFileSync } = require('child_process');
 const path = require('path');
@@ -53,7 +54,8 @@ try {
   const s1 = pt('state').state;
   check('(a) timer frozen across 3 s wall time', s1.timeLeft === s0.timeLeft && s1.t === s0.t, `${s0.timeLeft} -> ${s1.timeLeft}`);
   const s2 = pt('wait', '1000').state;
-  check('(b) wait 1000 moves the timer by exactly 1.0 s', Math.abs(s1.timeLeft - s2.timeLeft - 1) < 1e-9 && Math.abs(s2.t - s1.t - 1000) < 1e-6, `${s1.timeLeft} -> ${s2.timeLeft}, t ${s1.t} -> ${s2.t}`);
+  const noTimer = s1.timeLeft == null; // some builds' HUD reports no timer: check game time only
+  check('(b) wait 1000 moves the timer by exactly 1.0 s' + (noTimer ? ' (HUD reports no timeLeft; game t only)' : ''), (noTimer || Math.abs(s1.timeLeft - s2.timeLeft - 1) < 1e-9) && Math.abs(s2.t - s1.t - 1000) < 1e-6, `${s1.timeLeft} -> ${s2.timeLeft}, t ${s1.t} -> ${s2.t}`);
   // (d) rewind
   pt('mark', 'a');
   const sm = pt('state').state;
@@ -61,6 +63,11 @@ try {
   pt('wait', '2000');
   const r = pt('restore', 'a');
   check('(d) restore returns to the marked state', strip(r.state) === strip(sm), `${strip(sm)} vs ${strip(r.state)}`);
+  // (e) long film -> several sheets of <= 12 tiles; `up` without a finger is a harmless no-op
+  const f = pt('film', '--for', '4000', '--every', '100');
+  check('(e) long film splits into sheets of <= 12 tiles', f.sheets.length >= 2 && f.perSheet.every((k) => k <= 12) && f.perSheet.reduce((a, b) => a + b, 0) === f.frames.length, `${f.frames.length} frames -> ${JSON.stringify(f.perSheet)}`);
+  const u = pt('up');
+  check('(e) up with no finger down is a no-op', !!u.note && u.t === Math.round(f.frames[f.frames.length - 1].t * 10) / 10, u.note);
   pt('stop');
   // (c) determinism
   const A = sequence();

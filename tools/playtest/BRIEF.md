@@ -21,6 +21,11 @@ about an Australian student-politics conference. You may read and run tools/play
   `film` to watch, then `mark`/`restore` to retry; count every rewind as a practice round and
   report how many you needed. Never infer rules from code, the DOM or `state`: the JSON is for
   timestamps and checking what you saw, not for discovering rules. No `autoplay` or bots.
+- Motion games (shuffles, anything you must follow): watch each movement ONCE, no `restore` to
+  re-watch it. `look` first, then `film` only the play area with `--crop x,y,w,h`, as numbered
+  sheets and/or one `--trail` image (see README). If you could not follow, say so honestly and
+  whether the game or the tool was to blame; never guess from `state`.
+- Every input prints where and when it really landed (`input`); use those numbers, not guesses.
 - Play each thing at least 3 full rounds: first blind, then trying to do well, then trying to
   break it (wrong inputs, spamming, doing nothing, dragging off-screen, pausing mid-action).
 

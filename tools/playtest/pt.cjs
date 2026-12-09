@@ -34,7 +34,7 @@ async function client(argv) {
   const cmd = argv[0];
   if (cmd === 'start') return startDaemon(argv.slice(1));
   if (!cmd || cmd === 'help') {
-    out({ ok: true, usage: 'pt start --url U [--w 390 --h 844 --query "mg=punch&seed=3&skip=1" --precise --dpr 1] | look | tap x y [--after ms] | hold x y --for ms [--after ms] | drag x1 y1 x2 y2 --over ms [--after ms] | down x y | move x y [--over ms] | up | wait ms | film [x y] --for ms --every ms | mark [name] | restore [name] | log | state | stop' });
+    out({ ok: true, usage: 'pt start --url U [--w 390 --h 844 --query "mg=punch&seed=3&skip=1" --precise --dpr 1] | look | tap x y [--after ms] | hold x y --for ms [--after ms] | drag x1 y1 x2 y2 --over ms [--after ms] | down x y | move x y [--over ms] | up | wait ms | film [x y] --for ms --every ms [--crop x,y,w,h] [--trail] | mark [name] | restore [name] | log | state | stop' });
     return;
   }
   let info;
@@ -102,6 +102,164 @@ async function startDaemon(argv) {
   process.exitCode = 1;
 }
 
+/** Runs inside a blank page: one onion-skin image of the frames. Base: the LAST frame. Earlier
+ * frames (`ghosts` of them, evenly spaced) are pasted, semi-transparent, only where they differ
+ * from the last frame, i.e. where something USED to be; each such ghost is outlined in its time
+ * colour (blue = first ... yellow ... red = last) and labelled with its frame number. Movers'
+ * final positions are redrawn crisp on top with a thick red outline. A dot per frame per mover
+ * (centre of what moved) traces the paths. Returns a PNG data URL. */
+async function trailPainter({ pngs, labels, ghosts }) {
+  const imgs = await Promise.all(pngs.map((b) => new Promise((res, rej) => { const im = new Image(); im.onload = () => res(im); im.onerror = rej; im.src = 'data:image/png;base64,' + b; })));
+  const n = imgs.length;
+  const w = imgs[0].naturalWidth;
+  const h = imgs[0].naturalHeight;
+  const P = w * h;
+  const cv = document.createElement('canvas');
+  cv.width = w;
+  cv.height = h;
+  const g = cv.getContext('2d', { willReadFrequently: true });
+  const data = imgs.map((im) => (g.drawImage(im, 0, 0), g.getImageData(0, 0, w, h).data));
+  const L = data[n - 1];
+  const diff = (A, B) => { const m = new Uint8Array(P); for (let q = 0, p = 0; q < P; q++, p += 4) if (Math.abs(A[p] - B[p]) + Math.abs(A[p + 1] - B[p + 1]) + Math.abs(A[p + 2] - B[p + 2]) > 80) m[q] = 1; return m; };
+  const K = Math.max(2, Math.min(n, ghosts || 6));
+  const gl = [...new Set(Array.from({ length: K }, (_, k) => Math.round((k * (n - 1)) / (K - 1))))].sort((a, b) => a - b);
+  // coarse grid + blobs
+  const S = Math.max(4, Math.round(Math.min(w, h) / 80));
+  const gw = Math.ceil(w / S);
+  const gh = Math.ceil(h / S);
+  const blobsOf = (m) => {
+    const cell = new Uint16Array(gw * gh);
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (m[y * w + x]) cell[((y / S) | 0) * gw + ((x / S) | 0)]++;
+    const on = (k) => cell[k] > (S * S) / 5;
+    const seen = new Uint8Array(gw * gh);
+    const blobs = [];
+    for (let k = 0; k < gw * gh; k++) {
+      if (seen[k] || !on(k)) continue;
+      const st = [k];
+      const cells = [];
+      seen[k] = 1;
+      let sx = 0;
+      let sy = 0;
+      while (st.length) {
+        const c = st.pop();
+        cells.push(c);
+        const cx = c % gw;
+        const cy = (c / gw) | 0;
+        sx += cx;
+        sy += cy;
+        for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+          const nx = cx + dx;
+          const ny = cy + dy;
+          const nk = ny * gw + nx;
+          if (nx >= 0 && ny >= 0 && nx < gw && ny < gh && !seen[nk] && on(nk)) (seen[nk] = 1), st.push(nk);
+        }
+      }
+      if (cells.length >= 4) blobs.push({ cells, x: (sx / cells.length + 0.5) * S, y: (sy / cells.length + 0.5) * S });
+    }
+    return blobs;
+  };
+  // typical scene: per-pixel median of up to 15 frames
+  const pick = [...new Set(Array.from({ length: Math.min(15, n) }, (_, k) => Math.round((k * (n - 1)) / Math.max(1, Math.min(15, n) - 1))))];
+  const bg = new Uint8ClampedArray(P * 4);
+  const tmp = new Array(pick.length);
+  for (let p = 0; p < P * 4; p++) {
+    for (let k = 0; k < pick.length; k++) tmp[k] = data[pick[k]][p];
+    tmp.sort((a, b) => a - b);
+    bg[p] = tmp[tmp.length >> 1];
+  }
+  const and = (A, B) => A.map((v, q) => v & B[q]);
+  // ghost i: where frame i differs from both the end and the typical scene (something WAS there)
+  const G = gl.filter((i) => i !== n - 1).map((i) => ({ i, m: and(diff(data[i], L), diff(data[i], bg)) }));
+  // final movers (drawn crisp, never covered by ghosts): last-frame pixels that differ from the
+  // typical scene or from the first frame
+  const Fm = diff(L, bg);
+  const F0 = diff(L, data[0]);
+  for (let q = 0; q < P; q++) Fm[q] |= F0[q];
+  const out = new Uint8ClampedArray(P * 4);
+  for (let p = 0; p < P * 4; p += 4) {
+    for (let c = 0; c < 3; c++) out[p + c] = 0.6 * L[p + c] + 10;
+    out[p + 3] = 255;
+  }
+  G.forEach(({ i, m }, k) => {
+    const d = data[i];
+    const a = 0.55 + (0.3 * k) / Math.max(1, G.length - 1);
+    for (let q = 0, p = 0; q < P; q++, p += 4) if (m[q] && !Fm[q]) for (let c = 0; c < 3; c++) out[p + c] = (1 - a) * out[p + c] + a * d[p + c];
+  });
+  for (let q = 0, p = 0; q < P; q++, p += 4) if (Fm[q]) for (let c = 0; c < 3; c++) out[p + c] = L[p + c];
+  const scale = Math.max(1, Math.min(3, 780 / w, 1500 / h));
+  const legendH = 34;
+  const oc = document.createElement('canvas');
+  oc.width = Math.round(w * scale);
+  oc.height = Math.round(h * scale) + legendH;
+  const o = oc.getContext('2d');
+  g.putImageData(new ImageData(out, w, h), 0, 0);
+  o.imageSmoothingEnabled = false;
+  o.fillStyle = '#000';
+  o.fillRect(0, 0, oc.width, oc.height);
+  o.drawImage(cv, 0, 0, w * scale, h * scale);
+  const css = (i) => `hsl(${240 - 240 * (n > 1 ? i / (n - 1) : 1)},100%,60%)`;
+  const mark = new Uint8Array(gw * gh);
+  const E = S * scale;
+  const outline = (b, col, lw) => {
+    for (const c of b.cells) mark[c] = 1;
+    o.strokeStyle = col;
+    o.lineWidth = lw;
+    o.beginPath();
+    for (const c of b.cells) {
+      const cx = c % gw;
+      const cy = (c / gw) | 0;
+      const X = cx * E;
+      const Y = cy * E;
+      if (cy === 0 || !mark[c - gw]) (o.moveTo(X, Y), o.lineTo(X + E, Y));
+      if (cy === gh - 1 || !mark[c + gw]) (o.moveTo(X, Y + E), o.lineTo(X + E, Y + E));
+      if (cx === 0 || !mark[c - 1]) (o.moveTo(X, Y), o.lineTo(X, Y + E));
+      if (cx === gw - 1 || !mark[c + 1]) (o.moveTo(X + E, Y), o.lineTo(X + E, Y + E));
+    }
+    o.stroke();
+    for (const c of b.cells) mark[c] = 0;
+  };
+  const label = (txt, x, y, col) => {
+    o.font = 'bold 18px monospace';
+    o.textAlign = 'center';
+    o.textBaseline = 'middle';
+    o.lineWidth = 4;
+    o.strokeStyle = '#000';
+    o.fillStyle = col;
+    o.strokeText(txt, x, y);
+    o.fillText(txt, x, y);
+  };
+  // path dots: centre of what moved between consecutive frames
+  for (let i = 1; i < n; i++)
+    for (const b of blobsOf(diff(data[i], data[i - 1]))) {
+      o.fillStyle = css(i);
+      o.strokeStyle = '#000';
+      o.lineWidth = 1.5;
+      o.beginPath();
+      o.arc(b.x * scale, b.y * scale, 3.5, 0, Math.PI * 2);
+      o.fill();
+      o.stroke();
+    }
+  const marks = [];
+  for (const { i, m } of G) {
+    for (const b of blobsOf(m)) (outline(b, css(i), 3), marks.push([String(i + 1), b.x * scale, b.y * scale, css(i)]));
+  }
+  for (const b of blobsOf(Fm)) (outline(b, css(n - 1), 4), marks.push([`${n}`, b.x * scale, b.y * scale, css(n - 1)]));
+  for (const mk of marks) label(...mk);
+  const ly = h * scale;
+  const grad = o.createLinearGradient(10, 0, oc.width - 10, 0);
+  for (const f of [0, 0.25, 0.5, 0.75, 1]) grad.addColorStop(f, css(f * (n - 1)));
+  o.fillStyle = grad;
+  o.fillRect(10, ly + 4, oc.width - 20, 8);
+  o.font = 'bold 15px monospace';
+  o.fillStyle = '#fff';
+  o.textBaseline = 'top';
+  o.textAlign = 'left';
+  o.fillText(`#1 ${labels[0]}: where things WERE (ghosts)`, 10, ly + 15);
+  o.textAlign = 'right';
+  o.fillText(`#${n} ${labels[n - 1]}: END (thick)`, oc.width - 10, ly + 15);
+  return oc.toDataURL('image/png');
+}
+
 // ------------------------------------------------------------------ daemon
 async function daemon(argv) {
   const { opt } = parse(argv);
@@ -125,6 +283,8 @@ async function daemon(argv) {
   let gt = 0; // game ms since stepped mode began
   let sinceLook = 1e9; // game ms since the last look
   let fingerDown = null; // {x,y}
+  let lastInputT = null; // game ms of the last applied touch
+  let lastPlaying = null; // last state seen while screen == 'playing' (for `ended`)
   let shotN = 0;
   const marks = new Map();
   const errors = [];
@@ -160,7 +320,7 @@ async function daemon(argv) {
     return r;
   }
   async function rawTouch(type, x, y) {
-    const touchPoints = type === 'touchEnd' ? [] : [{ x, y, id: 1, radiusX: 4, radiusY: 4, force: 1 }];
+    const touchPoints = type === 'touchEnd' || type === 'touchCancel' ? [] : [{ x, y, id: 1, radiusX: 4, radiusY: 4, force: 1 }];
     await cdp.send('Input.dispatchTouchEvent', { type, touchPoints });
     await settle();
   }
@@ -175,8 +335,10 @@ async function daemon(argv) {
     y = Math.max(0, Math.min(H - 1, Math.round(y)));
     ops.push({ op: 'touch', type, x, y, t: gt });
     await rawTouch(type, x, y);
-    fingerDown = type === 'touchEnd' ? null : { x, y };
+    lastInputT = gt;
+    fingerDown = type === 'touchEnd' || type === 'touchCancel' ? null : { x, y };
   }
+  const r1 = (v) => Math.round(v * 10) / 10;
   /** Human reaction: no input lands sooner than ~180-260 ms game time after the last look. */
   async function react(after) {
     let a = Number(after || 0);
@@ -198,46 +360,131 @@ async function daemon(argv) {
     sinceLook = 0;
     return file;
   }
+  /** Returns what actually happened after human error: where it landed, press/release game ms. */
   async function pressFor(x, y, ms) {
+    const look0 = gt - sinceLook;
     await touch('touchStart', x, y);
+    const at = { ...fingerDown };
+    const pressedAt = gt;
     await step(ms);
-    await touch('touchEnd', x, y);
+    await touch('touchEnd', at.x, at.y);
+    const releasedAt = gt;
     await step(FRAME); // one frame so the release shows
+    return { ...at, pressedAt: r1(pressedAt), releasedAt: r1(releasedAt), heldMs: r1(releasedAt - pressedAt), afterLookMs: r1(pressedAt - look0) };
   }
+  function parseCrop(c) {
+    if (!c || c === true) return null;
+    const v = String(c).split(/[ ,]+/).map(Number);
+    if (v.length !== 4 || v.some((n) => !isFinite(n))) throw new Error('--crop wants x,y,w,h in CSS px');
+    const x = Math.max(0, Math.min(W - 1, v[0]));
+    const y = Math.max(0, Math.min(H - 1, v[1]));
+    return { x, y, width: Math.max(1, Math.min(W - x, v[2])), height: Math.max(1, Math.min(H - y, v[3])) };
+  }
+  /** film: frames every `every` ms for `for` ms (optionally holding at x y), stops early when
+   * __ncState().screen changes (a held finger is then cancelled, so nothing gets tapped).
+   * Output: contact sheets (<= 12 tiles each, split automatically) or, with --trail, one image. */
   async function film(o, pos) {
     const forMs = Number(o.for || 2000);
     const every = Math.max(FRAME, Number(o.every || 250));
+    const crop = parseCrop(o.crop);
+    const cw = crop ? crop.width : W;
+    const ch = crop ? crop.height : H;
     const holding = pos.length >= 2;
+    let pressedAt;
     if (holding) {
       await react(o.after);
       const [x, y] = pt(pos[0], pos[1]);
       await touch('touchStart', x, y);
+      pressedAt = gt;
     } else await step(Number(o.after || 0));
+    const screen0 = (await state()).screen;
     const start = gt;
     const frames = [];
-    for (let t = 0; t < forMs - 1e-6; t += every) {
-      await step(Math.min(every, forMs - t));
-      const buf = await page.screenshot();
-      frames.push({ t: gt, rel: Math.round(gt - start), st: await state(), png: buf.toString('base64') });
+    let stopped = null;
+    const snap = async (st) => {
+      const buf = await page.screenshot(crop ? { clip: crop } : {});
+      frames.push({ t: gt, rel: Math.round(gt - start), since: lastInputT == null ? null : Math.round(gt - lastInputT), st, png: buf.toString('base64') });
+    };
+    for (let t = 0; t < forMs - 1e-6 && !stopped; ) {
+      const chunk = Math.min(every, forMs - t);
+      let done = 0;
+      while (done < chunk - 1e-6) {
+        const d = Math.min(50, chunk - done);
+        await step(d);
+        done += d;
+        const st = await state();
+        if (st.screen !== screen0) {
+          stopped = { at: r1(gt), from: screen0, to: st.screen };
+          break;
+        }
+      }
+      t += done;
+      await snap(await withEnded(await state()));
     }
-    if (holding) {
-      await touch('touchEnd', fingerDown.x, fingerDown.y);
+    let released;
+    if (holding && fingerDown) {
+      if (stopped) {
+        await touch('touchCancel', fingerDown.x, fingerDown.y); // system-style cancel: no tap, no click
+        released = { cancelledAt: r1(gt), why: 'screen changed; finger lifted as a cancel so nothing on the new screen was pressed' };
+      } else {
+        await touch('touchEnd', fingerDown.x, fingerDown.y);
+        released = { releasedAt: r1(gt) };
+      }
       await step(FRAME);
     }
-    // contact sheet, composed in a throwaway page
-    const cols = Math.min(4, frames.length) || 1;
-    const sc = 0.5;
+    const label = (f, i) =>
+      `#${i + 1} t=${(f.t / 1000).toFixed(2)}s` +
+      (f.since != null ? ` +${(f.since / 1000).toFixed(2)}s since input` : '') +
+      `\n${f.st.timeLeft != null ? 'left ' + Number(f.st.timeLeft).toFixed(2) + ' ' : ''}${f.st.score != null ? 'score ' + f.st.score : ''}${f.st.screen !== screen0 ? ' ' + f.st.screen.toUpperCase() : ''}`;
+    const files = [];
+    const counts = [];
     const sheet = await ctx.newPage();
-    await sheet.setViewportSize({ width: Math.ceil(cols * (W * sc + 8)) + 8, height: 200 });
-    const cells = frames
-      .map((f) => `<div class=c><img src="data:image/png;base64,${f.png}" width=${W * sc} height=${H * sc}><b>+${f.rel} ms (t=${Math.round(f.t)})${f.st.timeLeft != null ? ' left ' + Number(f.st.timeLeft).toFixed(2) : ''}${f.st.score != null ? ' sc ' + f.st.score : ''}</b></div>`)
-      .join('');
-    await sheet.setContent(`<style>body{margin:4px;background:#222;font:12px monospace;color:#fff;display:grid;grid-template-columns:repeat(${cols},${W * sc + 8}px)}.c{padding:4px}img{display:block;image-rendering:pixelated}b{display:block;padding:2px 0}</style>${cells}`);
-    const file = path.join(shots, `${String(++shotN).padStart(4, '0')}-film.png`);
-    await sheet.screenshot({ path: file, fullPage: true });
+    if (o.trail) {
+      await sheet.setViewportSize({ width: 800, height: 800 });
+      await sheet.setContent('<body style="margin:0;background:#111"></body>');
+      const dataUrl = await sheet.evaluate(trailPainter, { pngs: frames.map((f) => f.png), labels: frames.map((f) => `${(f.t / 1000).toFixed(2)}s`), ghosts: o.trail === true ? 6 : Number(o.trail) });
+      const file = path.join(shots, `${String(++shotN).padStart(4, '0')}-trail.png`);
+      fs.writeFileSync(file, Buffer.from(dataUrl.split(',')[1], 'base64'));
+      files.push(file);
+    } else {
+      // tiles: >= 240 px wide, <= 12 per sheet, each sheet <= ~1560 x 1700 px so it is not downscaled
+      const tw = Math.round(Math.max(240, Math.min(480, cw, (520 * cw) / ch)));
+      const th = Math.round((ch * tw) / cw);
+      const cols = Math.max(1, Math.min(4, Math.floor(1560 / (tw + 8)), frames.length));
+      const rows = Math.max(1, Math.floor(1700 / (th + 8)));
+      const per = Math.max(1, Math.min(12, cols * rows));
+      for (let s0 = 0; s0 < frames.length; s0 += per) {
+        const part = frames.slice(s0, s0 + per);
+        const cells = part
+          .map((f, k) => `<div class=c><img src="data:image/png;base64,${f.png}" width=${tw} height=${th}><b>${label(f, s0 + k).replace(/&/g, '&amp;').replace(/</g, '&lt;')}</b></div>`)
+          .join('');
+        const nc = Math.min(cols, part.length);
+        await sheet.setViewportSize({ width: nc * (tw + 8) + 8, height: 200 });
+        await sheet.setContent(`<style>body{margin:4px;background:#222;display:grid;grid-template-columns:repeat(${nc},${tw + 8}px)}.c{padding:4px;position:relative}img{display:block;image-rendering:pixelated}b{position:absolute;left:4px;top:4px;white-space:pre;font:bold ${tw >= 320 ? 20 : 16}px/1.15 monospace;color:#ff0;background:rgba(0,0,0,.72);padding:3px 5px}</style>${cells}`);
+        const file = path.join(shots, `${String(++shotN).padStart(4, '0')}-film-${files.length + 1}.png`);
+        await sheet.screenshot({ path: file, fullPage: true });
+        files.push(file);
+        counts.push(part.length);
+      }
+    }
     await sheet.close();
     sinceLook = 0;
-    return { sheet: file, frames: frames.map((f) => ({ rel: f.rel, t: Math.round(f.t), timeLeft: f.st.timeLeft, score: f.st.score, screen: f.st.screen })), heldFrom: holding ? Math.round(start) : undefined };
+    const res = { frames: frames.map((f, i) => ({ n: i + 1, t: Math.round(f.t), sinceInput: f.since, rel: f.rel, timeLeft: f.st.timeLeft, score: f.st.score, screen: f.st.screen })) };
+    if (o.trail) res.trail = files[0];
+    else Object.assign(res, { sheets: files, perSheet: counts });
+    if (pressedAt != null) res.pressedAt = r1(pressedAt);
+    if (released) Object.assign(res, released);
+    if (crop) res.crop = crop;
+    if (stopped) res.stoppedEarly = { ...stopped, note: `screen changed ${stopped.from} -> ${stopped.to}; filming stopped` };
+    return res;
+  }
+  /** The host exposes no end reason; derive one from the timer (last 'playing' state seen). */
+  async function withEnded(st) {
+    if (st.screen === 'playing') lastPlaying = st;
+    if (st.screen !== 'result') return st;
+    const left = st.timeLeft != null ? st.timeLeft : lastPlaying && lastPlaying.timeLeft;
+    st.ended = left != null && left <= 0.05 ? 'timer ran out' : `before the timer (${left == null ? '?' : Number(left).toFixed(2)} s left); the game does not report why: read the result card`;
+    return st;
   }
   async function replay(list) {
     await open();
@@ -247,7 +494,12 @@ async function daemon(argv) {
     }
     ops = list.slice();
     fingerDown = null;
-    for (const o of list) if (o.op === 'touch') fingerDown = o.type === 'touchEnd' ? null : { x: o.x, y: o.y };
+    lastInputT = null;
+    for (const o of list) {
+      if (o.op !== 'touch') continue;
+      fingerDown = o.type === 'touchEnd' || o.type === 'touchCancel' ? null : { x: o.x, y: o.y };
+      lastInputT = o.t;
+    }
   }
 
   async function run(argv) {
@@ -260,11 +512,11 @@ async function daemon(argv) {
         break;
       case 'tap':
         await react(o.after);
-        await pressFor(...pt(pos[0], pos[1]), human ? 60 + rnd() * 50 : 80);
+        res.input = await pressFor(...pt(pos[0], pos[1]), human ? 60 + rnd() * 50 : 80);
         break;
       case 'hold':
         await react(o.after);
-        await pressFor(...pt(pos[0], pos[1]), dur(o.for || 500));
+        res.input = await pressFor(...pt(pos[0], pos[1]), dur(o.for || 500));
         break;
       case 'drag': {
         await react(o.after);
@@ -272,18 +524,21 @@ async function daemon(argv) {
         const [x2, y2] = pt(pos[2], pos[3]);
         const over = dur(o.over || 300, 2 * FRAME);
         await touch('touchStart', x1, y1);
+        const pressedAt = gt;
         const n = Math.max(1, Math.round(over / FRAME));
         for (let i = 1; i <= n; i++) {
           await step(over / n);
           await touch('touchMove', x1 + ((x2 - x1) * i) / n, y1 + ((y2 - y1) * i) / n);
         }
         await touch('touchEnd', x2, y2);
+        res.input = { from: [Math.round(x1), Math.round(y1)], to: [Math.round(x2), Math.round(y2)], pressedAt: r1(pressedAt), releasedAt: r1(gt), overMs: r1(gt - pressedAt) };
         await step(FRAME);
         break;
       }
       case 'down':
         await react(o.after);
         await touch('touchStart', ...pt(pos[0], pos[1]));
+        res.input = { ...fingerDown, pressedAt: r1(gt) };
         await step(FRAME);
         break;
       case 'move': {
@@ -301,9 +556,13 @@ async function daemon(argv) {
         break;
       }
       case 'up':
-        if (!fingerDown) throw new Error('no finger down');
+        if (!fingerDown) {
+          res.note = 'no finger was down: nothing released, time did not move';
+          break;
+        }
         await react(o.after);
         await touch('touchEnd', fingerDown.x, fingerDown.y);
+        res.input = { releasedAt: r1(gt) };
         await step(FRAME);
         break;
       case 'wait':
@@ -341,7 +600,7 @@ async function daemon(argv) {
     }
     if (cmd !== 'state' && cmd !== 'mark' && cmd !== 'film') res.shot = await look(cmd);
     res.t = Math.round(gt * 10) / 10;
-    res.state = await state();
+    res.state = await withEnded(await state());
     if (fingerDown) res.fingerDown = fingerDown;
     if (errors.length) res.pageErrors = errors.splice(0);
     return res;
