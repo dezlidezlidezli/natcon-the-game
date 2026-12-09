@@ -14,6 +14,8 @@ import { LowResPipeline } from './render/pipeline';
 import { PixelLayer } from './render/layer';
 import { Ui } from './kit/ui';
 import { onSettings } from './settings';
+import { steppedRequested } from './clock';
+import { installStepped } from './playtest';
 
 export interface AppScene {
   /** Draw this frame (and step any sim). `now` in ms (rAF timestamp). */
@@ -95,8 +97,7 @@ export class App {
     if (this.running) return;
     this.running = true;
     let first = true;
-    const loop = (now: number): void => {
-      requestAnimationFrame(loop);
+    const frame = (now: number): void => {
       // Nothing to draw while hidden; on 90/120 Hz screens draw at most ~60 fps (every frame
       // costs battery and the look is a 60 fps one).
       if (document.hidden && !first) return;
@@ -129,6 +130,12 @@ export class App {
         document.documentElement.dataset.ready = '1';
         window.dispatchEvent(new Event('nc-ready'));
       }
+    };
+    // `?step=1` (play-test harness): no rAF loop; game time moves only through window.__ncStep.
+    if (steppedRequested()) return installStepped(frame);
+    const loop = (now: number): void => {
+      requestAnimationFrame(loop);
+      frame(now);
     };
     requestAnimationFrame(loop);
   }

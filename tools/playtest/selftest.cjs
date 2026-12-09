@@ -1,0 +1,81 @@
+#!/usr/bin/env node
+/* Self-test for the stepped clock + pt.cjs, against a running dev/preview server:
+ *   node tools/playtest/selftest.cjs [--url http://localhost:5173/] [--mg punch]
+ * (a) with ?step=1 the round timer does not move across 3 s of wall time
+ * (b) `wait 1000` moves it by exactly 1.0 s
+ * (c) the same command sequence with the same seed, twice, gives identical __ncState
+ * (d) mark / restore replays the input log back to the marked state */
+'use strict';
+const { execFileSync } = require('child_process');
+const path = require('path');
+const os = require('os');
+
+const args = process.argv.slice(2);
+const arg = (k, d) => (args.includes('--' + k) ? args[args.indexOf('--' + k) + 1] : d);
+const URL = arg('url', process.env.NATCON_URL || 'http://localhost:5173/');
+const MG = arg('mg', 'punch');
+const PT = path.join(__dirname, 'pt.cjs');
+const env = { ...process.env, PT_SESSION: 'selftest-' + process.pid, PT_DIR: path.join(os.tmpdir(), 'natcon-pt-selftest-' + process.pid) };
+const pt = (...a) => {
+  const line = execFileSync(process.execPath, [PT, ...a], { env, encoding: 'utf8' }).trim().split('\n').pop();
+  const r = JSON.parse(line);
+  if (!r.ok) throw new Error(`pt ${a.join(' ')}: ${r.error}`);
+  return r;
+};
+let fails = 0;
+const check = (name, ok, detail) => {
+  console.log(`${ok ? 'PASS' : 'FAIL'} ${name}${detail ? ' — ' + detail : ''}`);
+  if (!ok) fails++;
+};
+const strip = (s) => JSON.stringify(s);
+
+function sequence() {
+  pt('start', '--url', URL, '--query', `mg=${MG}&seed=7&skip=1`);
+  pt('wait', '3000'); // through the 3-2-1
+  const states = [];
+  for (const ms of [1400, 1700, 2000, 900]) {
+    states.push(pt('hold', '200', '600', '--for', String(ms)).state);
+    states.push(pt('wait', '1200').state);
+  }
+  states.push(pt('tap', '195', '420').state);
+  states.push(pt('drag', '100', '600', '300', '600', '--over', '400').state);
+  states.push(pt('wait', '70000').state); // to the result card
+  pt('stop');
+  return states;
+}
+
+try {
+  // (a) + (b)
+  pt('start', '--url', URL, '--query', `mg=${MG}&seed=3&skip=1`);
+  const s0 = pt('wait', '3000').state;
+  check('round is playing after 3 s game time', s0.screen === 'playing', strip(s0));
+  execFileSync('sleep', ['3']);
+  const s1 = pt('state').state;
+  check('(a) timer frozen across 3 s wall time', s1.timeLeft === s0.timeLeft && s1.t === s0.t, `${s0.timeLeft} -> ${s1.timeLeft}`);
+  const s2 = pt('wait', '1000').state;
+  check('(b) wait 1000 moves the timer by exactly 1.0 s', Math.abs(s1.timeLeft - s2.timeLeft - 1) < 1e-9 && Math.abs(s2.t - s1.t - 1000) < 1e-6, `${s1.timeLeft} -> ${s2.timeLeft}, t ${s1.t} -> ${s2.t}`);
+  // (d) rewind
+  pt('mark', 'a');
+  const sm = pt('state').state;
+  pt('hold', '200', '600', '--for', '1500');
+  pt('wait', '2000');
+  const r = pt('restore', 'a');
+  check('(d) restore returns to the marked state', strip(r.state) === strip(sm), `${strip(sm)} vs ${strip(r.state)}`);
+  pt('stop');
+  // (c) determinism
+  const A = sequence();
+  const B = sequence();
+  const same = A.every((s, i) => strip(s) === strip(B[i]));
+  check('(c) same seed + same commands -> identical __ncState', same, same ? strip(A[A.length - 1]) : A.map((s, i) => (strip(s) === strip(B[i]) ? '=' : `${strip(s)} != ${strip(B[i])}`)).join('\n'));
+  check('(c) round reached its result', A[A.length - 1].screen === 'result', strip(A[A.length - 1]));
+} catch (e) {
+  console.log('FAIL ' + (e.stack || e));
+  fails++;
+  try {
+    pt('stop');
+  } catch {
+    /* ignore */
+  }
+}
+console.log(fails ? `${fails} failed` : 'all passed');
+process.exit(fails ? 1 : 0);

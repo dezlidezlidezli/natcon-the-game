@@ -11,6 +11,7 @@
  * - `preventDefault` on down/move (passive: false), touch-action none, gesture events blocked.
  */
 import { clientToUi, getFrame } from '../frame';
+import { clock } from '../clock';
 
 export interface Pt {
   x: number;
@@ -127,7 +128,7 @@ export class GestureSource {
     const p = this.pos(e);
     if (this.primary && e.isPrimary && e.pointerId !== this.primary.id) this.release(true); // stale pointer
     if (!this.primary) {
-      const t = e.timeStamp || performance.now();
+      const t = clock.eventTime(e);
       this.primary = { id: e.pointerId, x0: p.x, y0: p.y, x: p.x, y: p.y, t0: t, lastT: t, vx: 0, vy: 0, dragging: false, holding: false };
       try {
         this.el.setPointerCapture?.(e.pointerId);
@@ -161,7 +162,7 @@ export class GestureSource {
     if (!a || e.pointerId !== a.id) return;
     e.preventDefault();
     const p = this.pos(e);
-    const t = e.timeStamp || performance.now();
+    const t = clock.eventTime(e);
     const dt = Math.max(1, t - a.lastT) / 1000;
     const dx = p.x - a.x;
     const dy = p.y - a.y;
@@ -208,10 +209,10 @@ export class GestureSource {
     const p = this.pos(e);
     this.primary.x = p.x;
     this.primary.y = p.y;
-    this.release(cancelled, e.timeStamp || performance.now());
+    this.release(cancelled, clock.eventTime(e));
   }
 
-  private release(cancelled: boolean, t = performance.now()): void {
+  private release(cancelled: boolean, t = clock.now()): void {
     const a = this.primary;
     if (!a) return;
     this.primary = null;
@@ -241,7 +242,7 @@ export class GestureSource {
   }
 
   /** Fire holds that have waited long enough. Call once per frame. */
-  update(nowMs = performance.now()): void {
+  update(nowMs = clock.now()): void {
     const a = this.primary;
     if (a && !a.dragging && !a.holding && nowMs - a.t0 >= HOLD_MS) {
       a.holding = true;

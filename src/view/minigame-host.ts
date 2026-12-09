@@ -7,7 +7,7 @@
 import { events } from '../sim/events';
 import { createContext } from '../sim/headless';
 import type { FactionId, MinigameId, MomentKey } from '../sim/ids';
-import { STEP_DT, type Bot, type MinigameContext, type MinigameResult } from '../sim/minigame';
+import { GRADE_LABELS, STEP_DT, type Bot, type MinigameContext, type MinigameResult } from '../sim/minigame';
 import { createRng, type Rng } from '../sim/rng';
 import { FramePacer } from '../sim/pacer';
 import { isCue, play } from '../audio/index';
@@ -23,6 +23,8 @@ import type { MinigameDef, MinigameView, ViewHost, ViewKit } from './minigame-vi
 import { applyResult, session } from './session';
 import { changeSetting, getSettings } from './settings';
 import { loadSave, updateSave } from './store';
+import { clock } from './clock';
+import { setPtProvider, type PtScreen } from './playtest';
 
 export interface PlayOptions {
   seed?: number;
@@ -186,6 +188,7 @@ export function playMinigame(app: App, def: MinigameDef, opts: PlayOptions = {})
     function exit(why: 'campus' | 'later'): void {
       if (phase === 'exit') return;
       phase = 'exit';
+      if (clock.stepped) setPtProvider(null);
       events.emit('minigame:exit', { id });
       resolve(why);
     }
@@ -308,6 +311,18 @@ export function playMinigame(app: App, def: MinigameDef, opts: PlayOptions = {})
       },
     };
     app.setScene(scene);
+    // Play-test harness (`?step=1` only): report what the host knows to window.__ncState().
+    if (clock.stepped) {
+      const screens: Record<Phase, PtScreen> = { tutorial: 'intro', countdown: 'intro', play: 'playing', paused: 'paused', result: 'result', exit: 'hub' };
+      setPtProvider(() => {
+        const hud = state !== undefined ? def.sim.hud(state as never) : null;
+        const out = { screen: screens[phase], minigame: id as string, phase, timeLeft: hud?.timeLeft == null ? null : Math.round(hud.timeLeft * 1000) / 1000, score: hud?.score ?? null, status: hud?.status };
+        if (phase !== 'result') return out;
+        const r = def.sim.result(state as never);
+        const order = ['lapsed', 'amended', 'carried', 'unanimous'];
+        return { ...out, result: { stars: Math.max(0, order.indexOf(r.grade)), grade: r.grade, label: r.gradeLabel ?? GRADE_LABELS[r.grade], score: r.score, quip: r.quip } };
+      });
+    }
     void begin();
   });
 }

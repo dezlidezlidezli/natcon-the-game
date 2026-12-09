@@ -15,6 +15,7 @@ import * as THREE from 'three';
 import { INK } from './palette';
 import { snapGlsl, snapUniform } from './materials';
 import type { Frame, Grid } from '../frame';
+import { clock } from '../clock';
 
 THREE.ColorManagement.enabled = false; // palette colours are used exactly as authored
 
@@ -331,6 +332,7 @@ export class LowResPipeline {
         pc.updateProjectionMatrix();
       }
     }
+    if (!clock.drawing) return; // stepped play-test clock: an intermediate frame nobody sees
     (this.post.uniforms.outlines as THREE.IUniform<number>).value = this.outlines ? 1 : 0;
     const sf = scene.fog as THREE.Fog | null;
     const fr = (this.post.uniforms.fogRange as THREE.IUniform<THREE.Vector2>).value;
