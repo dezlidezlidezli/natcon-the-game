@@ -3,7 +3,7 @@ import { contractProblems, runHeadless } from '../../sim/headless';
 import { FACTION_IDS } from '../../sim/ids';
 import { BIZCOMM_TITLE_POOL } from '../../data/content/minigames';
 import { createRng } from '../../sim/rng';
-import { bizcommSim } from './sim';
+import { BIN, bizcommSim } from './sim';
 import { bots } from './bots';
 import { meta } from './meta';
 
@@ -75,7 +75,8 @@ describe('bizcomm sim', () => {
       expect(f.state.over).toBe('slips');
       expect(f.result.grade).toBe('lapsed');
       expect(f.result.gradeLabel).toBeDefined();
-      expect(f.result.quip).toMatch(/The Chair saw you \d+ times?\./);
+      expect(f.result.quip).toMatch(/^\d seen, \d missed\. Ended by (the Chair seeing you|a missed sheet)\.$/);
+      expect(f.state.seen + f.state.through).toBe(f.state.slips);
       expect(f.seconds - f.state.start / 60).toBeGreaterThanOrEqual(20);
       expect(f.result.moments).toContain('bizcomm:caught');
       const c = runHeadless(bizcommSim, { seed, bot: bots.chaos });
@@ -160,5 +161,20 @@ describe('bizcomm sim', () => {
     const starless = bizcommSim.result({ ...s, binned: 1, score: 20, over: 'slips', slips: 3 });
     expect(starless.grade).toBe('lapsed');
     expect(starless.gradeLabel).toBe('Ruled out of order');
+  });
+  it('result rows always add up to the Slips counter', () => {
+    for (let seed = 1; seed <= 20; seed++) {
+      for (const bot of [bots.fail, bots.chaos, bots.idle, bots.win]) {
+        const st = runHeadless(bizcommSim, { seed, bot }).state;
+        expect(st.seen + st.through, `seed ${seed}`).toBe(st.slips);
+      }
+    }
+  });
+
+  it('a drag in flight when the Chair looks up can still land in the bin', () => {
+    // Grab 2 ticks before the look-up, then land in the bin just after it.
+    const run = runHeadless(bizcommSim, { seed: 3, bot: (s) => (s.held && s.chair === 'look' ? [{ t: 'up', x: BIN.x + 30, y: BIN.y + 20 }] : !s.held && s.start >= 0 && s.chair === 'tell' && s.chairTicks === 2 && s.sheets[0] ? [{ t: 'down', x: s.sheets[0].x, y: s.sheets[0].y }] : s.held ? [{ t: 'move', x: BIN.x + 30, y: BIN.y + 20 }] : []) });
+    expect(run.state.seen).toBe(0);
+    expect(run.state.binned).toBeGreaterThan(0);
   });
 });

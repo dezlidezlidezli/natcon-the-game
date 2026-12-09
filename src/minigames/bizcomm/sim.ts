@@ -74,6 +74,10 @@ export interface BizcommState {
   lesson: boolean;
   /** The first time seen each round is a free warning. */
   warned: boolean;
+  /** What made the latest slip (the result says which ended the round). */
+  lastSlip: 'seen' | 'missed' | null;
+  /** Ticks left for an in-flight drag after the Chair looks up. */
+  grace: number;
   /** Look-ups so far this round (the hands-off caption shows for the first 3). */
   looks: number;
   end: number;
@@ -135,7 +139,9 @@ export const WARMUP_SECONDS = 8;
 export const TELL_SECONDS = 1.0;
 /** After this much clock the warning shortens and the Chair reads for less time (a bit harder). */
 export const LATE_SECONDS = 20;
-export const TELL_LATE_SECONDS = 0.8;
+export const TELL_LATE_SECONDS = 1.0;
+/** A drag already in flight when the Chair looks up gets this long to land in the bin. */
+export const IN_FLIGHT_GRACE_SECONDS = 0.3;
 /** The round cannot be lost before this many seconds of clock. */
 export const NO_LOSS_SECONDS = 20;
 export const LESSON_LOOK_SECONDS = 2.5;
@@ -225,6 +231,8 @@ export const bizcommSim: MinigameSim<BizcommState, BizcommInput> = {
       lesson: false,
       warned: false,
       looks: 0,
+      lastSlip: null,
+      grace: 0,
       end: roundTicks(ROUND_SECONDS, ctx.extraTime),
       k,
       faction: ctx.faction,
@@ -272,6 +280,14 @@ export const bizcommSim: MinigameSim<BizcommState, BizcommInput> = {
     }
     spawn(s);
     chairStep(s, ctx);
+    if (s.grace > 0 && --s.grace === 0) {
+      // Still holding once the grace is over: seen. The sheet goes back.
+      const sh = heldSheet(s);
+      if (sh && s.chair === 'look') {
+        returnSheet(s, sh);
+        seenSlip(s, sh, ctx);
+      }
+    }
     const pause = s.ptr.down && !s.held && s.sheets.some((sh) => Math.hypot(sh.x - s.ptr.x, sh.y - s.ptr.y) < PAUSE_R);
     for (const sh of s.sheets) {
       if (pause) continue;
@@ -302,7 +318,8 @@ export const bizcommSim: MinigameSim<BizcommState, BizcommInput> = {
     const grade = gradeOf(s);
     const copy = MINIGAMES.bizcomm;
     let quip: string;
-    if (grade === 'lapsed' || outBySlips) quip = whyLost(s) || copy.lose[6];
+    if (outBySlips) quip = endedBy(s);
+    else if (grade === 'lapsed') quip = whyLost(s) || copy.lose[6];
     else if (grade === 'unanimous' && s.slips === 0) quip = copy.win[3];
     else if (grade === 'amended') quip = copy.win[4];
     else quip = copy.win[1];
@@ -315,7 +332,7 @@ export const bizcommSim: MinigameSim<BizcommState, BizcommInput> = {
       stats: [
         { label: 'Red sheets binned', value: `${s.binned} / ${s.totalTheirs}` },
         { label: 'Seen by the Chair', value: String(s.seen) },
-        { label: 'Sheets missed', value: String(s.through) },
+        { label: 'Red sheets missed', value: String(s.through) },
       ],
       moments: [...s.moments],
     };
@@ -323,6 +340,11 @@ export const bizcommSim: MinigameSim<BizcommState, BizcommInput> = {
 };
 
 // ------------------------------------------------------------------ step helpers
+
+/** Slips loss in plain words, adding up to the HUD: "2 seen, 1 missed. Ended by a missed sheet." */
+export function endedBy(s: Readonly<BizcommState>): string {
+  return `${s.seen} seen, ${s.through} missed. Ended by ${s.lastSlip === 'seen' ? 'the Chair seeing you' : 'a missed sheet'}.`;
+}
 
 /** Plain words for a loss: "The Chair saw you 2 times. 1 sheet got through." */
 export function whyLost(s: Readonly<BizcommState>): string {
@@ -414,12 +436,8 @@ function chairStep(s: BizcommState, ctx: MinigameContext): void {
     s.chairTicks = sec(s, clockTicks(s) < sec(s, 15) ? ctx.rng.range(2.4, 3.0) : ctx.rng.range(2.6, 3.2));
     s.looks++;
     ctx.fx('look');
-    // Still holding a sheet as the Chair looks up: seen. The sheet goes back.
-    const sh = heldSheet(s);
-    if (sh) {
-      returnSheet(s, sh);
-      seenSlip(s, sh, ctx);
-    }
+    // A drag in flight as the Chair looks up gets a short grace to land in the bin.
+    if (heldSheet(s)) s.grace = sec(s, IN_FLIGHT_GRACE_SECONDS);
   } else {
     s.chair = 'read';
     // Gentle for the first 15 s, then the Chair reads for less time between look-ups.
@@ -453,7 +471,10 @@ function seenSlip(s: BizcommState, sh: Sheet, ctx: MinigameContext): void {
     ctx.fx('refuse', { ...at, text: 'Careful!' });
     return;
   }
-  if (s.slips < MAX_SLIPS) s.seen++;
+  if (s.slips < MAX_SLIPS) {
+    s.seen++;
+    s.lastSlip = 'seen';
+  }
   ctx.fx('seen', { ...at, text: 'Seen!' });
   slip(s);
 }
@@ -467,7 +488,10 @@ function returnSheet(s: BizcommState, sh: Sheet): void {
 
 function reached(s: BizcommState, sh: Sheet, ctx: MinigameContext): void {
   // Counts stop at the third slip, so the result card adds up to the Slips counter.
-  if (s.slips < MAX_SLIPS) s.through++;
+  if (s.slips < MAX_SLIPS) {
+    s.through++;
+    s.lastSlip = 'missed';
+  }
   ctx.fx('through', { x: sh.x, y: END_Y + 22 });
   slip(s);
 }
