@@ -29,7 +29,7 @@ import type { HitSpec } from '../view/kit/ui';
 import { play, tone, noise } from '../audio/index';
 import { haptic } from '../view/kit/haptics';
 import { getBuildLabel, installEntryVisible, notifyGameReady, openInstallHelp, openSaveCode, setInteractive } from '../pwa/index';
-import { DOORS, DOOR_ORDER, REARM_R, TRIGGER_R, DOOR_R, SPAWN, VISITS, findPath, kitSpot, moveBody, resolve, type DoorDef } from '../data/hub';
+import { DOORS, DOOR_ORDER, TRIGGER_R, SPAWN, VISITS, guideRoute, kitSpot, moveBody, resolve, type DoorDef } from '../data/hub';
 import { DOOR_CARD } from '../data/content/ui';
 import { KIT_COPY } from '../data/content/collectibles';
 import { buildWorld, type DoorHandle } from './world';
@@ -37,8 +37,9 @@ import { drawCrumbs, drawLabels, projectTo, type Label } from './labels';
 import { DOOR_LOOK } from './doorlook';
 import { guideChip, hudButtonRects } from './hudlayout';
 import { doorSignFor } from '../data/hubSigns';
+import { disarmPad, newPad, stepPad, type PadState } from '../data/hubPads';
 import { HUB_SHADOW_Y, makeNpcs, makeVoices, pickBark, speakersFor, stepNpcs, type Npc, type Speaker } from './npcs';
-import { installMeta, collectKit, kitComplete, onNotice, bestGrade, KIT_ON_MAP } from './meta';
+import { installMeta, collectKit, kitComplete, onNotice, KIT_ON_MAP } from './meta';
 import { screenExtraHits, bingoScreen, kitScreen, mapScreen, menuScreen, setupScreen, titleFor, titleScreen, type Screen, type SetupState } from './screens';
 import { SETUP_ORDER } from '../data/content/factions';
 
@@ -283,7 +284,9 @@ export function startHub(app: App): void {
   let last = 0;
   let clock = visit.clock;
   let nowS = clock;
-  const armed = new Map<MinigameId, boolean>(DOORS.map((d) => [d.minigame, true]));
+  const pads = new Map<MinigameId, PadState>(DOORS.map((d) => [d.minigame, newPad()]));
+  const disarm = (id: MinigameId): void => disarmPad(pads.get(id)!);
+  const warmed = new Set<MinigameId>();
   let bubble: { text: string; anchor: THREE.Object3D; until: number; key: string } | null = null;
   let barkCool = 1.2;
   let lastSpeaker = '';
@@ -329,7 +332,7 @@ export function startHub(app: App): void {
     const T1 = fade ? 0 : Math.max(0.38, dist / 4.8);
     cut = { door: h, t0: nowS, x0: P.x, z0: P.z, ...pts, T1, total: fade ? 0.35 : T1 + 0.7, fade, sounds: new Set() };
     mode = 'enter';
-    armed.set(h.def.minigame, false);
+    disarm(h.def.minigame);
     events.emit('door:enter', { minigame: h.def.minigame });
     play('whoosh');
     haptic('light');
@@ -343,7 +346,7 @@ export function startHub(app: App): void {
     P.x = fade ? pts.E.x : pts.I.x;
     P.z = fade ? pts.E.z : pts.I.z;
     P.h = Math.atan2(h.def.nx, h.def.nz);
-    armed.set(h.def.minigame, false);
+    disarm(h.def.minigame);
     wipe = 1;
     h.setOpen(1);
     placeCamera(pts.D.x, pts.D.z, 1.05, 0, true);
@@ -351,7 +354,7 @@ export function startHub(app: App): void {
 
   function openingSoon(h: DoorHandle): void {
     releaseStick();
-    armed.set(h.def.minigame, false);
+    disarm(h.def.minigame);
     play('tap');
     void app.ui.infoCard(label(h.def.minigame), DOOR_CARD.openingSoon.body, 'OK');
   }
@@ -499,7 +502,7 @@ export function startHub(app: App): void {
       P.x = pts.E.x;
       P.z = pts.E.z;
       P.h = Math.atan2(h.def.nx, h.def.nz);
-      armed.set(id, false);
+      disarm(id);
       mode = 'walk';
       placeCamera(P.x, P.z - LEAD, ZOOM, 0, true);
     } else {
@@ -689,7 +692,6 @@ export function startHub(app: App): void {
   function drawHud(c: CanvasRenderingContext2D, _t: number): void {
     const f = app.frame;
     const s = f.uiSafe;
-    const sv = loadSave();
     for (const h of hudHits) app.ui.paintHit(c, h);
     // the always-on guide chip
     const gid = visit.guide ?? autoGuide;
@@ -733,11 +735,8 @@ export function startHub(app: App): void {
     if (near && mode === 'walk') {
       const id = near.minigame;
       const built = isBuilt(id);
-      const best = sv.best[id];
-      const g = bestGrade(id);
-      const gl = g ? (g === 'amended' ? 'Amended' : g[0]!.toUpperCase() + g.slice(1)) : '';
       // small and quiet: one line, only right by the door
-      const txt = !built ? `${label(id)} · opening soon` : `Enter ${label(id)} · ${gl || (best !== undefined ? `best ${best}` : 'new')}`;
+      const txt = !built ? `${label(id)} · opening soon` : `${label(id)} · stand still to play`;
       const w = Math.min(s.w, textWidth(txt) + 12);
       const r = { x: Math.floor(s.x + (s.w - w) / 2), y: s.y + s.h - (hintOn ? 70 : 22), w, h: 16 };
       panel(c, r, PAL.paper, { hi: PAL.path[3], lo: PAL.path[1] });
@@ -949,10 +948,13 @@ export function startHub(app: App): void {
           const dx = d.x - P.x;
           const dz = d.z - P.z;
           const dist = Math.hypot(dx, dz);
-          if (dist > REARM_R) armed.set(id, true);
-          if (!armed.get(id)) continue;
-          const heading = P.speed > 0.15 ? (P.vx * dx + P.vz * dz) / (Math.hypot(P.vx, P.vz) * dist + 1e-6) : 0;
-          if (dist < DOOR_R || (dist < TRIGGER_R && heading > 0.35)) {
+          // walk onto the pad and stand still ~0.4 s; crossing it never opens anything
+          if (dist < 4 && isBuilt(id) && !warmed.has(id)) {
+            // fetch the game's code while the player walks up, so the black gap after the door is short
+            warmed.add(id);
+            void loadMinigame(id).catch(() => warmed.delete(id));
+          }
+          if (stepPad(pads.get(id)!, dist, P.speed, dt)) {
             if (isBuilt(id)) startEnter(h);
             else openingSoon(h);
             break;
@@ -1025,7 +1027,7 @@ export function startHub(app: App): void {
       for (const [id, h] of world.doors) {
         const d = Math.hypot(h.def.x - P.x, h.def.z - P.z);
         const target = id === (visit.guide ?? autoGuide) && mode === 'walk';
-        h.marker.update(t, mode === 'enter' && cut?.door === h ? 1 : armed.get(id) && d < TRIGGER_R ? 0.5 : 0);
+        h.marker.update(t, mode === 'enter' && cut?.door === h ? 1 : pads.get(id)!.armed && d < TRIGGER_R ? 0.5 : 0);
         calmMarker(h, target);
         // a beacon of a door behind the player would loom over the bottom of the screen
         h.setBeacon(h.def.z < P.z + 2);
@@ -1066,7 +1068,7 @@ export function startHub(app: App): void {
           autoGuide = chooseAutoGuide();
           const gid = visit.guide ?? autoGuide;
           const d = DOORS.find((x) => x.minigame === gid)!;
-          guidePath = findPath(P.x, P.z, d.x, d.z, 600);
+          guidePath = guideRoute(P.x, P.z, d.x, d.z, 600);
         }
       }
 

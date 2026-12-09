@@ -9,7 +9,7 @@
  */
 import type { LocationId, MinigameId } from '../sim/ids';
 
-export const HUB_REV = 3;
+export const HUB_REV = 4;
 
 /** Player and NPC collision radius (m). */
 export const BODY_R = 0.45;
@@ -142,7 +142,8 @@ function buildDoors(): DoorDef[] {
   }
   // Outdoor, both facing the camera: the Chant-off arch beside the paddock and the footbridge gate.
   out.push({ minigame: 'chant', loc: 'L6', x: -9.2, z: -8.7, exitX: -9.2, exitZ: -8.7 + EXIT_OUT, nx: 0, nz: 1, building: '', label: 'gate', tagY: 3.75 });
-  out.push({ minigame: 'media', loc: 'L7', x: 5, z: -4.6, exitX: 5, exitZ: -4.6 + EXIT_OUT, nx: 0, nz: 1, building: '', label: 'gate', tagY: 3.75 });
+  // beside the footbridge, never on its deck or its approach (a pad on the path trapped walkers)
+  out.push({ minigame: 'media', loc: 'L7', x: 9.6, z: -3.3, exitX: 9.6, exitZ: -3.3 + EXIT_OUT, nx: 0, nz: 1, building: '', label: 'gate', tagY: 3.75 });
   return out;
 }
 export const DOORS: readonly DoorDef[] = buildDoors();
@@ -219,6 +220,8 @@ export const GROUND_RECTS: readonly GroundRect[] = [
   { kind: 'apron', x0: 7.5, z0: 11.5, x1: 20.5, z1: 15.6 },
   { kind: 'apron', x0: 8, z0: 30, x1: 18, z1: 31 },
   { kind: 'apron', x0: -11, z0: -10.4, x1: -7.4, z1: -6 }, // Chant-off arch
+  { kind: 'apron', x0: 7.8, z0: -5.0, x1: 11.4, z1: -1.4 }, // Avoid Student Media gate, beside the bridge
+  { kind: 'path', x0: 6.3, z0: -3.2, x1: 7.8, z1: -2.2 },
 ];
 
 /** Diagonal lawn paths (drawn as strips). */
@@ -604,6 +607,34 @@ export function findPath(x0: number, z0: number, x1: number, z1: number, maxPts 
   return out;
 }
 
+const padGrids = new Map<string, WalkGrid>();
+/**
+ * The guide's route to a door: like findPath, but it walks around every other door's pad (a
+ * route over a pad would pass right where standing still opens a game).
+ */
+export function guideRoute(x0: number, z0: number, x1: number, z1: number, maxPts = 400): { x: number; z: number }[] {
+  const key = `${x1.toFixed(2)},${z1.toFixed(2)}`;
+  let g = padGrids.get(key);
+  if (!g) {
+    const base = walkGrid();
+    const open = base.open.slice();
+    const R = DOOR_R + 0.25;
+    for (const d of DOORS) {
+      if (Math.hypot(d.x - x1, d.z - z1) < 0.5) continue;
+      for (let r = 0; r < base.rows; r++) {
+        for (let c = 0; c < base.cols; c++) {
+          const p = cellCentre(c, r);
+          if (Math.hypot(p.x - d.x, p.z - d.z) < R) open[r * base.cols + c] = 0;
+        }
+      }
+    }
+    g = { cols: base.cols, rows: base.rows, open };
+    padGrids.set(key, g);
+  }
+  const path = findPath(x0, z0, x1, z1, maxPts, g);
+  return path.length ? path : findPath(x0, z0, x1, z1, maxPts);
+}
+
 // ------------------------------------------------------------------ collectibles, NPCs, voices
 
 /** Lanyard Kit item placements (ids from content collectibles). Items not listed are not placed. */
@@ -663,7 +694,7 @@ export const NPCS: readonly NpcDef[] = [
   { id: 'n-chant-u', kind: 'unity', x: -21, z: -10, loc: 'L6', roam: 2, pose: 'cheer', seed: 17 },
   { id: 'n-chant-s', kind: 'salt', x: -25, z: -5.5, loc: 'L6', roam: 2, pose: 'placard', seed: 19 },
   { id: 'n-local-p', kind: 'local', x: -11.5, z: -3.5, loc: 'L6', roam: 3, seed: 21 },
-  { id: 'n-reporter', kind: 'reporter', x: 8, z: -2.6, loc: 'L7', roam: 3, seed: 23 },
+  { id: 'n-reporter', kind: 'reporter', x: 1.5, z: -2.6, loc: 'L7', roam: 3, seed: 23 },
   { id: 'n-unity-a', kind: 'unity', x: -28, z: 17.8, loc: 'L11', roam: 2.5, seed: 27 },
   { id: 'n-salt-a', kind: 'salt', x: -19.8, z: 17.6, loc: 'L11', roam: 2.5, pose: 'argue', seed: 29 },
   { id: 'n-left-1', kind: 'left', x: -4, z: 16.8, loc: 'L8', roam: 2.5, seed: 33 },

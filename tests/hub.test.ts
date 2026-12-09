@@ -275,5 +275,62 @@ describe('hub collision at fences', () => {
       }
     }
   });
+
+  describe('door pads', async () => {
+    const { PAD_R, PAD_LEAVE_R, PAD_DWELL, newPad, disarmPad, stepPad } = await import('../src/data/hubPads');
+    const { guideRoute } = await import('../src/data/hub');
+    const DT = 1 / 60;
+
+    it('(a) walking across any pad without stopping never opens it', () => {
+      for (const d of DOORS) {
+        for (const ang of [0, Math.PI / 4, Math.PI / 2, (3 * Math.PI) / 4]) {
+          for (const speed of [0.2, 0.5, 1]) {
+            const st = newPad();
+            const v = 6.9 * speed;
+            for (let k = -4; k <= 4; k += v * DT) {
+              const x = d.x + Math.cos(ang) * k;
+              const z = d.z + Math.sin(ang) * k;
+              expect(stepPad(st, Math.hypot(x - d.x, z - d.z), speed, DT), d.minigame).toBe(false);
+            }
+          }
+        }
+        // ... but standing on it for the dwell time does
+        const st = newPad();
+        let fired = false;
+        for (let t = 0; t < PAD_DWELL + 0.1; t += DT) fired ||= stepPad(st, 0.3, 0, DT);
+        expect(fired, d.minigame).toBe(true);
+      }
+    });
+
+    it('(b) after "Not now" the pad stays quiet until the player has left it', () => {
+      const st = newPad();
+      disarmPad(st);
+      for (let t = 0; t < 3; t += DT) expect(stepPad(st, (t * 0.7) % PAD_LEAVE_R, t % 1 < 0.5 ? 0 : 0.5, DT)).toBe(false);
+      stepPad(st, PAD_LEAVE_R + 0.1, 1, DT); // walked off
+      let fired = false;
+      for (let t = 0; t < PAD_DWELL + 0.1; t += DT) fired ||= stepPad(st, 0.2, 0, DT);
+      expect(fired).toBe(true);
+    });
+
+    it('(c) the guide path between any two doors never crosses a third pad', () => {
+      for (const a of DOORS) {
+        for (const b of DOORS) {
+          if (a === b) continue;
+          const path = guideRoute(a.exitX, a.exitZ, b.x, b.z, 1200);
+          expect(path.length, `${a.minigame}->${b.minigame}`).toBeGreaterThan(0);
+          for (const p of path) {
+            for (const c of DOORS) {
+              if (c === a || c === b) continue;
+              expect(Math.hypot(p.x - c.x, p.z - c.z), `${a.minigame}->${b.minigame} over ${c.minigame}`).toBeGreaterThan(PAD_R);
+            }
+          }
+        }
+      }
+    });
+
+    it('(d) returning players are placed outside every pad', () => {
+      for (const d of DOORS) for (const c of DOORS) expect(Math.hypot(d.exitX - c.x, d.exitZ - c.z), `${d.minigame} exit vs ${c.minigame}`).toBeGreaterThan(PAD_LEAVE_R);
+    });
+  });
 });
 
