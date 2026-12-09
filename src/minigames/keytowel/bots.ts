@@ -4,7 +4,7 @@
  */
 import type { Bot } from '../../sim/minigame';
 import type { Rect } from '../../sim/geom';
-import { LAYOUT, needed, slotOf, type KeytowelInput, type KeytowelState } from './sim';
+import { LAYOUT, needed, slotOf, type Item, type KeytowelInput, type KeytowelState } from './sim';
 
 type B = Bot<KeytowelState, KeytowelInput>;
 
@@ -40,6 +40,43 @@ export const guess: B = (s, rng) => {
   const closed = s.spots.filter((p) => !p.open);
   return closed.length ? tapSlot(rng.pick(closed).slot) : [];
 };
+/** Chance a human follows each shove correctly, per room. */
+export const TRACK_P = [0.9, 0.9, 0.9, 0.8, 0.7];
+
+/**
+ * A human tracker: sees the tidy room, then follows each shove correctly with probability
+ * TRACK_P[room]; a missed shove leaves its belief behind. Taps what it believes at 1.1 s a tap;
+ * after a wrong cover it guesses among the closed ones. Belief resets on every look phase.
+ */
+export function makeTracker(): B {
+  let belief: Partial<Record<Item, number>> = {};
+  let seen = 0;
+  return (s, rng) => {
+    if (s.phase === 'look') {
+      belief = { key: slotOf(s, 'key'), towel: slotOf(s, 'towel') };
+      seen = 0;
+      return [];
+    }
+    if (s.phase === 'swap') {
+      for (; seen < s.swapsDone; seen++) {
+        const w = s.swaps[seen]!;
+        if (rng.next() >= (TRACK_P[s.room] ?? 0.7)) continue; // lost this one
+        for (const k of ['key', 'towel'] as const) belief[k] = belief[k] === w.a ? w.b : belief[k] === w.b ? w.a : belief[k];
+      }
+      return [];
+    }
+    if (!ready(s, 66)) return [];
+    const want = needed(s)[0];
+    if (!want) return [];
+    const at = belief[want];
+    const spot = s.spots.find((p) => p.slot === at);
+    if (spot && !spot.open) return tapSlot(spot.slot);
+    const closed = s.spots.filter((p) => !p.open);
+    return closed.length ? tapSlot(rng.pick(closed).slot) : [];
+  };
+}
+export const tracker = makeTracker();
+
 /** The old name for a fair player: kept for the autoplay harness. */
 export const fair = careful;
 
@@ -55,4 +92,4 @@ export const idle: B = () => [];
 /** Random taps anywhere. Used to check the sim never throws or hangs. */
 export const chaos: B = (_s, rng, tick) => (tick % 7 === 0 ? [{ t: 'tap', x: rng.range(-10, 190), y: rng.range(-10, 298) }] : []);
 
-export const bots = { win, careful, fair, guess, fail, idle, chaos };
+export const bots = { win, careful, fair, tracker, guess, fail, idle, chaos };

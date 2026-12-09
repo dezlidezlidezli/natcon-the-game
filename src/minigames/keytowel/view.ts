@@ -8,12 +8,12 @@ import { STEP_HZ } from '../../sim/minigame';
 import { tone } from '../../audio/index';
 import {
   INK, PAL, centredText, drawSprite, fill, panel, sprite, textWidth, drawText,
-  type Ctx, type MinigameView, type Rect, type ViewHost,
+  type Ctx, type MinigameView, type ViewHost,
 } from '../../view/kit';
 import { makeCharacter, pixelPanel, placeLabel, youRing, blobShadow, type Character, type TagRect } from '../../view/render';
 import { coverProp, disposeTree, roomShell } from './props3d';
 import {
-  LAYOUT, ROOMS, coverPos, slotCentre, slotOf,
+  DROP_FALL_SECONDS, LAYOUT, ROOMS, coverPos, dropDelayTicks, slotCentre,
   type Item, type KeytowelInput, type KeytowelState, type Spot,
 } from './sim';
 
@@ -158,9 +158,8 @@ export function createKeytowelView(host: ViewHost): MinigameView<KeytowelState, 
   // ------------------------------------------------------------ timing helpers
 
   /** Height of a dropping cover (m) and how far down it is (0..1), by its order in the room. */
-  function dropOf(s: Readonly<KeytowelState>, i: number): { h: number; k: number } {
-    const t = s.phaseTick / STEP_HZ - i * 0.08;
-    const k = clamp01(t / 0.3);
+  function dropOf(s: Readonly<KeytowelState>, sp: Readonly<Spot>): { h: number; k: number } {
+    const k = clamp01((s.phaseTick - dropDelayTicks(s, sp)) / STEP_HZ / DROP_FALL_SECONDS);
     return { h: 3 * (1 - k * k), k };
   }
 
@@ -211,12 +210,14 @@ export function createKeytowelView(host: ViewHost): MinigameView<KeytowelState, 
     drawSprite(ctx, art, Math.round(x - w / 2), Math.round(y - h / 2), { scale: 2 });
   }
 
-  /** Room 1's fetch phase only, until the first tap: a slow ghost press on the key's cover. */
+  /**
+   * Room 1's fetch phase only, until the first tap: a slow, neutral "tap" press in the middle of
+   * the room. It never points at a cover (that would give the answer away).
+   */
   function ghostHand(ctx: Ctx, s: Readonly<KeytowelState>, t: number): void {
     if (s.room !== 0 || s.phase !== 'fetch' || s.taps > 0 || s.phaseTick < 0.6 * STEP_HZ) return;
-    const r = LAYOUT.slots[slotOf(s, 'key')] as Rect;
-    const tx = Math.min(166, r.x + r.w - 10);
-    const ty = r.y + 14;
+    const tx = 90;
+    const ty = 142;
     const k = (t % 2) / 2; // one press every two seconds
     let x = tx;
     let y = ty;
@@ -246,7 +247,7 @@ export function createKeytowelView(host: ViewHost): MinigameView<KeytowelState, 
       lastT = t;
 
       // --- covers (3D)
-      s.spots.forEach((sp: Spot, i) => {
+      s.spots.forEach((sp: Spot) => {
         const g = covers.get(sp.item);
         if (!g) return;
         const p = coverPos(s, sp);
@@ -254,7 +255,7 @@ export function createKeytowelView(host: ViewHost): MinigameView<KeytowelState, 
         g.rotation.set(0, 0, 0);
         let h: number | null = 0;
         if (s.phase === 'look') h = null;
-        else if (s.phase === 'drop') h = dropOf(s, i).h;
+        else if (s.phase === 'drop') h = dropOf(s, sp).h;
         else if (s.phase === 'swap') h = !reduce && p.moving >= 0 ? Math.sin(Math.PI * p.moving) * 0.25 : 0;
         else if (s.phase === 'fetch' || s.phase === 'outro' || s.phase === 'done') h = sp.open ? liftOf(s.tick - sp.openTick) : 0;
         else if (s.phase === 'clear') h = sp.open ? null : liftOf(s.phaseTick);
@@ -315,12 +316,12 @@ export function createKeytowelView(host: ViewHost): MinigameView<KeytowelState, 
       const ctx = host.ctx;
 
       // items on the floor
-      s.spots.forEach((sp, i) => {
+      s.spots.forEach((sp) => {
         const c = slotCentre(sp.slot);
         let show = false;
         let lift = 0;
         if (s.phase === 'look') show = true;
-        else if (s.phase === 'drop') show = dropOf(s, i).k < 0.6;
+        else if (s.phase === 'drop') show = dropOf(s, sp).k < 0.6;
         else if (sp.open) {
           const age = (s.tick - sp.openTick) / STEP_HZ;
           if (sp.item === 'key' || sp.item === 'towel') {
@@ -353,6 +354,7 @@ export function createKeytowelView(host: ViewHost): MinigameView<KeytowelState, 
       const y = typeof data?.y === 'number' ? data.y : s.ptr.y;
       if (name === 'good') k.popup(x, y, data?.item === 'key' ? 'Key!' : 'Towel!', 'good');
       else if (name === 'nope') k.popup(x, y, String(data?.text ?? 'Not it'), 'bad');
+      else if (name === 'wait') k.popup(x, y - 8, 'Wait', 'info');
       else if (name === 'checked') k.popup(s.ptr.x, s.ptr.y - 8, 'Checked that', 'info');
       else if (name === 'burst') tone({ freq: 150, dur: 0.12, type: 'triangle', gain: 0.12 });
       else if (name === 'horn') tone({ freq: 196, dur: 0.45, type: 'triangle', gain: 0.16 });

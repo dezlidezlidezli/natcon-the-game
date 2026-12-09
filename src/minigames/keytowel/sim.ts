@@ -29,15 +29,22 @@ export type KeytowelInput = { t: 'tap'; x: number; y: number };
 
 // ---------------------------------------------------------------- tuning
 
-export const ROUND_SECONDS = 60;
+export const ROUND_SECONDS = 75;
 export const ROOMS = 5;
 /** Per room (index 0..4). */
-export const SPOTS_BY_ROOM: readonly number[] = [3, 4, 5, 6, 6];
-export const LOOK_SECONDS: readonly number[] = [2.4, 2.1, 1.9, 1.7, 1.6];
-export const SWAPS_BY_ROOM: readonly number[] = [1, 2, 3, 4, 5];
-export const SWAP_SECONDS: readonly number[] = [0.7, 0.65, 0.55, 0.45, 0.4];
-export const SWAP_GAP_SECONDS = 0.3;
-export const DROP_SECONDS = 0.8;
+export const SPOTS_BY_ROOM: readonly number[] = [3, 4, 4, 5, 5];
+/** Look time: a base plus a little per spot. */
+export const LOOK_BASE_SECONDS = 1.2;
+export const LOOK_PER_SPOT_SECONDS = 0.5;
+export const SWAPS_BY_ROOM: readonly number[] = [1, 2, 3, 3, 4];
+export const SWAP_SECONDS: readonly number[] = [0.8, 0.75, 0.7, 0.65, 0.6];
+/** A rest between shoves. Only room 5 has one overlapping pair. */
+export const SWAP_GAP_SECONDS = 0.15;
+export const DROP_SECONDS = 1.0;
+/** Covers fall one by one; the key and towel covers land last, a beat after the rest. */
+export const DROP_STAGGER_SECONDS = 0.08;
+export const DROP_BEAT_SECONDS = 0.2;
+export const DROP_FALL_SECONDS = 0.3;
 /** After the second find: the room is shown done, then the covers lift away. */
 export const CLEAR_SECONDS = 1.0;
 export const OUTRO_SECONDS = 1.2;
@@ -45,11 +52,10 @@ export const WRONG_PENALTY_SECONDS = 1.0;
 export const FIND_POINTS = 50;
 export const ROOM_POINTS = 100;
 export const TIME_POINTS_PER_SECOND = 5;
-/** 3 stars: at most this many wrong spots and at least STAR3_SPARE seconds left. */
+/** 3 stars: at most this many wrong spots. */
 export const STAR3_WRONG = 1;
-export const STAR3_SPARE = 5;
-/** 2 stars: at most this many wrong spots. */
-export const STAR2_WRONG = 3;
+/** 2 stars: at most this many wrong spots. Any finish is at least 1 star. */
+export const STAR2_WRONG = 4;
 
 /** Layout (stage px). Exported so the view draws exactly what the sim hit-tests. */
 export const LAYOUT = {
@@ -162,7 +168,16 @@ const COPY = MINIGAMES.keytowel;
 
 // ---------------------------------------------------------------- helpers
 
-export const lookTicks = (room: number): number => Math.round((LOOK_SECONDS[room] ?? 1.4) * STEP_HZ);
+export const lookTicks = (room: number): number =>
+  Math.round((LOOK_BASE_SECONDS + LOOK_PER_SPOT_SECONDS * (SPOTS_BY_ROOM[room] ?? 5)) * STEP_HZ);
+
+/** Ticks into the drop before this spot's cover starts to fall: the key and towel covers go last. */
+export function dropDelayTicks(s: Readonly<KeytowelState>, sp: Readonly<Spot>): number {
+  const others = s.spots.filter((p) => p.item !== 'key' && p.item !== 'towel');
+  const i = others.indexOf(sp as Spot);
+  const sec = i >= 0 ? i * DROP_STAGGER_SECONDS : others.length * DROP_STAGGER_SECONDS + DROP_BEAT_SECONDS + (sp.item === 'towel' ? 0.1 : 0);
+  return Math.round(sec * STEP_HZ);
+}
 export const DROP_TICKS = Math.round(DROP_SECONDS * STEP_HZ);
 export const CLEAR_TICKS = Math.round(CLEAR_SECONDS * STEP_HZ);
 /** Length of a room's swap phase in ticks (a short settle after the last shove). */
@@ -247,13 +262,16 @@ function buildRoom(s: KeytowelState, ctx: MinigameContext): void {
   const slots = SLOTS_BY_COUNT[n] ?? (SLOTS_BY_COUNT[6] as readonly number[]);
   const order = ctx.rng.shuffle(slots);
   const gags = ctx.rng.shuffle(GAG_ITEMS);
-  // Rooms 1-2: every cover looks different. From room 3: identical covers, track by position.
-  const covers: Cover[] = s.room < 2 ? ctx.rng.shuffle(COVERS) : Array.from({ length: n }, () => COVERS[s.room % COVERS.length] as Cover);
+  // Rooms 1-3: every cover looks different. Room 4: two pairs of look-alikes. Room 5: all alike.
+  const kinds = ctx.rng.shuffle(COVERS);
+  const covers: Cover[] =
+    s.room < 3 ? kinds : s.room === 3 ? [kinds[0], kinds[0], kinds[1], kinds[1], kinds[2]].map((c) => c as Cover) : Array.from({ length: n }, () => kinds[0] as Cover);
+  const coverOrder = ctx.rng.shuffle(covers);
   const decoy = s.room === ROOMS - 1;
   s.spots = order.map((slot, i) => ({
     slot,
     item: i === 0 ? 'key' : i === 1 ? 'towel' : decoy && i === 2 ? 'pillow' : (gags[i - 2] as Item),
-    cover: covers[i % covers.length] as Cover,
+    cover: coverOrder[i % coverOrder.length] as Cover,
     open: false,
     openTick: -1,
   }));
@@ -403,7 +421,12 @@ export function coverPos(s: Readonly<KeytowelState>, sp: Readonly<Spot>, tickOff
 
 export function stepKeytowel(s: KeytowelState, inputs: readonly KeytowelInput[], ctx: MinigameContext): void {
   if (s.phase === 'done') return;
-  for (const i of inputs) if (i && i.t === 'tap' && s.phase === 'fetch') onTap(s, i, ctx);
+  for (const i of inputs) {
+    if (!i || i.t !== 'tap') continue;
+    if (s.phase === 'fetch') onTap(s, i, ctx);
+    // While the covers drop and move: a tiny "wait" on a cover, never a penalty.
+    else if ((s.phase === 'drop' || s.phase === 'swap') && slotAt(s, { x: i.x, y: i.y }) >= 0) ctx.fx('wait', { x: i.x, y: i.y });
+  }
 
   switch (s.phase) {
     case 'look':
@@ -454,8 +477,8 @@ export function liveScore(s: Readonly<KeytowelState>): number {
 const WIN_QUIPS = [0, 1, 2, 4, 5, 7].map((i) => COPY.win[i] as string);
 
 /** Finishing is a pass; stars come from wrong spots (and a little time to spare for 3). */
-export function gradeKeytowel(wrong: number, spareSeconds: number): Grade {
-  if (wrong <= STAR3_WRONG && spareSeconds >= STAR3_SPARE) return 'unanimous';
+export function gradeKeytowel(wrong: number): Grade {
+  if (wrong <= STAR3_WRONG) return 'unanimous';
   if (wrong <= STAR2_WRONG) return 'carried';
   return 'amended';
 }
@@ -468,8 +491,7 @@ export function resultKeytowel(s: Readonly<KeytowelState>): MinigameResult {
   ];
   const base = { score, stats, moments: [...s.moments], depositDocks: [...s.docks] };
   if (s.allDone) {
-    const spare = timeLeftTicks({ ...s, tick: s.finishTick }) / STEP_HZ;
-    return { ...base, grade: gradeKeytowel(s.wasted, spare), quip: WIN_QUIPS[s.quipIndex % WIN_QUIPS.length] as string };
+    return { ...base, grade: gradeKeytowel(s.wasted), quip: WIN_QUIPS[s.quipIndex % WIN_QUIPS.length] as string };
   }
   return { ...base, grade: 'lapsed', quip: `The bus left. ${s.roomsDone} of ${ROOMS} rooms done.` };
 }

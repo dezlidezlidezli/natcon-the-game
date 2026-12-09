@@ -8,7 +8,7 @@ export const meta: MinigameMeta = {
   location: 'L5',
   seconds: 60,
   tutorial: {
-    body: 'Remember where the key and towel are. Then find them.',
+    body: 'Remember where the key and towel are.\nThe covers move. Keep track.',
     controls: ['tap'],
   },
   moments: {
