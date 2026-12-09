@@ -404,9 +404,11 @@ export function createCogView(host: ViewHost): MinigameView<CogState, CogInput> 
     // The one counter: cogs signed, and three pips that fill one per signed cog.
     const label = `${s.cogs}/${GOAL}`;
     drawText(ctx, label, cogX - (textWidth(label) * 2) / 2, cogY + 1, INK, { scale: 2 });
+    // The pip of the cog in progress fills a third per ticked sign, so progress shows at once.
     for (let k = 0; k < GOAL; k++) {
       const px0 = cogX - 16 + k * 11;
       panel(ctx, { x: px0, y: cogY + 17, w: 10, h: 7 }, k < s.cogs ? PAL.ui.good : PAL.path[2], { border: INK });
+      if (k === s.cogs && s.phase === 'play' && filled > 0) fill(ctx, px0 + 1, cogY + 18, Math.round((8 * filled) / 3), 5, PAL.ui.good);
     }
     if (signing) {
       const k = s.phaseTick;

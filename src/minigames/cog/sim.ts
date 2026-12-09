@@ -415,8 +415,6 @@ function release(s: CogState, ctx: MinigameContext, p: Pt): void {
       const last = s.seats.every((x) => x.filled);
       ctx.fx('good', { x: LAYOUT.cog.x, y: LAYOUT.pop.y, pts, seat, last });
       if (s.seats.every((x) => x.filled)) signCog(s, ctx);
-      // Cog 3's gag: after the first sheet, one delegate wanders off and comes back with a new motion.
-      else if (s.cogs === GOAL - 1 && !s.flipped) flip(s, ctx);
       return;
     }
     s.wrong++;
@@ -432,30 +430,6 @@ function release(s: CogState, ctx: MinigameContext, p: Pt): void {
   ctx.fx('drop', { slot: g.slot, x: r.x + r.w / 2, y: r.y - 4 });
 }
 
-/** One waiting delegate changes their motion once (a new colour too), announced by one bubble. */
-function flip(s: CogState, ctx: MinigameContext): void {
-  s.flipped = true;
-  const open = s.seats.map((st, i) => (st.filled ? -1 : i)).filter((i) => i >= 0);
-  if (open.length === 0) return;
-  const i = open[rint(s, 0, open.length - 1)] as number;
-  const st = s.seats[i] as Seat;
-  const inTray = new Set(s.tray.filter((x): x is Sheet => x !== null).map((t) => t.motion));
-  const others = s.seats.filter((x) => x !== st);
-  const pool = COG_MOTIONS.map((_, m) => m).filter(
-    (m) => m !== st.motion && !inTray.has(m) && !others.some((x) => x.motion === m || x.colour === s.motionColour[m]),
-  );
-  if (pool.length === 0) return;
-  st.motion = pool[rint(s, 0, pool.length - 1)] as number;
-  st.colour = s.motionColour[st.motion] as number;
-  st.flipTick = s.tick;
-  ctx.fx('say', { text: 'New motion!', seat: i });
-  // Keep one wanted sheet in reach: swap a decoy (not the one in hand) for the new motion.
-  if (!s.tray.some((x) => x !== null && wanted(s, x))) {
-    const decoys = [0, 1, 2].filter((k) => s.tray[k] && s.grab?.slot !== k);
-    if (decoys.length) deal(s, ctx, decoys[rint(s, 0, decoys.length - 1)] as number, st.motion, false);
-  }
-}
-
 function signCog(s: CogState, ctx: MinigameContext): void {
   s.cogs++;
   addScore(s, PTS.cog);
@@ -463,7 +437,9 @@ function signCog(s: CogState, ctx: MinigameContext): void {
   s.phaseTick = 0;
   ctx.fx('score', { cogs: s.cogs, last: s.cogs >= GOAL });
   moment(s, ctx, 'signed-cog');
-  if (s.seats.some((x) => x.flipTick >= 0)) {
+  // The last cog's signatures are traced in a hurry (a gag in the stamp, not a rule change:
+  // a sign's want never changes before it is ticked or the cog is signed).
+  if (s.cogs >= GOAL) {
     s.forged++;
     moment(s, ctx, 'forged-signature');
     ctx.fx('forged');

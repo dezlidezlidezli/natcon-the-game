@@ -47,24 +47,27 @@ describe('cog sim', () => {
     }
   });
 
-  it('the third delegate changes motion once on cog 3, and a wanted sheet follows', () => {
-    for (let seed = 1; seed <= 10; seed++) {
-      const ctx = createContext(seed, 'unity');
-      const s = cogSim.init(ctx);
-      const rng = createRng(seed);
-      let tick = 0;
-      let flips = 0;
-      let wasFlipped = false;
-      while (!cogSim.done(s)) {
-        cogSim.step(s, bots.win(s, rng, tick++), ctx);
-        if (s.flipped && !wasFlipped) {
-          flips++;
-          expect(s.cogs).toBe(GOAL - 1);
-          if (s.phase === 'play') expect(s.tray.some((sh) => sh !== null && wanted(s, sh))).toBe(true);
+  it('a sign never changes its want until it is ticked or the cog is signed', () => {
+    for (let seed = 1; seed <= 20; seed++) {
+      for (const bot of [bots.win, bots.fail, bots.chaos]) {
+        const ctx = createContext(seed, FACTION_IDS[seed % FACTION_IDS.length]!);
+        const s = cogSim.init(ctx);
+        const rng = createRng(seed);
+        let tick = 0;
+        let prev = s.seats.map((st) => ({ ...st }));
+        let cogs = s.cogs;
+        let phase = s.phase;
+        while (!cogSim.done(s)) {
+          cogSim.step(s, bot(s, rng, tick++), ctx);
+          // a new cog only begins when the previous one was signed (signing -> play)
+          const reseated = phase === 'signing' && s.phase === 'play';
+          if (!reseated) prev.forEach((p, i) => { if (!p.filled) expect(s.seats[i]!.motion, `seed ${seed} t${tick}`).toBe(p.motion); });
+          if (reseated) expect(s.cogs).toBe(cogs);
+          prev = s.seats.map((st) => ({ ...st }));
+          cogs = s.cogs;
+          phase = s.phase;
         }
-        wasFlipped = s.flipped;
       }
-      expect(flips).toBe(1);
     }
   });
 
