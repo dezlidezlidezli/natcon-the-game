@@ -15,7 +15,7 @@ import {
 import { pixelPanel } from '../../view/render/tags';
 import { noise as noiseSfx } from '../../audio/index';
 import {
-  BRIM, CUPS, T_IN, T_OUT, ghostDue, pouring, targetLine, tolerance, verdictOn,
+  BRIM, CUPS, T_IN, T_OUT, cupReady, ghostDue, pouring, targetLine, tolerance, verdictOn,
   type PunchInput, type PunchState, type Verdict,
 } from './sim';
 
@@ -213,7 +213,7 @@ function jug(ctx: Ctx, x: number, y: number, tip: number, full: number): void {
 }
 
 /** Ticks the sachet takes to drop in (the cup then waits, still, with its verdict). */
-const SACHET_DROP = 16;
+const SACHET_DROP = 10;
 
 const BAND = { empty: PAL.grassroots[2], edge: PAL.ui.good } as const;
 
@@ -236,13 +236,34 @@ export function createPunchView(host: ViewHost): MinigameView<PunchState, PunchI
   // A finger already down when play starts (held through the 3-2-1) must pour at once. The host
   // drops gestures during the countdown, so track real pointers and re-announce a held one.
   const fingers = new Map<number, { x: number; y: number; type: string; t0: number; kicked: boolean }>();
+  let cur: Readonly<PunchState> | null = null;
   const onDown = (e: PointerEvent): void => {
     if (!e.isTrusted) return;
+    if (pauseMidPour(e)) return;
     fingers.set(e.pointerId, { x: e.clientX, y: e.clientY, type: e.pointerType, t0: performance.now(), kicked: false });
   };
   const onUp = (e: PointerEvent): void => {
-    if (e.isTrusted) fingers.delete(e.pointerId);
+    if (!e.isTrusted) return;
+    // a finger that slid onto Pause and lifted there also pauses (and is not judged as a pour)
+    if (fingers.has(e.pointerId) && pauseMidPour(e)) return;
+    fingers.delete(e.pointerId);
   };
+  /** Pause pressed while pouring: phones send no click on the HUD button while a finger is down
+   *  (a second finger lands on the canvas). Stop the pour as cancelled, so nothing is judged,
+   *  and press Pause ourselves. */
+  function pauseMidPour(e: PointerEvent): boolean {
+    if (!cur || !cur.holding || cur.over !== 'none') return false;
+    const btn = document.querySelector('[data-ui="hud-pause"]');
+    if (!(btn instanceof HTMLElement)) return false;
+    const r = btn.getBoundingClientRect();
+    if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) return false;
+    e.stopPropagation();
+    e.preventDefault();
+    for (const id of [...fingers.keys()]) window.dispatchEvent(new PointerEvent('pointercancel', { pointerId: id, isPrimary: true, bubbles: true }));
+    fingers.clear();
+    btn.click();
+    return true;
+  }
   window.addEventListener('pointerdown', onDown, true);
   window.addEventListener('pointerup', onUp, true);
   window.addEventListener('pointercancel', onUp, true);
@@ -304,7 +325,7 @@ export function createPunchView(host: ViewHost): MinigameView<PunchState, PunchI
       return Math.round(-50 + (CX + 50) * (1 - (1 - k) * (1 - k)));
     }
     if (c.phase === 'out') {
-      const k = Math.max(0, (c.phaseTick - 8) / (T_OUT - 8));
+      const k = Math.max(0, (c.phaseTick - 2) / (T_OUT - 2));
       return Math.round(CX + 150 * k * k);
     }
     return CX;
@@ -321,7 +342,9 @@ export function createPunchView(host: ViewHost): MinigameView<PunchState, PunchI
     // the good band: exactly the heights that count, drawn on the cup and kept through the verdict
     const line = targetLine(s);
     const tol = tolerance(s);
-    const inBand = (h: number): boolean => Math.abs(h + 0.5 - line) <= tol;
+    // the band lights once the cup is in place and ready to pour (and stays lit through the verdict)
+    const lit = cupReady(s) || c.phase === 'sachet' || spilt;
+    const inBand = (h: number): boolean => lit && Math.abs(h + 0.5 - line) <= tol;
     for (let h = -4; h <= BRIM + 2; h++) {
       const y = FLOOR - h;
       const hw = halfW(Math.max(0, h));
@@ -474,13 +497,15 @@ export function createPunchView(host: ViewHost): MinigameView<PunchState, PunchI
         host.kit.haptic('light');
         return { t: 'down' };
       }
-      if (e.type === 'up') return { t: 'up' };
+      // a cancelled release (pause, app hidden) stops the pour without judging the cup
+      if (e.type === 'up') return e.cancelled ? { t: 'cancel' } : { t: 'up' };
       // a finger that was already down (e.g. through the countdown) pours as soon as it is seen
       if (!s.holding && (e.type === 'move' || (e.type === 'hold' && e.phase === 'start'))) return { t: 'down' };
       return null;
     },
 
     render(s, _alpha, t) {
+      cur = s;
       kickHeldFinger(s);
       update3d(s, t);
       const ctx = host.ctx;

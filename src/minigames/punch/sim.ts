@@ -3,8 +3,9 @@
  *
  * One verb, one stage per cup: HOLD to pour, LET GO in the shaded band around the line. Each
  * release is judged at once ("Spot on!" / "Good pour" / "A bit more next time" / "A bit less next
- * time") and a good one ticks the counter on that same step. The cup then stays still for 1.2 s
- * with the line, band and verdict on it (a classified sachet drops in) before the next cup. Six
+ * time") and a good one ticks the counter on that same step. The next cup is ready 0.6 s later
+ * (a press made during the swap is kept and pours the moment it is ready). A spill costs that cup
+ * only; the round always runs to six cups (or the backstop clock). Six
  * cups. The fill is strictly linear in sim ticks and slow (a full cup takes 4 s on the first cups,
  * a little quicker later), so a phone that stutters still pours the same. No hazards: calm, one verb.
  * Coordinates are stage pixels (STAGE_W x STAGE_H, origin top-left).
@@ -26,7 +27,7 @@ import { MINIGAMES } from '../../data/content/minigames';
 // ---------------------------------------------------------------- inputs
 
 /** The view forwards finger down / up; position does not matter (hold anywhere). */
-export type PunchInput = { t: 'down' } | { t: 'up' };
+export type PunchInput = { t: 'down' } | { t: 'up' } | { t: 'cancel' };
 
 // ---------------------------------------------------------------- tuning
 
@@ -51,14 +52,15 @@ export const EASY_CUPS = 2;
 export const MIN_POUR = 6;
 /** The inner third of the band is "Spot on!" (still just one good cup). */
 export const SPOT_ON = 1 / 3;
-/** Cup stages, ticks. */
-export const T_IN = 20;
-/** After a release the cup stays still this long (verdict, line and band visible): 1.2 s. */
-export const T_SACHET = 72;
-export const T_OUT = 24;
+/** Cup stages, ticks. The whole swap (sachet + out + in) is 36 ticks = 0.6 s. */
+export const T_IN = 10;
+/** After a release the cup stays still this long (verdict, line and band visible). */
+export const T_SACHET = 16;
+export const T_OUT = 10;
+export const SWAP_TICKS = T_SACHET + T_OUT + T_IN;
 export const T_SPILL = 72;
-/** How long the verdict chip stays up. */
-export const VERDICT_TICKS = T_SACHET + T_OUT;
+/** How long the verdict chip stays up (1 s: it carries on to the new cup until you pour). */
+export const VERDICT_TICKS = 60;
 /** The score is good cups times this: score, counter, stars and grade all come from good cups. */
 export const PER_CUP = 100;
 /** Stars from good cups: 0-2 none, 3-4 one, 5 two, all 6 three. */
@@ -115,7 +117,10 @@ export const pouring = (s: Readonly<PunchState>): boolean => s.holding && !s.nee
 export const ghostDue = (s: Readonly<PunchState>): boolean =>
   (!s.touched || s.tick - s.lastGood > GHOST_AFTER * STEP_HZ) && s.cup.phase === 'pour' && !s.holding && s.over === 'none';
 /** The verdict chip is showing. */
-export const verdictOn = (s: Readonly<PunchState>): boolean => s.verdict !== null && s.tick - s.verdictTick < VERDICT_TICKS;
+export const verdictOn = (s: Readonly<PunchState>): boolean =>
+  s.verdict !== null && s.tick - s.verdictTick < VERDICT_TICKS && !(s.cup.phase === 'pour' && s.cup.level > 0);
+/** The cup is in place and pours on a press (the view lights its band). */
+export const cupReady = (s: Readonly<PunchState>): boolean => s.cup.phase === 'pour' && !s.needRelease;
 /** Stars from good cups (0..3), the same bands as the grade. */
 export const starsFor = (good: number): number => (good >= GOALS.unanimous ? 3 : good >= GOALS.carried ? 2 : good >= GOALS.amended ? 1 : 0);
 
@@ -213,6 +218,12 @@ function finish(s: PunchState, ctx: MinigameContext, why: PunchState['over']): v
 }
 
 function handle(s: PunchState, i: PunchInput, ctx: MinigameContext): void {
+  if (i.t === 'cancel') {
+    // Pause (or the app going away) mid-hold: stop pouring, judge nothing, keep the cup as it is.
+    s.holding = false;
+    s.needRelease = false;
+    return;
+  }
   if (i.t === 'down') {
     if (s.holding) return;
     s.holding = true;
@@ -255,8 +266,10 @@ export const punchSim: MinigameSim<PunchState, PunchInput> = {
   },
 
   hud(s): HudState {
-    // Just the clock: the x/6 counter on the stage is the one number during play.
-    return { timeLeft: ticksLeft(s) / STEP_HZ, score: null };
+    // The x/6 counter on the stage is the one number during play; the clock is only a backstop
+    // (a round ends at six cups in about 30 s) and shows for the last 10 s only.
+    const left = ticksLeft(s) / STEP_HZ;
+    return { timeLeft: left <= 10 ? left : null, score: null };
   },
 
   done: (s) => s.over !== 'none',

@@ -3,7 +3,7 @@ import { contractProblems, runHeadless } from '../../sim/headless';
 import { FACTION_IDS } from '../../sim/ids';
 import { createRng } from '../../sim/rng';
 import { MINIGAME_MOMENTS } from '../../data/content/bingo';
-import { BRIM, CUPS, EASY_CUPS, GOALS, PER_CUP, RATE, RATES, T_SACHET, TOL, starsFor, isGoodVerdict, outcomeLine, punchSim, tolerance } from './sim';
+import { BRIM, CUPS, EASY_CUPS, GOALS, PER_CUP, RATE, RATES, SWAP_TICKS, T_SACHET, TOL, cupReady, pouring, starsFor, isGoodVerdict, outcomeLine, punchSim, tolerance } from './sim';
 import { gradeFor } from '../../sim/minigame';
 import { bots, offBy } from './bots';
 import { meta } from './meta';
@@ -223,20 +223,90 @@ describe('punch sim', () => {
     expect(TOL / BRIM).toBeGreaterThanOrEqual(0.1);
   });
 
-  it('after a release the cup stays still with its verdict for 1.2 s', () => {
-    expect(T_SACHET).toBe(72);
+  it('after a release the cup stays still briefly, and the next cup is ready within 0.6 s', () => {
+    expect(SWAP_TICKS).toBeLessThanOrEqual(0.6 * 60);
     const ctx = ctxFor(1);
     const s = punchSim.init(ctx);
     punchSim.step(s, [{ t: 'down' }], ctx);
     for (let i = 0; i < 140; i++) punchSim.step(s, [], ctx);
     punchSim.step(s, [{ t: 'up' }], ctx);
     const level = s.cup.level;
-    for (let i = 0; i < 70; i++) {
-      punchSim.step(s, i === 10 ? [{ t: 'down' }] : i === 20 ? [{ t: 'up' }] : [], ctx);
+    for (let i = 0; i < T_SACHET - 2; i++) {
+      punchSim.step(s, [], ctx);
       expect(s.cup.phase).toBe('sachet');
       expect(s.cup.level).toBe(level);
-      expect(s.served).toBe(0);
     }
+    for (let i = 0; i < SWAP_TICKS && !cupReady(s); i++) punchSim.step(s, [], ctx);
+    expect(cupReady(s)).toBe(true);
+    expect(s.served).toBe(1);
+  });
+
+  it('a press made during the swap is kept: it pours from the moment the cup is ready', () => {
+    const ctx = ctxFor(4);
+    const s = punchSim.init(ctx);
+    punchSim.step(s, [{ t: 'down' }], ctx);
+    for (let i = 0; i < 140; i++) punchSim.step(s, [], ctx);
+    punchSim.step(s, [{ t: 'up' }], ctx);
+    // the tester's case: press 0.2 s after the verdict and hold 1.5 s
+    for (let i = 0; i < 12; i++) punchSim.step(s, [], ctx);
+    punchSim.step(s, [{ t: 'down' }], ctx);
+    let poured = 0;
+    for (let i = 1; i < 90; i++) {
+      punchSim.step(s, [], ctx);
+      if (pouring(s)) poured++;
+    }
+    // ready by 0.6 s after the verdict, so at least 1.1 s of the 1.5 s hold pours
+    expect(poured).toBeGreaterThanOrEqual(66);
+    // a press and release both inside the swap does nothing (the cup is not used up)
+    const t = punchSim.init(ctx);
+    punchSim.step(t, [{ t: 'down' }], ctx);
+    for (let i = 0; i < 140; i++) punchSim.step(t, [], ctx);
+    punchSim.step(t, [{ t: 'up' }], ctx);
+    punchSim.step(t, [{ t: 'down' }], ctx);
+    punchSim.step(t, [{ t: 'up' }], ctx);
+    for (let i = 0; i < SWAP_TICKS + 5; i++) punchSim.step(t, [], ctx);
+    expect(t.served).toBe(1);
+    expect(t.cup.level).toBe(0);
+    expect(t.goodCups + t.spills).toBeLessThanOrEqual(1);
+  });
+
+  it('a spill costs that cup only: the round goes on to six cups', () => {
+    const ctx = ctxFor(5);
+    const s = punchSim.init(ctx);
+    punchSim.step(s, [{ t: 'down' }], ctx);
+    while (s.spills === 0) punchSim.step(s, [], ctx);
+    punchSim.step(s, [{ t: 'up' }], ctx);
+    while (!cupReady(s)) punchSim.step(s, [], ctx);
+    expect(s.over).toBe('none');
+    expect(s.served).toBe(1);
+    const run = runHeadless(punchSim, { seed: 5, bot: bots.fail });
+    expect(run.state.served).toBe(CUPS);
+    expect(run.state.spills).toBe(CUPS);
+    expect(run.state.over).toBe('done');
+  });
+
+  it('a cancelled hold (pause) stops the pour without judging the cup', () => {
+    const ctx = ctxFor(6);
+    const s = punchSim.init(ctx);
+    punchSim.step(s, [{ t: 'down' }], ctx);
+    for (let i = 0; i < 30; i++) punchSim.step(s, [], ctx);
+    punchSim.step(s, [{ t: 'cancel' }], ctx);
+    const level = s.cup.level;
+    for (let i = 0; i < 60; i++) punchSim.step(s, [], ctx);
+    expect(s.cup.level).toBe(level);
+    expect(s.verdict).toBe(null);
+    expect(cupReady(s)).toBe(true);
+    // the next press carries on pouring the same cup
+    punchSim.step(s, [{ t: 'down' }], ctx);
+    expect(s.cup.level).toBeGreaterThan(level);
+  });
+
+  it('the clock is a backstop: hidden until the last 10 s', () => {
+    const ctx = ctxFor(7);
+    const s = punchSim.init(ctx);
+    expect(punchSim.hud(s).timeLeft).toBe(null);
+    s.tick = s.end - 9 * 60;
+    expect(punchSim.hud(s).timeLeft).toBeCloseTo(9, 5);
   });
 
   it('a hold begun during the cup swap pours the moment the new cup is ready', () => {
