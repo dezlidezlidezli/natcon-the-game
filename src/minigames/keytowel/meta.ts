@@ -8,12 +8,12 @@ export const meta: MinigameMeta = {
   location: 'L5',
   seconds: 60,
   tutorial: {
-    body: 'Tap spots to find key AND towel.',
+    body: 'Remember where the key and towel are. Then find them.',
     controls: ['tap'],
   },
   moments: {
-    'both-returned': 'Handed back key AND towel',
-    'no-towel': 'Handed back the key without the towel',
+    'both-returned': 'Found key AND towel in a room',
+    'no-towel': 'Had the key but not the towel when the bus left',
     'bus-horn': 'The bus horn sounded',
   },
 };

@@ -1,25 +1,26 @@
 /**
- * X8 Key AND Towel: check-out morning at FedLiving. Pure and deterministic: no DOM, no three.js.
+ * X8 Key AND Towel: check-out morning at FedLiving, as a memory and tracking game. Pure and
+ * deterministic: no DOM, no three.js.
  *
- * One verb: TAP. Each room has five hiding spots; the key and the towel are in two of them. Tap a
- * spot and your delegate runs over and searches it. With both in hand, tap the FedLiving door to
- * hand them in. Three rooms before the 12:30 bus horn. Tapping the door with only the key gets
- * "Key's great. Where's the towel?" and costs two seconds.
+ * Each of five rooms: LOOK (the tidy room shows where the key and the towel are, among other
+ * things), DROP (your roommate bursts in and covers land on every spot), SWAP (the roommate shoves
+ * covered spots around, shell-game style), FETCH (tap the cover hiding the key and the one hiding
+ * the towel). Both found: the room is done and the next one starts. One verb: TAP.
  * Coordinates are stage pixels (STAGE_W x STAGE_H, origin top-left).
  */
 import type { MomentKey } from '../../sim/ids';
 import {
   STEP_HZ,
-  gradeFor,
   roundTicks,
   type DepositDock,
+  type Grade,
   type HudState,
   type MinigameContext,
   type MinigameResult,
   type MinigameSim,
 } from '../../sim/minigame';
 import { inRect, type Pt, type Rect } from '../../sim/geom';
-import { DEPOSIT_REASONS, KEYTOWEL_LINES, KEYTOWEL_SPOTS, MINIGAMES } from '../../data/content';
+import { DEPOSIT_REASONS, KEYTOWEL_LINES, MINIGAMES } from '../../data/content';
 
 // ---------------------------------------------------------------- inputs
 
@@ -30,66 +31,98 @@ export type KeytowelInput = { t: 'tap'; x: number; y: number };
 
 export const ROUND_SECONDS = 60;
 export const ROOMS = 5;
-/** Calm start: the first two rooms have three spots, the last two five. */
-export const SPOTS_BY_ROOM: readonly number[] = [3, 4, 5, 5, 5];
-const SLOTS_BY_COUNT: Record<number, number[]> = { 3: [2, 3, 4], 4: [0, 1, 2, 3], 5: [0, 1, 2, 3, 4] };
-export const WALK_SPEED = 340; // stage px per second
-export const RUMMAGE_SECONDS = 0.45;
-export const SWAP_SECONDS = 1.1;
+/** Per room (index 0..4). */
+export const SPOTS_BY_ROOM: readonly number[] = [3, 4, 5, 6, 6];
+export const LOOK_SECONDS: readonly number[] = [2.4, 2.1, 1.9, 1.7, 1.6];
+export const SWAPS_BY_ROOM: readonly number[] = [1, 2, 3, 4, 5];
+export const SWAP_SECONDS: readonly number[] = [0.7, 0.65, 0.55, 0.45, 0.4];
+export const SWAP_GAP_SECONDS = 0.3;
+export const DROP_SECONDS = 0.8;
+/** After the second find: the room is shown done, then the covers lift away. */
+export const CLEAR_SECONDS = 1.0;
 export const OUTRO_SECONDS = 1.2;
-export const FIND_POINTS = 75;
-export const HANDIN_POINTS = 150;
-export const TIME_POINTS_PER_SECOND = 8;
-/** Seconds to spare for [amended, carried, unanimous] once every room is handed in. */
-export const GRADE_BANDS: readonly [number, number, number] = [0, 16, 32];
-
-export type SpotId = (typeof KEYTOWEL_SPOTS)[number]['id'];
-/** 'door' is the hand-in door here and 'window' needs a wall, so neither is a hiding spot. */
-export const HIDING_SPOTS: readonly SpotId[] = KEYTOWEL_SPOTS.map((s) => s.id).filter((id) => id !== 'door' && id !== 'window');
+export const WRONG_PENALTY_SECONDS = 1.0;
+export const FIND_POINTS = 50;
+export const ROOM_POINTS = 100;
+export const TIME_POINTS_PER_SECOND = 5;
+/** 3 stars: at most this many wrong spots and at least STAR3_SPARE seconds left. */
+export const STAR3_WRONG = 1;
+export const STAR3_SPARE = 5;
+/** 2 stars: at most this many wrong spots. */
+export const STAR2_WRONG = 3;
 
 /** Layout (stage px). Exported so the view draws exactly what the sim hit-tests. */
 export const LAYOUT = {
-  /** Five slots: back left, back right, middle left, middle right, front centre. */
+  /** Six slots, two rows of three: 0 1 2 at the back, 3 4 5 at the front. */
   slots: [
-    { x: 6, y: 84, w: 54, h: 46 },
-    { x: 120, y: 84, w: 54, h: 46 },
-    { x: 6, y: 150, w: 54, h: 46 },
-    { x: 120, y: 150, w: 54, h: 46 },
-    { x: 63, y: 202, w: 54, h: 46 },
+    { x: 8, y: 92, w: 50, h: 48 },
+    { x: 65, y: 92, w: 50, h: 48 },
+    { x: 122, y: 92, w: 50, h: 48 },
+    { x: 8, y: 162, w: 50, h: 48 },
+    { x: 65, y: 162, w: 50, h: 48 },
+    { x: 122, y: 162, w: 50, h: 48 },
   ] as readonly Rect[],
-  /** The FedLiving door in the back wall (tap target, includes the floor marker in front). */
-  door: { x: 66, y: 44, w: 48, h: 50 } as Rect,
+  /** The door in the back wall the roommate bursts through. */
+  door: { x: 90, y: 76 } as Pt,
   /** Where the back wall meets the floor. */
   wallY: 72,
-  doorStand: { x: 90, y: 84 } as Pt,
-  start: { x: 90, y: 124 } as Pt,
-  hitPad: 4,
+  start: { x: 90, y: 248 } as Pt,
+  hitPad: 3,
+};
+/** Which slots a room with n spots uses. */
+export const SLOTS_BY_COUNT: Record<number, readonly number[]> = {
+  3: [0, 2, 4],
+  4: [0, 2, 3, 5],
+  5: [0, 2, 3, 4, 5],
+  6: [0, 1, 2, 3, 4, 5],
 };
 
-/** Where the delegate stands to search a slot. */
-export function standPoint(slot: number): Pt {
+export const slotCentre = (slot: number): Pt => {
   const r = LAYOUT.slots[slot] as Rect;
-  if (slot === 4) return { x: r.x + r.w + 8, y: r.y + r.h - 6 };
-  // side slots: stand on the inner side, by the front corner
-  const left = slot % 2 === 0;
-  return { x: left ? r.x + r.w + 6 : r.x - 6, y: r.y + r.h - 6 };
-}
+  return { x: r.x + r.w / 2, y: r.y + r.h / 2 };
+};
+/** Where you stand to reach under a cover: just in front of it. */
+export const reachPoint = (slot: number): Pt => {
+  const r = LAYOUT.slots[slot] as Rect;
+  return { x: r.x + r.w / 2, y: r.y + r.h + 12 };
+};
 
-export type Holds = 'key' | 'towel' | 'none';
+/** What can sit on a spot. 'pillow' is the towel-coloured decoy (room 5 only). */
+export type Item = 'key' | 'towel' | 'htv' | 'lanyards' | 'sock' | 'cup' | 'book' | 'flyers' | 'pillow';
+export const GAG_ITEMS: readonly Item[] = ['htv', 'lanyards', 'sock', 'cup', 'book', 'flyers'];
+/** 2-3 word popup when a cover is lifted. */
+export const GAG_TEXT: Record<Item, string> = {
+  key: 'Key!',
+  towel: 'Towel!',
+  htv: 'How-to-votes',
+  lanyards: 'Lanyard pile',
+  sock: 'One sock',
+  cup: 'A red cup',
+  book: 'Policy Book',
+  flyers: 'Just flyers',
+  pillow: 'A pillowcase',
+};
+export type Cover = 'doona' | 'bags' | 'pizza' | 'laundry';
+export const COVERS: readonly Cover[] = ['doona', 'bags', 'pizza', 'laundry'];
 
 export interface Spot {
-  id: SpotId;
+  item: Item;
+  cover: Cover;
   slot: number;
-  holds: Holds;
-  searched: boolean;
-  /** Tick the search finished (for the reveal animation), -1 before. */
-  searchedTick: number;
+  open: boolean;
+  /** Tick the cover was lifted, -1 before. */
+  openTick: number;
 }
 
-export type Phase = 'play' | 'swap' | 'outro' | 'done';
-/** Walk target: a slot index, DOOR, or NONE. */
-export const DOOR = 99;
-export const NONE = -1;
+/** One shove: the contents of slots a and b change places over [start, start + dur) ticks of the swap phase. */
+export interface Swap {
+  a: number;
+  b: number;
+  start: number;
+  dur: number;
+}
+
+export type Phase = 'look' | 'drop' | 'swap' | 'fetch' | 'clear' | 'outro' | 'done';
 
 export interface KeytowelState {
   faction: string;
@@ -100,32 +133,24 @@ export interface KeytowelState {
   penaltyTicks: number;
   room: number;
   roomsDone: number;
-  roomStartTick: number;
   spots: Spot[];
+  swaps: Swap[];
+  /** Swaps already applied this room. */
+  swapsDone: number;
   hasKey: boolean;
   hasTowel: boolean;
+  /** Your delegate: where they stand now, and where they came from (the view slides). */
   me: Pt;
-  target: number;
-  rummage: number;
-  /** Searches finished (the ghost-hand demo runs until the first one). */
-  searches: number;
-  /** Taps of any kind (the opening ghost hand goes after the first). */
+  meFrom: Pt;
+  meTick: number;
+  /** Taps on covers in fetch phases (the room-1 ghost hand goes after the first). */
   taps: number;
-  /** Tick of the last correct input (the ghost hand returns 4 s after it). */
-  lastGoodTick: number;
   wasted: number;
-  refusals: number;
   points: number;
   timeBonus: number;
-  /** Last tap (for popups and the speech bubble). */
+  /** Last tap (for popups). */
   ptr: Pt;
-  msg: string;
-  msgTicks: number;
-  /** FedLiving speech bubble. */
-  say: string;
-  sayTicks: number;
   horn: boolean;
-  keyOnlyAtHorn: boolean;
   allDone: boolean;
   finishTick: number;
   quipIndex: number;
@@ -134,68 +159,137 @@ export interface KeytowelState {
 }
 
 const COPY = MINIGAMES.keytowel;
-/** Decoy finds that could read as a success are reworded so they are clearly not the key or towel. */
-const JUNK_OVERRIDE: Partial<Record<SpotId, string>> = {
-  bed: 'A lanyard. Not a key.',
-  'policy-book': 'Your lanyard, under the Policy Book. Still no key.',
-};
-/** FedLiving's line when you bring only the key (bark B41, owner; also a lose quip). */
-const KEYTOWEL_LINES_KEY_ONLY = COPY.lose[2] as string;
+
+// ---------------------------------------------------------------- helpers
+
+export const lookTicks = (room: number): number => Math.round((LOOK_SECONDS[room] ?? 1.4) * STEP_HZ);
+export const DROP_TICKS = Math.round(DROP_SECONDS * STEP_HZ);
+export const CLEAR_TICKS = Math.round(CLEAR_SECONDS * STEP_HZ);
+/** Length of a room's swap phase in ticks (a short settle after the last shove). */
+export const swapPhaseTicks = (s: Readonly<KeytowelState>): number => s.swaps.reduce((m, w) => Math.max(m, w.start + w.dur), 0) + Math.round(0.3 * STEP_HZ);
+
+export const timeLeftTicks = (s: Readonly<KeytowelState>): number => Math.max(0, s.limitTicks - s.penaltyTicks - s.tick);
+
+export const spotIn = (s: Readonly<KeytowelState>, slot: number): Spot | undefined => s.spots.find((p) => p.slot === slot);
+export const slotOf = (s: Readonly<KeytowelState>, item: Item): number => s.spots.find((p) => p.item === item)?.slot ?? -1;
+
+/** The slot under a stage point (padded) that holds a spot, or -1. */
+export function slotAt(s: Readonly<KeytowelState>, p: Pt): number {
+  for (const sp of s.spots) if (inRect(p, LAYOUT.slots[sp.slot] as Rect, LAYOUT.hitPad)) return sp.slot;
+  return -1;
+}
+
+/** Items you still need in this room. */
+export const needed = (s: Readonly<KeytowelState>): Item[] => [...(s.hasKey ? [] : ['key' as const]), ...(s.hasTowel ? [] : ['towel' as const])];
+
+function moment(s: KeytowelState, ctx: MinigameContext, slug: string): void {
+  const key = `keytowel:${slug}` as MomentKey;
+  if (s.moments.includes(key)) return;
+  s.moments.push(key);
+  ctx.fx('moment', { key });
+}
+
+function dock(s: KeytowelState, id: string): void {
+  const r = DEPOSIT_REASONS.find((d) => d.id === id);
+  if (r && !s.docks.some((d) => d.reason === r.reason)) s.docks.push({ amount: r.amount, reason: r.reason });
+}
+
+function setPhase(s: KeytowelState, p: Phase): void {
+  s.phase = p;
+  s.phaseTick = 0;
+}
 
 // ---------------------------------------------------------------- set-up
 
+const swapped = (x: number, w: { a: number; b: number }): number => (x === w.a ? w.b : x === w.b ? w.a : x);
+
+/** Plan the room's shoves on the slots in use, tracking where the key and the towel go. */
+function planSwaps(room: number, slots: readonly number[], keyAt: number, towelAt: number, ctx: MinigameContext): Swap[] {
+  const n = SWAPS_BY_ROOM[room] ?? 1;
+  const dur = Math.round((SWAP_SECONDS[room] ?? 0.4) * STEP_HZ);
+  const gap = Math.round(SWAP_GAP_SECONDS * STEP_HZ);
+  const out: Swap[] = [];
+  let key = keyAt;
+  let towel = towelAt;
+  let t = 0;
+  for (let i = 0; i < n; i++) {
+    // Room 5: the second shove starts with the first (on other slots), so two run at once.
+    const prev = out[out.length - 1];
+    const overlap = room === ROOMS - 1 && i === 1 && prev !== undefined;
+    const free = overlap && prev ? slots.filter((x) => x !== prev.a && x !== prev.b) : slots;
+    // While two shoves overlap, positions are tracked as if the first had already landed.
+    let a = -1;
+    let b = -1;
+    for (let tries = 0; tries < 60; tries++) {
+      const pair = ctx.rng.shuffle(free).slice(0, 2);
+      a = pair[0] as number;
+      b = pair[1] as number;
+      const has = (x: number): boolean => x === a || x === b;
+      const tracked = has(key) || has(towel);
+      // Room 1 teaches: its one shove moves the key or the towel. Rooms 1-3: never key against towel.
+      if (room === 0 && !tracked) continue;
+      if (room <= 2 && has(key) && has(towel)) continue;
+      // Most shoves matter: from room 2, every other shove moves a tracked thing.
+      if (room > 0 && i % 2 === 0 && !tracked) continue;
+      break;
+    }
+    const w = { a, b, start: overlap && prev ? prev.start : t, dur };
+    out.push(w);
+    if (!overlap) t += dur + gap;
+    key = swapped(key, w);
+    towel = swapped(towel, w);
+  }
+  return out;
+}
+
 function buildRoom(s: KeytowelState, ctx: MinigameContext): void {
-  const n = SPOTS_BY_ROOM[s.room] ?? 5;
-  const slots = SLOTS_BY_COUNT[n] ?? [0, 1, 2, 3, 4];
-  const ids = ctx.rng.shuffle(HIDING_SPOTS).slice(0, n);
+  const n = SPOTS_BY_ROOM[s.room] ?? 6;
+  const slots = SLOTS_BY_COUNT[n] ?? (SLOTS_BY_COUNT[6] as readonly number[]);
   const order = ctx.rng.shuffle(slots);
-  const keyAt = order[0] as number;
-  const towelAt = order[1] as number;
-  s.spots = ids.map((id, i) => ({ slot: slots[i] as number, id })).map(({ id, slot }) => ({
-    id,
+  const gags = ctx.rng.shuffle(GAG_ITEMS);
+  // Rooms 1-2: every cover looks different. From room 3: identical covers, track by position.
+  const covers: Cover[] = s.room < 2 ? ctx.rng.shuffle(COVERS) : Array.from({ length: n }, () => COVERS[s.room % COVERS.length] as Cover);
+  const decoy = s.room === ROOMS - 1;
+  s.spots = order.map((slot, i) => ({
     slot,
-    holds: slot === keyAt ? 'key' : slot === towelAt ? 'towel' : 'none',
-    searched: false,
-    searchedTick: -1,
+    item: i === 0 ? 'key' : i === 1 ? 'towel' : decoy && i === 2 ? 'pillow' : (gags[i - 2] as Item),
+    cover: covers[i % covers.length] as Cover,
+    open: false,
+    openTick: -1,
   }));
+  s.swaps = planSwaps(s.room, slots, order[0] as number, order[1] as number, ctx);
+  s.swapsDone = 0;
   s.hasKey = false;
   s.hasTowel = false;
-  s.target = NONE;
-  s.rummage = 0;
-  s.roomStartTick = s.tick;
+  s.meFrom = { ...s.me };
+  s.me = { ...LAYOUT.start };
+  s.meTick = s.tick;
 }
 
 export function initKeytowel(ctx: MinigameContext): KeytowelState {
   const s: KeytowelState = {
     faction: ctx.faction,
-    phase: 'play',
+    phase: 'look',
     tick: 0,
     phaseTick: 0,
     limitTicks: roundTicks(ROUND_SECONDS, ctx.extraTime),
     penaltyTicks: 0,
     room: 0,
     roomsDone: 0,
-    roomStartTick: 0,
     spots: [],
+    swaps: [],
+    swapsDone: 0,
     hasKey: false,
     hasTowel: false,
     me: { ...LAYOUT.start },
-    target: NONE,
-    rummage: 0,
-    searches: 0,
+    meFrom: { ...LAYOUT.start },
+    meTick: 0,
     taps: 0,
-    lastGoodTick: 0,
     wasted: 0,
-    refusals: 0,
     points: 0,
     timeBonus: 0,
     ptr: { ...LAYOUT.start },
-    msg: '',
-    msgTicks: 0,
-    say: '',
-    sayTicks: 0,
     horn: false,
-    keyOnlyAtHorn: false,
     allDone: false,
     finishTick: 0,
     quipIndex: ctx.rng.int(0, 1000),
@@ -206,206 +300,148 @@ export function initKeytowel(ctx: MinigameContext): KeytowelState {
   return s;
 }
 
-// ---------------------------------------------------------------- helpers
-
-export const timeLeftTicks = (s: Readonly<KeytowelState>): number => Math.max(0, s.limitTicks - s.penaltyTicks - s.tick);
-
-function moment(s: KeytowelState, ctx: MinigameContext, slug: string): void {
-  const key = `keytowel:${slug}` as MomentKey;
-  if (s.moments.includes(key)) return;
-  s.moments.push(key);
-  ctx.fx('moment', { key });
-}
-
-function caption(s: KeytowelState, text: string, seconds = 2.2): void {
-  s.msg = text;
-  s.msgTicks = Math.round(seconds * STEP_HZ);
-}
-
-function dock(s: KeytowelState, id: string): void {
-  const r = DEPOSIT_REASONS.find((d) => d.id === id);
-  if (r && !s.docks.some((d) => d.reason === r.reason)) s.docks.push({ amount: r.amount, reason: r.reason });
-}
-
-/** The spot in a slot (rooms with three spots leave two slots empty). */
-export const spotIn = (s: Readonly<KeytowelState>, slot: number): Spot | undefined => s.spots.find((p) => p.slot === slot);
-
-/** The slot under a stage point (padded), or NONE. */
-export function slotAt(p: Pt): number {
-  for (let i = 0; i < LAYOUT.slots.length; i++) if (inRect(p, LAYOUT.slots[i] as Rect, LAYOUT.hitPad)) return i;
-  return NONE;
-}
-
-export const doorHit = (p: Pt): boolean => inRect(p, LAYOUT.door, LAYOUT.hitPad);
-
-function setPhase(s: KeytowelState, p: Phase): void {
-  s.phase = p;
-  s.phaseTick = 0;
-}
-
 // ---------------------------------------------------------------- step
 
 function onTap(s: KeytowelState, i: KeytowelInput, ctx: MinigameContext): void {
   const p = { x: i.x, y: i.y };
-  s.taps++;
-  const slot = slotAt(p);
-  if (slot !== NONE) {
-    s.ptr = p;
-    const spot = spotIn(s, slot);
-    if (!spot) {
-      s.ptr = p;
-      ctx.fx('stray', { x: p.x, y: p.y });
-      return;
-    }
-    if (spot.searched) {
-      ctx.fx('checked', { slot });
-      return;
-    }
-    if (s.target === slot) return;
-    s.lastGoodTick = s.tick;
-    // A new target cancels a rummage in progress (no penalty: you just walk off).
-    s.target = slot;
-    s.rummage = 0;
-    ctx.fx('tap', { slot });
-    return;
-  }
-  if (doorHit(p)) {
-    s.ptr = p;
-    if (s.hasKey && s.hasTowel) {
-      if (s.target !== DOOR) {
-        s.lastGoodTick = s.tick;
-        s.target = DOOR;
-        s.rummage = 0;
-        ctx.fx('tap', { door: true });
-      }
-      return;
-    }
-    // Refused at the counter: a joke and a hint, never a penalty (stray taps are free).
-    s.refusals++;
-    if (s.hasKey) {
-      s.say = KEYTOWEL_LINES_KEY_ONLY;
-      moment(s, ctx, 'no-towel');
-    } else s.say = s.hasTowel ? 'Towel AND key, please.' : 'Key AND towel, please.';
-    s.sayTicks = Math.round(2.2 * STEP_HZ);
-    ctx.fx('bad', { door: true, why: s.hasKey ? 'No towel!' : s.hasTowel ? 'No key!' : 'Need both!' });
-  }
-  // A stray floor tap: a wiggle and a hint, nothing else.
   s.ptr = p;
-  ctx.fx('stray', { x: p.x, y: p.y });
-}
-
-function reveal(s: KeytowelState, spot: Spot, ctx: MinigameContext): void {
-  spot.searched = true;
-  spot.searchedTick = s.tick;
-  s.searches++;
-  s.target = NONE;
-  s.rummage = 0;
-  const r = LAYOUT.slots[spot.slot] as Rect;
-  const at = { x: r.x + r.w / 2, y: r.y + 8, slot: spot.slot };
-  if (spot.holds === 'none') {
-    s.wasted++;
-    const junk = JUNK_OVERRIDE[spot.id] ?? KEYTOWEL_SPOTS.find((k) => k.id === spot.id)?.junk ?? '';
-    caption(s, junk, 1.8);
-    ctx.fx('nope', at);
+  const slot = slotAt(s, p);
+  if (slot < 0) return; // the floor: nothing happens, nothing is lost
+  const spot = spotIn(s, slot) as Spot;
+  s.taps++;
+  if (spot.open) {
+    ctx.fx('checked', { slot });
     return;
   }
-  const pts = FIND_POINTS;
-  s.points += pts;
-  if (spot.holds === 'key') s.hasKey = true;
-  else s.hasTowel = true;
-  ctx.fx('good', { ...at, pts, item: spot.holds });
+  spot.open = true;
+  spot.openTick = s.tick;
+  s.meFrom = { ...s.me };
+  s.me = reachPoint(slot);
+  s.meTick = s.tick;
+  const c = slotCentre(slot);
+  if (spot.item === 'key' || spot.item === 'towel') {
+    if (spot.item === 'key') s.hasKey = true;
+    else s.hasTowel = true;
+    s.points += FIND_POINTS;
+    ctx.fx('good', { x: c.x, y: c.y - 16, item: spot.item, slot });
+    if (s.hasKey && s.hasTowel) roomDone(s, ctx);
+    return;
+  }
+  s.wasted++;
+  s.penaltyTicks += Math.round(WRONG_PENALTY_SECONDS * STEP_HZ);
+  ctx.fx('nope', { x: c.x, y: c.y - 16, text: GAG_TEXT[spot.item], slot });
 }
 
-function handIn(s: KeytowelState, ctx: MinigameContext): void {
+function roomDone(s: KeytowelState, ctx: MinigameContext): void {
   s.roomsDone++;
-  s.points += HANDIN_POINTS;
-  s.target = NONE;
-  s.hasKey = false;
-  s.hasTowel = false;
+  s.points += ROOM_POINTS;
   moment(s, ctx, 'both-returned');
-  s.say = s.roomsDone >= ROOMS ? 'Every room. Deposit returned.' : 'Lovely. Next room.';
-  s.sayTicks = Math.round(1.6 * STEP_HZ);
-  ctx.fx('score', { pts: HANDIN_POINTS, room: s.roomsDone });
+  ctx.fx('score', { pts: ROOM_POINTS, room: s.roomsDone });
   if (s.roomsDone >= ROOMS) {
     s.allDone = true;
-    s.timeBonus = Math.round((timeLeftTicks(s) / STEP_HZ) * TIME_POINTS_PER_SECOND);
     s.finishTick = s.tick;
-    caption(s, 'Key AND towel. Every room. On the bus.', 3);
+    s.timeBonus = Math.round((timeLeftTicks(s) / STEP_HZ) * TIME_POINTS_PER_SECOND);
     setPhase(s, 'outro');
     ctx.fx('win');
-  } else {
-    // Swap the room now, so the "Room N" title only ever shows over the new room.
-    s.room++;
-    buildRoom(s, ctx);
-    s.me = { ...LAYOUT.doorStand };
-    s.lastGoodTick = s.tick;
-    setPhase(s, 'swap');
-  }
+  } else setPhase(s, 'clear');
 }
 
 function horn(s: KeytowelState, ctx: MinigameContext): void {
   s.horn = true;
-  s.keyOnlyAtHorn = s.hasKey && !s.hasTowel;
   s.finishTick = s.tick;
-  s.target = NONE;
   moment(s, ctx, 'bus-horn');
   dock(s, 'missed-bus');
-  if (s.keyOnlyAtHorn) {
+  if (s.hasKey && !s.hasTowel) {
     moment(s, ctx, 'no-towel');
     dock(s, 'no-towel');
-  }
-  caption(s, KEYTOWEL_LINES.horn, 3);
-  ctx.fx('horn');
+  } else if (s.hasTowel && !s.hasKey) dock(s, 'no-key');
+  ctx.fx('horn', { text: KEYTOWEL_LINES.horn });
   ctx.fx('lose');
   setPhase(s, 'outro');
 }
 
-function walk(s: KeytowelState, to: Pt): boolean {
-  const dx = to.x - s.me.x;
-  const dy = to.y - s.me.y;
-  const d = Math.hypot(dx, dy);
-  const stepPx = WALK_SPEED / STEP_HZ;
-  if (d <= stepPx) {
-    s.me.x = to.x;
-    s.me.y = to.y;
-    return true;
+function applyDueSwaps(s: KeytowelState): void {
+  while (s.swapsDone < s.swaps.length) {
+    const w = s.swaps[s.swapsDone] as Swap;
+    if (s.phaseTick < w.start + w.dur) break;
+    const pa = spotIn(s, w.a);
+    const pb = spotIn(s, w.b);
+    if (pa) pa.slot = w.b;
+    if (pb) pb.slot = w.a;
+    s.swapsDone++;
   }
-  s.me.x += (dx / d) * stepPx;
-  s.me.y += (dy / d) * stepPx;
-  return false;
+}
+
+/** How far a shoved cover bows out from the straight line (stage px): the two pass side by side. */
+export const SWAP_ARC = 16;
+const smooth = (k: number): number => k * k * (3 - 2 * k);
+
+/**
+ * Where a spot's cover is on the stage right now (pure, shared by the view and the tests): at its
+ * slot, or part-way along a shove's arc. `moving` is the shove's progress 0..1, or -1 when still.
+ */
+export function coverPos(s: Readonly<KeytowelState>, sp: Readonly<Spot>, tickOffset = 0): { x: number; y: number; moving: number } {
+  const home = slotCentre(sp.slot);
+  if (s.phase !== 'swap') return { ...home, moving: -1 };
+  const t = s.phaseTick + tickOffset;
+  for (let i = s.swapsDone; i < s.swaps.length; i++) {
+    const w = s.swaps[i] as Swap;
+    // A shove not yet applied in the sim holds at its end, so a cover never jumps back.
+    if (t < w.start) continue;
+    if (sp.slot !== w.a && sp.slot !== w.b) continue;
+    const from = home;
+    const to = slotCentre(sp.slot === w.a ? w.b : w.a);
+    const k = smooth(Math.min(1, (t - w.start) / w.dur));
+    const dx = to.x - from.x;
+    const dy = to.y - from.y;
+    const len = Math.hypot(dx, dy) || 1;
+    const bow = Math.sin(Math.PI * k) * SWAP_ARC;
+    return { x: from.x + dx * k + (-dy / len) * bow, y: from.y + dy * k + (dx / len) * bow, moving: k };
+  }
+  return { ...home, moving: -1 };
 }
 
 export function stepKeytowel(s: KeytowelState, inputs: readonly KeytowelInput[], ctx: MinigameContext): void {
   if (s.phase === 'done') return;
-  if (s.phase === 'play') for (const i of inputs) if (i && i.t === 'tap') onTap(s, i, ctx);
+  for (const i of inputs) if (i && i.t === 'tap' && s.phase === 'fetch') onTap(s, i, ctx);
 
-  if (s.phase === 'play') {
-    if (s.target === DOOR) {
-      if (walk(s, LAYOUT.doorStand)) handIn(s, ctx);
-    } else if (s.target !== NONE) {
-      const spot = spotIn(s, s.target) as Spot;
-      if (walk(s, standPoint(s.target))) {
-        if (s.rummage === 0) ctx.fx('rummage', { slot: s.target });
-        s.rummage++;
-        if (s.rummage >= Math.round(RUMMAGE_SECONDS * STEP_HZ)) reveal(s, spot, ctx);
+  switch (s.phase) {
+    case 'look':
+      if (s.phaseTick >= lookTicks(s.room)) {
+        setPhase(s, 'drop');
+        ctx.fx('burst', { room: s.room });
       }
-    }
-  } else if (s.phase === 'swap') {
-    if (s.phaseTick >= Math.round(SWAP_SECONDS * STEP_HZ)) {
-      setPhase(s, 'play');
-    }
-  } else if (s.phase === 'outro') {
-    if (s.phaseTick >= Math.round(OUTRO_SECONDS * STEP_HZ)) {
-      setPhase(s, 'done');
-      return;
-    }
+      break;
+    case 'drop':
+      if (s.phaseTick >= DROP_TICKS) setPhase(s, 'swap');
+      break;
+    case 'swap':
+      applyDueSwaps(s);
+      if (s.swapsDone >= s.swaps.length && s.phaseTick >= swapPhaseTicks(s)) {
+        setPhase(s, 'fetch');
+        ctx.fx('fetch', { room: s.room });
+      }
+      break;
+    case 'clear':
+      if (s.phaseTick >= CLEAR_TICKS) {
+        s.room++;
+        buildRoom(s, ctx);
+        setPhase(s, 'look');
+      }
+      break;
+    case 'outro':
+      if (s.phaseTick >= Math.round(OUTRO_SECONDS * STEP_HZ)) {
+        setPhase(s, 'done');
+        return;
+      }
+      break;
+    default:
+      break;
   }
 
   s.tick++;
   s.phaseTick++;
-  if (s.msgTicks > 0) s.msgTicks--;
-  if (s.sayTicks > 0) s.sayTicks--;
-  if ((s.phase === 'play' || s.phase === 'swap') && timeLeftTicks(s) <= 0) horn(s, ctx);
+  if (s.phase !== 'outro' && !s.allDone && timeLeftTicks(s) <= 0) horn(s, ctx);
 }
 
 // ---------------------------------------------------------------- scoring
@@ -414,29 +450,33 @@ export function liveScore(s: Readonly<KeytowelState>): number {
   return Math.max(0, Math.round(s.points + s.timeBonus));
 }
 
-const fmt = (sec: number): string => `${Math.floor(sec / 60)}:${String(Math.floor(sec % 60)).padStart(2, '0')}`;
-
 /** Win quips that are always true (some pool lines name a specific spot or a second towel). */
 const WIN_QUIPS = [0, 1, 2, 4, 5, 7].map((i) => COPY.win[i] as string);
 
+/** Finishing is a pass; stars come from wrong spots (and a little time to spare for 3). */
+export function gradeKeytowel(wrong: number, spareSeconds: number): Grade {
+  if (wrong <= STAR3_WRONG && spareSeconds >= STAR3_SPARE) return 'unanimous';
+  if (wrong <= STAR2_WRONG) return 'carried';
+  return 'amended';
+}
+
 export function resultKeytowel(s: Readonly<KeytowelState>): MinigameResult {
   const score = liveScore(s);
-  const spare = s.allDone ? timeLeftTicks({ ...s, tick: s.finishTick }) / STEP_HZ : 0;
-  const stats = [{ label: 'Rooms done', value: `${s.roomsDone} of ${ROOMS}` }];
-  if (spare >= 1) stats.push({ label: 'Time to spare', value: fmt(spare) });
-  stats.push({ label: 'Wrong spots', value: String(s.wasted) });
+  const stats = [
+    { label: 'Rooms done', value: `${s.roomsDone} of ${ROOMS}` },
+    { label: 'Wrong spots', value: String(s.wasted) },
+  ];
   const base = { score, stats, moments: [...s.moments], depositDocks: [...s.docks] };
   if (s.allDone) {
-    // Finishing is always a pass; the stars come from the time to spare.
-    const grade = gradeFor(Math.floor(spare), GRADE_BANDS);
-    return { ...base, grade, quip: WIN_QUIPS[s.quipIndex % WIN_QUIPS.length] as string };
+    const spare = timeLeftTicks({ ...s, tick: s.finishTick }) / STEP_HZ;
+    return { ...base, grade: gradeKeytowel(s.wasted, spare), quip: WIN_QUIPS[s.quipIndex % WIN_QUIPS.length] as string };
   }
-  // Not every room handed in: the bus left. One plain line, no joke label.
   return { ...base, grade: 'lapsed', quip: `The bus left. ${s.roomsDone} of ${ROOMS} rooms done.` };
 }
 
 export function hudKeytowel(s: Readonly<KeytowelState>): HudState {
-  return { timeLeft: (s.allDone ? timeLeftTicks({ ...s, tick: s.finishTick }) : timeLeftTicks(s)) / STEP_HZ, score: liveScore(s) };
+  const left = s.allDone || s.horn ? timeLeftTicks({ ...s, tick: s.finishTick }) : timeLeftTicks(s);
+  return { timeLeft: left / STEP_HZ, score: liveScore(s) };
 }
 
 export const keytowelSim: MinigameSim<KeytowelState, KeytowelInput> = {

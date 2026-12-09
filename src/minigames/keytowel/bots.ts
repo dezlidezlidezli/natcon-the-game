@@ -1,43 +1,52 @@
 /**
  * Scripted players for headless tests and the `&autoplay=<name>` harness flag.
- * A bot sees the state and returns this step's inputs. Human-paced: one tap when idle.
+ * A bot sees the state and returns this step's inputs. Bots only ever tap in the fetch phase.
  */
 import type { Bot } from '../../sim/minigame';
 import type { Rect } from '../../sim/geom';
-import { LAYOUT, NONE, type KeytowelInput, type KeytowelState } from './sim';
+import { LAYOUT, needed, slotOf, type KeytowelInput, type KeytowelState } from './sim';
 
 type B = Bot<KeytowelState, KeytowelInput>;
-const PACE = 10; // steps between decisions
-const HUMAN_PACE = 30; // half a second to look and decide
 
-const tapRect = (r: Rect): KeytowelInput[] => [{ t: 'tap', x: r.x + r.w / 2, y: r.y + r.h / 2 }];
-const tapSlot = (slot: number): KeytowelInput[] => tapRect(LAYOUT.slots[slot] as Rect);
-const busy = (s: Readonly<KeytowelState>): boolean => s.phase !== 'play' || s.target !== NONE;
+const tapSlot = (slot: number): KeytowelInput[] => {
+  const r = LAYOUT.slots[slot] as Rect;
+  return [{ t: 'tap', x: r.x + r.w / 2, y: r.y + r.h / 2 }];
+};
+const ready = (s: Readonly<KeytowelState>, pace: number): boolean => s.phase === 'fetch' && s.phaseTick >= pace && s.phaseTick % pace === 0;
+const closedWrong = (s: Readonly<KeytowelState>): number[] => s.spots.filter((p) => !p.open && p.item !== 'key' && p.item !== 'towel').map((p) => p.slot);
 
-/** Knows where things are (a delegate who unpacked carefully): key, towel, door. */
+/** Perfect memory and tracking, at a quick human pace (0.6 s a tap). */
 export const win: B = (s, _rng, tick) => {
-  if (tick % PACE !== 0 || busy(s)) return [];
-  if (s.hasKey && s.hasTowel) return tapRect(LAYOUT.door);
-  const next = s.spots.find((sp) => !sp.searched && sp.holds !== 'none' && !(sp.holds === 'key' ? s.hasKey : s.hasTowel));
-  return next ? tapSlot(next.slot) : [];
+  if (!ready(s, 36) || tick < 0) return [];
+  const want = needed(s)[0];
+  return want ? tapSlot(slotOf(s, want)) : [];
 };
 
-/** Plays fair: searches spots in a random order, hands in when it has both. */
-export const fair: B = (s, rng, tick) => {
-  if (tick % HUMAN_PACE !== 0 || busy(s)) return [];
-  if (s.hasKey && s.hasTowel) return tapRect(LAYOUT.door);
-  const left = s.spots.filter((sp) => !sp.searched);
-  return left.length ? tapSlot(rng.pick(left).slot) : [];
+/** How likely a careful first-timer loses track, per room (more shoves, same covers later). */
+const SLIP = [0.05, 0.12, 0.22, 0.32, 0.4];
+/** A careful first-timer: 1.1 s a tap, and sometimes lifts a wrong cover first. */
+export const careful: B = (s, rng) => {
+  if (!ready(s, 66)) return [];
+  const want = needed(s)[0];
+  if (!want) return [];
+  const wrong = closedWrong(s);
+  if (wrong.length && rng.next() < (SLIP[s.room] ?? 0.4)) return tapSlot(rng.pick(wrong));
+  return tapSlot(slotOf(s, want));
 };
 
-/** Finds the key, then keeps pestering FedLiving without the towel. Lapses on the horn. */
-export const fail: B = (s, _rng, tick) => {
-  if (tick % 45 !== 0 || busy(s)) return [];
-  if (!s.hasKey) {
-    const k = s.spots.find((sp) => sp.holds === 'key');
-    return k ? tapSlot(k.slot) : [];
-  }
-  return tapRect(LAYOUT.door);
+/** Pure guessing: lifts random closed covers (0.6 s a tap). */
+export const guess: B = (s, rng) => {
+  if (!ready(s, 36)) return [];
+  const closed = s.spots.filter((p) => !p.open);
+  return closed.length ? tapSlot(rng.pick(closed).slot) : [];
+};
+/** The old name for a fair player: kept for the autoplay harness. */
+export const fair = careful;
+
+/** Finds the key in room 1, then stands there. Lapses on the horn without the towel. */
+export const fail: B = (s) => {
+  if (!ready(s, 45) || s.hasKey) return [];
+  return tapSlot(slotOf(s, 'key'));
 };
 
 /** Does nothing at all. */
@@ -46,4 +55,4 @@ export const idle: B = () => [];
 /** Random taps anywhere. Used to check the sim never throws or hangs. */
 export const chaos: B = (_s, rng, tick) => (tick % 7 === 0 ? [{ t: 'tap', x: rng.range(-10, 190), y: rng.range(-10, 298) }] : []);
 
-export const bots = { win, fair, fail, idle, chaos };
+export const bots = { win, careful, fair, guess, fail, idle, chaos };
