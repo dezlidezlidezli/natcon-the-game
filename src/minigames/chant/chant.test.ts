@@ -3,7 +3,7 @@ import { contractProblems, runHeadless } from '../../sim/headless';
 import { FACTION_IDS } from '../../sim/ids';
 import { CHANT_LINES } from '../../data/content/minigames';
 import {
-  CHANTS, CHUNKS, TILE_EXIT, FREE_STRAYS, GOOD_MS, LEAD_TICKS, QUARTER_CHANTS, STEPS, chantSim, chantsFor, net, share, stars,
+  CHANTS, CHUNKS, TILE_EXIT, listening, FREE_STRAYS, GOOD_MS, LEAD_TICKS, QUARTER_CHANTS, STEPS, chantSim, chantsFor, net, share, stars,
   type ChantId, type ChantState,
 } from './sim';
 import { bots } from './bots';
@@ -51,6 +51,7 @@ describe('chant sim', () => {
             expect(gap, `${faction} ${seed} word ${i}`).toBeGreaterThanOrEqual(minGap);
             expect(ms(gap)).toBeGreaterThan(2 * GOOD_MS + 100); // windows never touch
             if (n.chant === 0) expect(ms(gap)).toBeGreaterThanOrEqual(1100);
+            expect(ms(gap)).toBeGreaterThanOrEqual(445);
           }
         }
       }
@@ -102,12 +103,57 @@ describe('chant sim', () => {
     const run = runHeadless(chantSim, {
       seed: 2,
       faction: 'unity',
-      // three taps in the first call (no word of yours for seconds), then perfect play
-      bot: (s) => ([200, 230, 260].includes(s.tick) ? TAP : bots.perfect(s, undefined as never, s.tick)),
+      // three taps in the first hand-over beat (lane is yours, no word near), then perfect play
+      bot: (s) => {
+        const h = s.chants[0]!.hand;
+        return [h + 4, h + 12, h + 20].includes(s.tick) ? TAP : bots.perfect(s, undefined as never, s.tick);
+      },
     });
     expect(run.state.strays).toBe(3);
     expect(net(run.state)).toBe(run.state.notes.length - (3 - FREE_STRAYS));
     expect(stars(run.state)).toBe(3);
+  });
+
+  it('taps during the demo and the rival call do nothing at all', () => {
+    for (const faction of FACTION_IDS) {
+      const run = runHeadless(chantSim, { seed: 6, faction, bot: (s) => (listening(s, s.tick) ? TAP : []) });
+      expect(run.state.taps).toBe(0);
+      expect(run.state.strays).toBe(0);
+      expect(run.result.score).toBe(0);
+      expect(run.state.lastInert).toBeGreaterThan(0);
+    }
+  });
+
+  it('hand-over: an empty beat after each call, then the first word slides the whole track', () => {
+    for (const faction of FACTION_IDS) {
+      for (let seed = 1; seed <= 8; seed++) {
+        const { state } = runHeadless(chantSim, { seed, faction, bot: bots.idle });
+        for (const ch of state.chants) {
+          const first = state.notes[ch.first]!;
+          expect(first.tick - ch.hand).toBeGreaterThanOrEqual(Math.max(ch.tpb, LEAD_TICKS));
+          expect(ms(first.tick - ch.hand)).toBeGreaterThanOrEqual(1600);
+          for (const n of state.notes) expect(n.tick < ch.tick || n.tick >= ch.hand + ch.tpb).toBe(true);
+          // nothing still for over 2 s in a call: a word pops at least every 2 s, or the call ends
+          const pops = [...ch.calls.map((c) => c.tick), ch.hand];
+          for (let i = 1; i < pops.length; i++) expect(ms(pops[i]! - pops[i - 1]!)).toBeLessThanOrEqual(2000);
+        }
+        // half-beat chunks only in the last chant
+        for (const n of state.notes) if (n.chant < CHANTS - 1) expect((n.tick - state.chants[n.chant]!.resp) % state.chants[n.chant]!.tpb).toBe(0);
+      }
+    }
+  });
+
+  it('the "On the beat" count equals the Perfect/Good popups shown; mashers see strays first', () => {
+    for (const name of ['human', 'sloppy', 'masher', 'half'] as const) {
+      const run = runHeadless(chantSim, { seed: 5, faction: 'left', bot: bots[name] });
+      const popups = run.fx.filter(([, n]) => n === 'hit').length;
+      expect(run.result.stats?.find((x) => x.label === 'On the beat')?.value).toBe(`${popups} of ${run.state.notes.length}`);
+      expect(run.result.stats!.length).toBeLessThanOrEqual(3);
+      if (run.state.strays > popups) {
+        expect(run.result.stats![0]!.label).toBe('Stray taps');
+        expect(run.result.quip).toBe('Drowned out by your own tapping.');
+      }
+    }
   });
 
   it('doing nothing scores 0 and lapses', () => {

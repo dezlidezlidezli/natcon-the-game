@@ -16,7 +16,7 @@ import {
 } from '../../view/render';
 import { noise, tone } from '../../audio/index';
 import {
-  CHANTS, DEMO_TICK, LEAD_IN, LEAD_TICKS, TILE_EXIT, CHUNKS, chantAt, factionTag, share,
+  CHANTS, DEMO_TICK, LEAD_IN, LEAD_TICKS, TILE_EXIT, chantAt, factionTag, share,
   type Chant, type ChantInput, type ChantState, type Note,
 } from './sim';
 
@@ -148,14 +148,6 @@ function buildScene(faction: FactionId, rivalF: FactionId, look: ViewHost['look'
   return { scene, camera, me, mates, rivals, chair, trees };
 }
 
-/** Display text of a line from its chunks ("Stu-", "-dent" -> "Student"). */
-function pieces(chunks: readonly string[]): { text: string; gap: boolean }[] {
-  return chunks.map((c, i) => {
-    const nx = chunks[i + 1];
-    return { text: c.replace(/-/g, ''), gap: !c.endsWith('-') && !(nx?.startsWith('-') ?? false) };
-  });
-}
-
 function tri(ctx: Ctx, x: number, y: number, dir: number, c: string): void {
   // a small solid arrow, 4 px tall, pointing dir (+1 right, -1 left)
   for (let i = 0; i < 4; i++) fill(ctx, dir > 0 ? x + i : x - i, y - 3 + i, 1, 7 - 2 * i, c);
@@ -205,7 +197,7 @@ export function createChantView(host: ViewHost): MinigameView<ChantState, ChantI
   /** 0..1: how recently the current call chunk was spoken (the rival bloc, or the chair). */
   function callPulse(s: ChantState, now: number): { p: number; chair: boolean } {
     const ch = s.chants[chantAt(s, now)];
-    if (!ch || now < ch.tick || now >= ch.resp) return { p: 0, chair: false };
+    if (!ch || now < ch.tick || now >= ch.hand) return { p: 0, chair: false };
     let p = 0;
     for (const c of ch.calls) if (now >= c.tick) p = Math.max(p, 1 - (now - c.tick) / 14);
     return { p: Math.max(0, p), chair: ch.bonus };
@@ -274,45 +266,55 @@ export function createChantView(host: ViewHost): MinigameView<ChantState, ChantI
     }
   }
 
-  /** The call line: what the rival bloc (or the chair) is chanting, then your answer. */
-  function callLine(ctx: Ctx, s: ChantState, now: number): void {
+  /** Their turn: each word of the call pops above the rival bloc on its beat, in their colour. */
+  function callPop(ctx: Ctx, s: ChantState, now: number): void {
     if (now < LEAD_IN || s.finished) return;
     const ch = s.chants[chantAt(s, now)] as Chant;
-    const theirs = now < ch.resp;
-    const tag = theirs ? (ch.bonus ? 'CHAIR' : factionTag(s.rivalFaction)) : 'YOU';
-    const chunks = theirs ? (ch.bonus ? ['Motion', '4.67.'] : CHUNKS[ch.rival!]) : CHUNKS[ch.mine];
-    const ps = pieces(chunks);
-    const sp = 4;
-    const textW = ps.reduce((a, p) => a + textWidth(p.text) + (p.gap ? sp : 0), 0);
-    const tagW = textWidth(tag) + 6;
-    const w = tagW + 4 + textW + 6;
-    const x = Math.round((STAGE_W - w) / 2);
-    const tagC = theirs ? (ch.bonus ? PAL.ui.chip : PAL.metal[1]) : LOOKS[s.faction].tag?.bg ?? PAL.you[1];
-    panel(ctx, { x, y: CALL_Y, w, h: 15 }, PAL.paper, { hi: PAL.path[3], lo: PAL.path[1] });
-    panel(ctx, { x: x + 2, y: CALL_Y + 2, w: tagW, h: 11 }, tagC);
-    drawText(ctx, tag, x + 5, CALL_Y + 4, PAL.paper, { outline: INK });
-    // Their words light up as they are said; yours light up as you hit them.
-    let tx = x + 2 + tagW + 4;
-    const lit = (k: number): boolean => {
-      if (theirs) return now >= (ch.calls[k]?.tick ?? Infinity);
-      for (let i = ch.first; i < ch.first + ch.count; i++) {
-        const n = s.notes[i] as Note;
-        if ((i - ch.first) % chunks.length === k && (n.res === 1 || n.res === 2)) return true;
-      }
-      return false;
-    };
-    ps.forEach((p, k) => {
-      drawText(ctx, p.text, tx, CALL_Y + 4, lit(k) ? INK : PAL.metal[1]);
-      tx += textWidth(p.text) + (p.gap ? sp : 0);
+    if (now < ch.tick || now >= ch.hand) return;
+    let k = -1;
+    ch.calls.forEach((c, i) => {
+      if (now >= c.tick) k = i;
     });
+    if (k < 0) return;
+    const text = (ch.calls[k] as { text: string }).text.replace(/-/g, '');
+    const who = ch.bonus ? 'CHAIR' : factionTag(s.rivalFaction);
+    const age = now - (ch.calls[k] as { tick: number }).tick;
+    const lift = host.settings.reduceMotion ? 0 : Math.max(0, 2 - Math.floor(age / 3));
+    const w = Math.max(textWidth(text) * 2, textWidth(who)) + 12;
+    const x = Math.round((STAGE_W - w) / 2) + (ch.bonus ? 40 : 0);
+    const y = CALL_Y + lift;
+    panel(ctx, { x, y, w, h: 30 }, rivalColour(s, ch.bonus), { hi: PAL.ui.chipHi });
+    drawText(ctx, who, x + 6, y + 3, PAL.paper);
+    drawText(ctx, text, x + Math.round((w - textWidth(text) * 2) / 2), y + 13, PAL.paper, { outline: INK, scale: 2 });
+  }
+
+  function rivalColour(s: ChantState, chair = false): string {
+    return chair ? PAL.ui.chip : LOOKS[s.rivalFaction].tag?.bg ?? PAL.metal[1];
   }
 
   function lane(ctx: Ctx, s: ChantState, now: number, ringX: number, dir: number): void {
     const reduce = host.settings.reduceMotion;
+    // Whose turn, ON the lane: tinted in their colour with THEM during the call (nothing travels
+    // and taps do nothing), in yours with YOU from the hand-over on.
+    const ci = chantAt(s, now);
+    const cur = s.chants[ci] as Chant | undefined;
+    const theirs = !!cur && now >= LEAD_IN && now >= cur.tick && now < cur.hand && !s.finished;
+    const tint = theirs ? rivalColour(s, cur!.bonus) : LOOKS[s.faction].tag?.bg ?? PAL.you[1];
     ctx.fillStyle = PAL.ui.shade;
     ctx.fillRect(-60, LANE_Y, STAGE_W + 120, LANE_H);
+    ctx.globalAlpha = 0.45;
+    ctx.fillStyle = tint;
+    ctx.fillRect(-60, LANE_Y, STAGE_W + 120, LANE_H);
+    ctx.globalAlpha = 1;
     fill(ctx, -60, LANE_Y - 1, STAGE_W + 120, 1, INK);
     fill(ctx, -60, LANE_Y + LANE_H, STAGE_W + 120, 1, INK);
+    if (now >= LEAD_IN && !s.finished) {
+      const label = theirs ? (cur!.bonus ? 'CHAIR' : 'THEM') : 'YOU';
+      const bw = textWidth(label) + 8;
+      const bx = dir > 0 ? STAGE_W - bw - 4 : 4;
+      panel(ctx, { x: bx, y: LANE_Y - 12, w: bw, h: 12 }, tint, { hi: PAL.ui.chipHi });
+      drawText(ctx, label, bx + 4, LANE_Y - 9, PAL.paper, { outline: INK });
+    }
     const xAt = (tick: number): number => Math.round(ringX + dir * (tick - now) * SPEED);
     // Beat marks slide with the words: every beat of the round, so the grid is always visible.
     for (const bt of s.beats) {
@@ -325,12 +327,17 @@ export function createChantView(host: ViewHost): MinigameView<ChantState, ChantI
     let since = 999;
     for (const bt of s.beats) if (bt <= now && now - bt < since) since = now - bt;
     if (now < LEAD_IN && DEMO_TICK <= now) since = Math.min(since, now - DEMO_TICK);
-    const beatP = since < 10 ? 1 - since / 10 : 0;
-    const swell = reduce ? 0 : Math.round(2 * beatP);
+    const beatP = since < 18 ? 1 - since / 18 : 0;
+    const swell = reduce ? 0 : Math.round(3 * beatP);
     const age = now - s.lastTap;
     const hitNow = age >= 0 && age < 10 && s.lastHitTick === s.lastTap;
     const strayNow = age >= 0 && age < 10 && s.lastStrayTick === s.lastTap;
     const R = RING_R + swell;
+    const wob = now - s.lastInert;
+    if (wob >= 0 && wob < 12) {
+      ringX += reduce ? 0 : wob % 6 < 3 ? 1 : -1;
+      drawText(ctx, 'listen', ringX - (textWidth('listen') >> 1), LANE_Y + LANE_H + 3, PAL.paper, { outline: INK });
+    }
     disc(ctx, ringX, LANE_MID, R - 2, hitNow ? PAL.marker[1] : beatP > 0.4 ? PAL.ui.chipHi : PAL.ui.chip);
     ring(ctx, ringX, LANE_MID, R, INK, 1);
     ring(ctx, ringX, LANE_MID, R - 1, strayNow ? PAL.flyer[0] : PAL.marker[1], 2);
@@ -349,6 +356,7 @@ export function createChantView(host: ViewHost): MinigameView<ChantState, ChantI
     const drawn: { n: Note; label: string; x: number; look: 'idle' | 'next' | 'hit' | 'missed'; dy: number }[] = [];
     for (let i = lo; i < hi; i++) {
       const n = s.notes[i] as Note;
+      if (now < (s.chants[n.chant] as Chant).hand) continue; // nothing travels during their call
       const a = now - n.at;
       if (n.res === 1 || n.res === 2) {
         if (a < 14) drawn.push({ n, label: n.text, x: ringX, look: 'hit', dy: -Math.min(3, Math.round(a / 3)) });
@@ -492,7 +500,7 @@ export function createChantView(host: ViewHost): MinigameView<ChantState, ChantI
       if (s.tick > 0 && !s.finished) {
         guide(ctx);
         pips(ctx, s, now);
-        callLine(ctx, s, now);
+        callPop(ctx, s, now);
       }
       lane(ctx, s, now, ringX, dir);
       verdict(ctx, s, now, ringX, dir);

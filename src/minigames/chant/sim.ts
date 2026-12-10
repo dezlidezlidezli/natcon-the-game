@@ -2,11 +2,11 @@
  * X4 Chant-off: one verb, tap on the beat.
  *
  * Call and response. A steady beat runs the whole round (the ring pulses on every beat, and the
- * procedural "beat" cue ticks on the empty ones). Each of the four chants is 12 beats: the rival
- * bloc chants its line for 4 beats (you watch), then you answer with your bloc's line for 8 beats.
- * Your line arrives as one word tile per syllable chunk, always ON the beat grid, sliding into the
- * ring; tap as a tile meets it. The first two chants are quarter notes only and slow; the last two
- * use each chant's own half-beat rhythm and a quicker beat.
+ * procedural "beat" cue ticks on the empty ones). Each of the four chants: the rival bloc chants
+ * its line (2-3 beats; their words pop above them, your lane is tinted THEM, nothing travels in it
+ * and taps do nothing), then the lane hands over to YOU and your line arrives as one word tile per
+ * syllable chunk, always ON the beat grid, after its full approach. The first three chants are
+ * quarter notes only; the last uses each chant's half-beat rhythm (never under 0.45 s).
  *
  * Fairness: the first tap within CLAIM_MS before a pending word claims it (a hit inside GOOD_MS,
  * else "Too early" and that word is spent: one tap never serves two words, so mashing cannot pay).
@@ -34,13 +34,16 @@ export const LEAD_IN = 130;
 export const DEMO_TICK = 100;
 /** Chants per round. */
 export const CHANTS = 4;
-/** Beats per chant: 4 for the rival's call, 8 for your answer. */
-export const CALL_BEATS = 4;
+/** A line repeats every this many half-beats in your answer. */
 export const RESP_BEATS = 8;
-/** Ticks per beat for each chant (1.13 s, 1.07 s, 0.9 s, 0.8 s). */
-export const TEMPO = [68, 64, 54, 48] as const;
-/** Chants before this index are quarter notes only (and never more than two words on the track). */
-export const QUARTER_CHANTS = 2;
+/** Empty beats at least between the rival's call and your first word (the hand-over). */
+export const HAND_BEATS = 1;
+/** Ticks per beat for each chant (1.13 s, 1.03 s, 0.93 s, 0.9 s). */
+export const TEMPO = [68, 62, 56, 54] as const;
+/** Chants before this index are quarter notes only; the last uses half-beat chunks (>= 0.45 s). */
+export const QUARTER_CHANTS = 3;
+/** The round is at least this long (the shared contract). */
+export const MIN_SECONDS = 45;
 /** Lead time a word is visible on the track before it meets the ring. */
 export const LEAD_MS = 1700;
 /** Windows (ms) around a word. */
@@ -145,7 +148,9 @@ export interface Chant {
   tick: number;
   /** Ticks per beat. */
   tpb: number;
-  /** First beat of your answer. */
+  /** End of the call: the lane is yours from here (the hand-over). */
+  hand: number;
+  /** Beat of your first word. */
   resp: number;
   /** First tick after this chant. */
   endTick: number;
@@ -206,6 +211,8 @@ export interface ChantState {
   lastHitTick: number;
   lastStrayTick: number;
   lastTap: number;
+  /** Last tap while listening (does nothing; the view wobbles the ring). */
+  lastInert: number;
   bonusHits: number;
   moments: MomentKey[];
   quipSeed: number;
@@ -272,44 +279,71 @@ function pickLines(rng: Rng, pool: readonly ChantId[], n: number): ChantId[] {
   return out;
 }
 
-function build(s: ChantState, rng: Rng, extraTime: boolean): void {
-  const slow = extraTime ? 1.25 : 1;
-  const bonusAt = rng.int(2, 3);
-  const mine = pickLines(rng, chantsFor(s.faction), CHANTS - 1);
-  const rival = pickLines(rng, chantsFor(s.rivalFaction), CHANTS - 1);
+/** Beats of a call: just long enough for the rival's line (or the chair's two words). */
+export function callBeats(rv: ChantId | null): number {
+  if (!rv) return 2;
+  const st = STEPS[rv];
+  return Math.max(1, Math.ceil(((st[st.length - 1] as number) + 1) / 2));
+}
+
+function layout(s: ChantState, picks: { id: ChantId; rv: ChantId | null; bonus: boolean }[], slow: number): void {
+  s.chants = [];
+  s.notes = [];
+  s.beats = [];
   let t = LEAD_IN;
-  let k = 0;
-  for (let c = 0; c < CHANTS; c++) {
+  picks.forEach(({ id, rv, bonus }, c) => {
     const tpb = Math.round((TEMPO[c] as number) * slow);
-    const bonus = c === bonusAt;
-    const id: ChantId = bonus ? 'six-seven' : (mine[k] as ChantId);
-    const rv: ChantId | null = bonus ? null : (rival[k] as ChantId);
-    if (!bonus) k++;
-    const resp = t + CALL_BEATS * tpb;
+    const hand = t + callBeats(rv) * tpb;
+    // The hand-over: the lane turns YOURS one or more empty beats before your first word, so that
+    // word slides the whole visible track (>= LEAD_TICKS) after the hand-over.
+    const resp = hand + Math.max(HAND_BEATS, Math.ceil(LEAD_TICKS / tpb)) * tpb;
+    const quarter = c < QUARTER_CHANTS;
+    const places = placements(id, quarter);
+    const respBeats = Math.floor((places[places.length - 1] as number) / 2) + 1;
     const ch: Chant = {
-      tick: t, tpb, resp, endTick: resp + RESP_BEATS * tpb, mine: id, rival: rv, bonus, calls: [],
+      tick: t, tpb, hand, resp, endTick: resp + respBeats * tpb, mine: id, rival: rv, bonus, calls: [],
       first: s.notes.length, count: 0, hits: 0,
     };
-    // The call: the rival's line in its own rhythm (or the chair's two words), once.
     if (rv) {
       const st = STEPS[rv];
       CHUNKS[rv].forEach((text, j) => ch.calls.push({ tick: t + Math.round(((st[j] as number) * tpb) / 2), text }));
     } else {
-      CHAIR_CALL.forEach((text, j) => ch.calls.push({ tick: t + j * 2 * tpb, text }));
+      CHAIR_CALL.forEach((text, j) => ch.calls.push({ tick: t + j * tpb, text }));
     }
-    // Your answer, on the beat grid.
-    const quarter = c < QUARTER_CHANTS;
     const chunks = CHUNKS[id];
-    placements(id, quarter).forEach((p, i) => {
-      const text = chunks[i % chunks.length] as string;
-      s.notes.push({ tick: resp + Math.round((p * tpb) / 2), chant: c, text, bonus, res: 0, at: 0 });
+    places.forEach((p, i) => {
+      s.notes.push({ tick: resp + Math.round((p * tpb) / 2), chant: c, text: chunks[i % chunks.length] as string, bonus, res: 0, at: 0 });
       ch.count++;
     });
-    for (let b = 0; b < CALL_BEATS + RESP_BEATS; b++) s.beats.push(t + b * tpb);
+    for (let bt = t; bt < ch.endTick; bt += tpb) s.beats.push(bt);
     s.chants.push(ch);
     t = ch.endTick;
-  }
+  });
   s.end = t + TAIL;
+}
+
+function build(s: ChantState, rng: Rng, extraTime: boolean): void {
+  const bonusAt = rng.int(2, 3);
+  const mine = pickLines(rng, chantsFor(s.faction), CHANTS - 1);
+  const rival = pickLines(rng, chantsFor(s.rivalFaction), CHANTS - 1);
+  let k = 0;
+  const picks = [];
+  for (let c = 0; c < CHANTS; c++) {
+    const bonus = c === bonusAt;
+    picks.push({ id: bonus ? ('six-seven' as ChantId) : (mine[k] as ChantId), rv: bonus ? null : (rival[k] as ChantId), bonus });
+    if (!bonus) k++;
+  }
+  // Short lines make a short round: ease the tempo a touch until it is at least MIN_SECONDS.
+  let slow = extraTime ? 1.25 : 1;
+  layout(s, picks, slow);
+  while (s.end < MIN_SECONDS * STEP_HZ * (extraTime ? 1.25 : 1)) layout(s, picks, (slow += 0.02));
+}
+
+/** The chant whose call (rival's turn) covers tick t, or -1: taps then do nothing. */
+export function listening(s: Readonly<ChantState>, t: number): boolean {
+  if (t < LEAD_IN) return true;
+  const ch = s.chants[chantAt(s, t)];
+  return !!ch && t >= ch.tick && t < ch.hand;
 }
 
 function addMoment(s: ChantState, ctx: MinigameContext, slug: string): void {
@@ -351,7 +385,11 @@ function expire(s: ChantState, ctx: MinigameContext): void {
 }
 
 function tap(s: ChantState, ctx: MinigameContext): void {
-  if (s.tick < LEAD_IN) return; // the ghost demo: taps do nothing yet
+  // During the demo and the rival's call your lane is empty: a tap only wobbles the ring.
+  if (listening(s, s.tick)) {
+    s.lastInert = s.tick;
+    return;
+  }
   s.taps++;
   s.lastTap = s.tick;
   const n = s.notes[s.next];
@@ -423,6 +461,7 @@ export const chantSim: MinigameSim<ChantState, ChantInput> = {
       lastHitTick: -999,
       lastStrayTick: -999,
       lastTap: -999,
+      lastInert: -999,
       bonusHits: 0,
       moments: [],
       quipSeed: rng.int(0, 1 << 20),
@@ -469,16 +508,17 @@ export const chantSim: MinigameSim<ChantState, ChantInput> = {
         (q) => (sixSeven || !q.startsWith('Six seven')) && (st === 3 || !(q.includes('Unanimously') || q.startsWith('Perfect'))),
       );
     }
-    const quip = pool[s.quipSeed % Math.max(1, pool.length)] ?? 'Volume share: rounding error.';
+    // Tapping over the words: say so, and list the strays first.
+    const selfDrowned = !idle && s.strays > hits(s);
+    const quip = selfDrowned ? 'Drowned out by your own tapping.' : pool[s.quipSeed % Math.max(1, pool.length)] ?? 'Volume share: rounding error.';
+    const beat = { label: 'On the beat', value: `${hits(s)} of ${s.notes.length}` };
+    const stray = { label: 'Stray taps', value: String(s.strays) };
     return {
       score,
       grade: GRADE_BY_STARS[st] as Grade,
       gradeLabel: st === 0 && !idle ? 'Drowned out' : undefined,
       quip,
-      stats: [
-        { label: 'On the beat', value: `${hits(s)} of ${s.notes.length}` },
-        { label: 'Stray taps', value: String(s.strays) },
-      ],
+      stats: selfDrowned ? [stray, beat] : [beat, stray],
       moments: [...s.moments],
       numbers: Math.round(score / 10),
     };
