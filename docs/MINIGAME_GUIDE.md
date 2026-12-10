@@ -305,7 +305,7 @@ You only return data; the host applies it (`src/view/session.ts`):
 ## 12. Definition of done
 
 - [ ] Only files in `src/minigames/<id>/` changed; `npm run typecheck` and `npm test` pass.
-- [ ] `contractProblems` empty; win and fail bots behave for all 8 factions; idle round lapses in
+- [ ] `contractProblems` empty; win and fail bots behave for all 7 factions; idle round lapses in
       45 to 90 s; extra time stretches it by 1.5x.
 - [ ] All moments declared and reachable; grades span all four outcomes.
 - [ ] Every string <= 12 words, Australian spelling, tone rules met, no real names.
@@ -345,7 +345,7 @@ You only return data; the host applies it (`src/view/session.ts`):
   squares from `src/data/content` (`CONTENT.bingo`), emit `bingo:tick/line/full`, persist in
   `save.bingo` with `updateSave`.
 - Content: `src/data/content/index.ts` (`CONTENT`: factions, barks, kit, bingo). Speakers are
-  `SpeakerGroup` (`src/data/types.ts`): the eight factions, NPC roles `reporter secretariat guard
+  `SpeakerGroup` (`src/data/types.ts`): the seven factions, NPC roles `reporter secretariat guard
   local` (character kinds of the same names) and voices (`chair`, `sign`, `crowd`...).
 - Save: `loadSave()`, `updateSave(fn)`, `flushSave()` (`src/view/store.ts`). New fields need a
   `SAVE_VERSION` bump, a migration and a default in `normalizeSave` (`src/sim/save.ts`).

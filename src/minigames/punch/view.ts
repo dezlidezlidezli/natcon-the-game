@@ -60,7 +60,7 @@ const MINI_CUP = sprite(['oooooooo', 'orrrrrro', 'owwwwwwo', 'orrrrrro', '.orrrr
 
 // ---------------------------------------------------------------- 3D scene
 
-const CROWD: CharacterKind[] = ['left', 'salt', 'grassroots', 'media', 'regional', 'liberal', 'observer', 'unity'];
+const CROWD: CharacterKind[] = ['left', 'salt', 'grassroots', 'media', 'liberal', 'observer', 'unity'];
 
 interface Scene3D {
   scene: THREE.Scene;
@@ -155,7 +155,7 @@ function buildScene(host: ViewHost): Scene3D {
   rim.rotation.x = Math.PI / 2;
   rim.position.y = 0.9;
   tub.add(rim);
-  const tubTop = new THREE.Mesh(new THREE.CircleGeometry(1.0, 14), col(PAL.regional[2]));
+  const tubTop = new THREE.Mesh(new THREE.CircleGeometry(1.0, 14), col(PAL.rust[2]));
   tubTop.rotation.x = -Math.PI / 2;
   tubTop.position.y = 0.8;
   tub.add(tubTop);

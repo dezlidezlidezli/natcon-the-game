@@ -28,6 +28,8 @@ export interface HitSpec {
   onPress: () => void;
   /** Card buttons: only a press the guard accepted (see PressGuard) may fire onPress. */
   guard?: PressGuard;
+  /** Not painted (the caller draws the face itself); still a real button for touch and VoiceOver. */
+  unpainted?: boolean;
 }
 
 /**
@@ -57,6 +59,33 @@ export class PressGuard {
   /** A press began on a guarded button at `now`: may it fire when released? */
   accepts(now: number): boolean {
     return this.shownAt >= 0 && this.lifted && now - this.shownAt >= this.delay;
+  }
+}
+
+/**
+ * Pointer presses on hit buttons (pure, unit-tested): a button fires when the pointer that began
+ * a press on it is released inside it, and only if its guard accepted the press when it began.
+ * A press that began elsewhere, slid off, was cancelled or began too early never fires.
+ */
+export class ButtonPresses {
+  private active = new Map<string, { pointer: number; armed: boolean }>();
+  /** A pointer went down on button `id`; false if another pointer already holds it. */
+  down(id: string, pointer: number, armed: boolean): boolean {
+    if (this.active.has(id)) return false;
+    this.active.set(id, { pointer, armed });
+    return true;
+  }
+  /** The pointer went up (inside the button or not): should the button fire? */
+  up(id: string, pointer: number, inside: boolean): boolean {
+    const p = this.active.get(id);
+    if (!p || p.pointer !== pointer) return false;
+    this.active.delete(id);
+    return p.armed && inside;
+  }
+  /** The press was cancelled (or the button went away: no pointer given). */
+  cancel(id: string, pointer?: number): void {
+    const p = this.active.get(id);
+    if (p && (pointer === undefined || p.pointer === pointer)) this.active.delete(id);
   }
 }
 
@@ -125,6 +154,9 @@ function drawStars(ctx: Ctx, x: number, y: number, n: number): void {
   }
 }
 
+/** Line pitch of a two-line 2x intro title: 14 px glyphs + 5 px of leading. */
+const TITLE_LEAD = 19;
+
 const CONTROL_WORDS: Record<string, string> = {
   tap: 'TAP', drag: 'DRAG', trace: 'TRACE', hold: 'HOLD', swipe: 'SWIPE', pinch: 'PINCH', stick: 'STICK', mash: 'MASH',
 };
@@ -139,8 +171,10 @@ export class Ui {
   /** Pointers currently down anywhere on the page, and the card guards waiting on them. */
   private fingers = new Set<number>();
   private guards = new Set<PressGuard>();
-  /** Per button: did its current press begin when its guard accepted presses? */
-  private armed = new Map<string, boolean>();
+  /** Per button: the pointer press in progress (and whether its guard accepted it). */
+  private presses = new ButtonPresses();
+  /** Per button: when its last pointer press ended (performance.now ms), to skip its click. */
+  private pointerEnded = new Map<string, number>();
   private specs = new Map<string, HitSpec>();
   private onDownAny = (e: PointerEvent): void => {
     this.fingers.add(e.pointerId);
@@ -228,6 +262,7 @@ export class Ui {
   }
 
   paintHit(ctx: Ctx, h: HitSpec): void {
+    if (h.unpainted) return;
     if (h.toggle) {
       const r = h.rect;
       panel(ctx, r, PAL.path[2], { hi: PAL.path[3], lo: PAL.path[0] });
@@ -269,32 +304,55 @@ export class Ui {
         b.dataset.ui = h.id;
         b.className = 'nc-hit';
         const id = h.id;
+        const el = b;
+        // Buttons fire on pointer-up inside the button for a press that began on it (not on the
+        // synthetic click: play-test, Chromium dropped the click of a tap right after a quick drag).
         b.addEventListener('pointerdown', (e) => {
           e.preventDefault();
           const g = this.specs.get(id)?.guard;
           const ok = !g || g.accepts(performance.now() / 1000);
-          this.armed.set(id, ok);
+          if (!this.presses.down(id, e.pointerId, ok)) return;
+          try {
+            el.setPointerCapture(e.pointerId);
+          } catch {
+            /* capture is a nicety: touch pointers are implicitly captured anyway */
+          }
           if (!ok) return;
           this.pressed.add(id);
           play('tap');
           haptic('light');
         });
-        b.addEventListener('pointerup', () => this.pressed.delete(id));
-        b.addEventListener('pointerleave', () => this.pressed.delete(id));
-        b.addEventListener('pointercancel', () => this.pressed.delete(id));
+        b.addEventListener('pointerup', (e) => {
+          const r = el.getBoundingClientRect();
+          const inside = e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom;
+          const fire = this.presses.up(id, e.pointerId, inside);
+          this.pressed.delete(id);
+          this.pointerEnded.set(id, performance.now());
+          if (fire) this.specs.get(id)?.onPress();
+        });
+        b.addEventListener('pointercancel', (e) => {
+          this.presses.cancel(id, e.pointerId);
+          this.pressed.delete(id);
+        });
+        b.addEventListener('lostpointercapture', (e) => {
+          this.presses.cancel(id, e.pointerId);
+          this.pressed.delete(id);
+        });
+        // keyboard / VoiceOver activation: a click with no pointer press of ours just before it.
+        // A click that follows a pointer press was already handled (or refused) on pointer-up.
+        b.addEventListener('click', (e) => {
+          e.preventDefault();
+          const ended = this.pointerEnded.get(id);
+          if (ended !== undefined && performance.now() - ended < 1000) return;
+          const spec = this.specs.get(id);
+          if (!spec) return;
+          if (spec.guard && !spec.guard.accepts(performance.now() / 1000)) return;
+          spec.onPress();
+        });
         this.hitRoot.appendChild(b);
         this.buttons.set(h.id, b);
       }
       this.specs.set(h.id, h);
-      b.onclick = (e) => {
-        e.preventDefault();
-        this.pressed.delete(h.id);
-        const armed = this.armed.get(h.id) ?? false;
-        this.armed.delete(h.id);
-        // keyboard / VoiceOver activation (no pointer: detail 0) needs only the time part
-        if (h.guard && !(e.detail === 0 && !armed ? h.guard.accepts(performance.now() / 1000) : armed)) return;
-        h.onPress();
-      };
       // Runs every frame: touch the DOM only on change (attribute and style writes invalidate
       // style, which on iOS can cost a style recalc every frame even for the same value).
       const aria = h.toggle ? `${h.label}: ${h.on ? 'on' : 'off'}` : h.label;
@@ -315,7 +373,8 @@ export class Ui {
         b.remove();
         this.buttons.delete(id);
         this.pressed.delete(id);
-        this.armed.delete(id);
+        this.presses.cancel(id);
+        this.pointerEnded.delete(id);
         this.specs.delete(id);
       }
     }
@@ -345,13 +404,6 @@ export class Ui {
     return { x, y, w: cw, h };
   }
 
-  /** Stepped slide-in offset (0 when reduce motion is on). */
-  private slide(t0: number): number {
-    if (this.reduceMotion) return 0;
-    const k = Math.min(1, (this.now - t0) / 0.2);
-    return Math.round((1 - Math.ceil(k * 4) / 4) * 40);
-  }
-
   // ------------------------------------------------------------------ components
 
   /** The one tutorial card: title, body, controls, Play / Not now. */
@@ -362,7 +414,7 @@ export class Ui {
         const maxW = Math.min(172, f.uiSafe.w) - 16;
         const t = meta.title.toUpperCase();
         let lines = wrapText(t, maxW, BODY, 2);
-        if (lines.length <= 2 && lines.every((l) => textWidth(l) * 2 <= maxW)) return { lines, scale: 2, extra: (lines.length - 1) * 15 };
+        if (lines.length <= 2 && lines.every((l) => textWidth(l) * 2 <= maxW)) return { lines, scale: 2, extra: (lines.length - 1) * TITLE_LEAD };
         lines = wrapText(t, maxW, BODY, 1);
         return { lines, scale: 1, extra: 0 };
       };
@@ -381,7 +433,7 @@ export class Ui {
           const r = this.cardRect(f, h);
           card(ctx, r);
           fill(ctx, r.x + 1, r.y + 1, r.w - 2, 26 + ti.extra, PAL.ui.chip);
-          if (ti.scale === 2) ti.lines.forEach((l, i) => drawText(ctx, l, r.x + 8, r.y + 7 + i * 15, PAL.marker[2], { scale: 2 }));
+          if (ti.scale === 2) ti.lines.forEach((l, i) => drawText(ctx, l, r.x + 8, r.y + 7 + i * TITLE_LEAD, PAL.marker[2], { scale: 2 }));
           else drawText(ctx, ti.lines.join(' '), r.x + 8, r.y + 10, PAL.marker[2]);
           lines.forEach((l, i) => drawText(ctx, l, r.x + 8, r.y + 34 + ti.extra + i * LINE_H, INK));
           let cx = r.x + 8;
@@ -471,22 +523,21 @@ export class Ui {
       const stars = starsFor(r0.grade);
       const mark = resultMark(r0.grade);
       const rows = metaRows(o.numbers, o.deposit, o.depositBefore);
-      const layout = (f: Frame, slide = true): { r: Rect; quip: string[]; grade: string[] } => {
+      const layout = (f: Frame): { r: Rect; quip: string[]; grade: string[] } => {
         const quip = wrapText(r0.quip, Math.min(172, f.uiSafe.w) - 16);
         if (r0.headline) quip.push(...wrapText(r0.headline, Math.min(172, f.uiSafe.w) - 16).slice(0, 2));
         const grade = wrapText(gradeText.toUpperCase(), Math.min(172, f.uiSafe.w) - 20 - textWidth(mark));
         const h = 30 + 30 + 13 + grade.length * LINE_H + 10 + quip.length * LINE_H + 6 + stats.length * LINE_H + 3 + rows.length * LINE_H + 10 + 36;
-        const r = this.cardRect(f, h);
-        // the buttons never move (see tutorialCard); only the painted card slides in
-        if (slide) r.y += this.slide(t0);
-        return { r, quip, grade };
+        // No slide-in: the card has its full final height and place from the first frame (it used
+        // to slide up under the fixed buttons, which were drawn over its last rows meanwhile).
+        return { r: this.cardRect(f, h), quip, grade };
       };
-      // fully shown once the slide-in (0.2 s) has finished; then 0.8 s and a lift of every finger
+      // presses count from 1.0 s after the card appears (0.2 s settle + 0.8 s) and a lift of every finger
       const pg = this.makeGuard(0.8);
       const ov: Overlay = {
         modal: true,
         draw: (ctx, _t, f) => {
-          pg.shownIfAfter(this.reduceMotion ? t0 : t0 + 0.2);
+          pg.shownIfAfter(t0 + 0.2);
           const { r, quip, grade } = layout(f);
           card(ctx, r);
           fill(ctx, r.x + 1, r.y + 1, r.w - 2, 24, PAL.ui.chip);
@@ -531,14 +582,18 @@ export class Ui {
           }
         },
         hits: (f) => {
-          const { r } = layout(f, false);
+          const { r } = layout(f);
           const by = r.y + r.h - 32;
-          const bw = Math.floor((r.w - 22) / 2);
-          const again = { x: r.x + r.w - 8 - bw, y: by, w: bw, h: 26 };
-          const campus = { x: r.x + 8, y: by, w: bw, h: 26 };
+          // Back to campus is the main, wider button; Replay is the small secondary one
+          const rw = textWidth('Replay') + 20;
+          const cw = r.w - 16 - 6 - rw;
+          const main = { x: r.x + r.w - 8 - cw, y: by, w: cw, h: 26 };
+          const again = { x: r.x + 8, y: by, w: rw, h: 26 };
+          const mainL = { x: r.x + 8, y: by, w: cw, h: 26 };
+          const againL = { x: r.x + r.w - 8 - rw, y: by, w: rw, h: 26 };
           return [
-            { id: 'res-campus', rect: this.leftHand ? campus : again, label: 'Campus', variant: 'primary', guard: pg.guard, onPress: () => done('campus') },
-            { id: 'res-again', rect: this.leftHand ? again : campus, label: 'Replay', variant: 'secondary', guard: pg.guard, onPress: () => done('again') },
+            { id: 'res-campus', rect: this.leftHand ? mainL : main, label: 'Back to campus', variant: 'primary', guard: pg.guard, onPress: () => done('campus') },
+            { id: 'res-again', rect: this.leftHand ? againL : again, label: 'Replay', variant: 'secondary', guard: pg.guard, onPress: () => done('again') },
           ];
         },
       };

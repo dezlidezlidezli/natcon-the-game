@@ -40,7 +40,7 @@ export interface Speaker {
   npc?: Npc;
 }
 
-const FACTION_KINDS = new Set(['left', 'unity', 'salt', 'grassroots', 'regional', 'observer', 'media', 'liberal']);
+const FACTION_KINDS = new Set(['left', 'unity', 'salt', 'grassroots', 'observer', 'media', 'liberal']);
 
 /** "Do. You. Fight?" is a Chant-off line only (owner ruling); the hub never says it. */
 const banned = (text: string): boolean => /do\.? you\.? fight/i.test(text);

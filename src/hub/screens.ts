@@ -21,7 +21,7 @@ import type { FactionId, MinigameId } from '../sim/ids';
 import type { Look } from '../sim/save';
 import { loadSave } from '../view/store';
 import { bestGrade, currentCard, KIT_ON_MAP } from './meta';
-import { isTicked } from './bingo';
+import { cellLines, isTicked } from './bingo';
 
 export interface Screen {
   close(): void;
@@ -179,7 +179,11 @@ function setupLayout(f: Frame): SetupLayout {
   };
   const main = col3(3, yy, 26);
   yy += 29;
-  const other = [...col3(3, yy, 22), ...col3(2, yy + 25, 22)];
+  const col2 = (yv: number, h: number): Rect[] => {
+    const cw = Math.floor((iw - 3) / 2);
+    return [0, 1].map((i) => ({ x: x + pad + i * (iw - cw), y: yv, w: cw, h }));
+  };
+  const other = [...col2(yy, 22), ...col2(yy + 25, 22)];
   yy += 50;
   const tagY = yy;
   yy += 22;
@@ -204,7 +208,6 @@ const PLAIN: Record<string, string> = {
   unity: 'A large, well-organised student group.',
   salt: 'A small, very loud activist group.',
   grassroots: 'Independents, no big group behind them.',
-  regional: 'From a small campus a long way away.',
   observer: 'Your first conference: here to watch.',
   media: 'Here to report on it, not to vote.',
   liberal: 'The only conservative in the room.',
@@ -507,24 +510,14 @@ export function mapScreen(app: App, current: MinigameId | null, onPick: (id: Min
 }
 
 /** Title for a door whose minigame is not built yet. */
-/** Break words too wide for a bingo cell (TINY font) into hyphenated pieces. */
-function hyphenate(label: string, maxW: number): string {
-  return label
-    .split(' ')
-    .map((w) => {
-      if (textWidth(w, TINY) <= maxW) return w;
-      const out: string[] = [];
-      let rest = w;
-      while (textWidth(rest, TINY) > maxW) {
-        let n = rest.length - 1;
-        while (n > 1 && textWidth(rest.slice(0, n) + '-', TINY) > maxW) n--;
-        out.push(rest.slice(0, n) + '-');
-        rest = rest.slice(n);
-      }
-      out.push(rest);
-      return out.join(' ');
-    })
-    .join(' ');
+/** Tiny-font text with no gap between letters, centred: the last resort for a too-wide cell line. */
+function drawCondensed(ctx: Ctx, s: string, cx: number, y: number, col: string): void {
+  const ws = [...s].map((ch) => textWidth(ch, TINY));
+  let x = Math.round(cx - ws.reduce((a, b) => a + b, 0) / 2);
+  [...s].forEach((ch, i) => {
+    drawText(ctx, ch, x, y, col, { font: TINY });
+    x += ws[i]!;
+  });
 }
 
 export function titleFor(id: MinigameId): string {
@@ -542,7 +535,7 @@ export function kitScreen(app: App, onClose: () => void): Screen {
   const items = KIT_ON_MAP;
   const cols = 3;
   const rowsN = Math.ceil(items.length / cols);
-  const cellH = 40;
+  const cellH = 46;
   const rectFor = (f: Frame): Rect => app.ui.cardRect(f, 30 + rowsN * (cellH + 2) + 30 + 32, 180);
   const cellRect = (r: Rect, i: number): Rect => {
     const cw = Math.floor((r.w - 12 - 4) / cols);
@@ -573,6 +566,7 @@ export function kitScreen(app: App, onClose: () => void): Screen {
         rect: cellRect(r, i),
         label: have.includes(k.id) ? k.name : 'Not found yet',
         variant: 'secondary',
+        unpainted: true,
         onPress: () => (sel = k.id),
       }));
       hs.push({ id: 'kit-close', rect: { x: r.x + 6, y: r.y + r.h - 30, w: r.w - 12, h: 25 }, label: 'Done', variant: 'primary', onPress: close });
@@ -591,10 +585,17 @@ export function kitScreen(app: App, onClose: () => void): Screen {
           const [a, b] = KIT_ICON[k.id] ?? [PAL.marker[1], INK];
           panel(ctx, { x: c.x + (c.w >> 1) - 7, y: c.y + 5, w: 14, h: 9 }, a);
           fill(ctx, c.x + (c.w >> 1) - 5, c.y + 8, 10, 2, b);
-          wrapText(k.name, c.w - 4).slice(0, 2).forEach((l, j) => centredText(ctx, l, c.x + (c.w >> 1), c.y + 17 + j * 10, INK));
+          wrapText(k.name, c.w - 4).slice(0, 2).forEach((l, j) => centredText(ctx, l, c.x + (c.w >> 1), c.y + 19 + j * 11, INK));
         } else {
-          centredText(ctx, KIT_COPY.emptySlot, c.x + (c.w >> 1), c.y + 10, PAL.wood[3], { scale: 2 });
-          centredText(ctx, locationById(k.location).sign.slice(0, 9), c.x + (c.w >> 1), c.y + 28, PAL.wood[3], { font: TINY });
+          // where to look, whole words in the body font (play-test: "COMMON RD" in the tiny font);
+          // the tiny font only for a word too wide for the cell even on its own line
+          const sign = locationById(k.location).sign;
+          let where = wrapText(sign, c.w - 4);
+          const body = where.length <= 2 && where.every((l) => textWidth(l) <= c.w - 4);
+          if (!body) where = wrapText(sign, c.w - 4, TINY).slice(0, 2);
+          const two = where.length > 1;
+          centredText(ctx, KIT_COPY.emptySlot, c.x + (c.w >> 1), c.y + (two ? 5 : 8), PAL.wood[3], { scale: 2 });
+          where.forEach((l, j) => centredText(ctx, l, c.x + (c.w >> 1), c.y + (two ? 23 : 29) + j * (body ? 10 : 7), PAL.wood[3], body ? {} : { font: TINY }));
         }
       });
       const capY = r.y + 28 + rowsN * (cellH + 2) + 2;
@@ -649,7 +650,7 @@ export function bingoScreen(app: App, onClose: () => void): Screen {
     hits: (f) => {
       const r = rectFor(f);
       const card0 = currentCard();
-      const hs: HitSpec[] = card0.map((sq, i) => ({ id: `bingo-${i}`, rect: cellRect(r, i), label: sq.label, variant: 'ghost', onPress: () => (sel = i) }));
+      const hs: HitSpec[] = card0.map((sq, i) => ({ id: `bingo-${i}`, rect: cellRect(r, i), label: sq.label, variant: 'ghost', unpainted: true, onPress: () => (sel = i) }));
       hs.push({ id: 'bingo-close', rect: { x: r.x + 6, y: r.y + r.h - 30, w: r.w - 12, h: 25 }, label: 'Done', variant: 'primary', onPress: close });
       return hs;
     },
@@ -661,9 +662,15 @@ export function bingoScreen(app: App, onClose: () => void): Screen {
         const c = cellRect(r, i);
         const on = isTicked(card0, ticked, i);
         panel(ctx, c, on ? PAL.ui.note : i === sel ? PAL.marker[3] : PAL.ui.paperDim, { border: i === sel ? PAL.ui.accentDark : INK });
-        const lines = wrapText(hyphenate(sq.label.toUpperCase(), c.w - 4), c.w - 4, TINY).slice(0, 4);
-        const y0 = c.y + Math.floor((c.h - lines.length * 6) / 2);
-        lines.forEach((l, j) => centredText(ctx, l, c.x + (c.w >> 1), y0 + j * 6, INK, { font: TINY }));
+        // wrapped at spaces only (content gives a shorter `cell` text where a word is too wide);
+        // a line that still does not fit is drawn condensed (no letter gaps), never cut mid-word
+        const { lines } = cellLines(sq, c.w - 2);
+        const shown = lines.slice(0, 4);
+        const y0 = c.y + Math.floor((c.h - shown.length * 6) / 2);
+        shown.forEach((l, j) => {
+          if (textWidth(l, TINY) <= c.w - 2) centredText(ctx, l, c.x + (c.w >> 1), y0 + j * 6, INK, { font: TINY });
+          else drawCondensed(ctx, l, c.x + (c.w >> 1), y0 + j * 6, INK);
+        });
         if (on && !sq.free) {
           // a stamped tick in the corner
           fill(ctx, c.x + c.w - 9, c.y + 1, 8, 8, PAL.ui.good);

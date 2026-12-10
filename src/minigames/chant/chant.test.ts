@@ -289,7 +289,7 @@ describe('chant sim', () => {
     let seenCall = 0;
     for (const faction of FACTION_IDS) {
       for (const extraTime of [false, true]) {
-        for (let seed = 1; seed <= 30; seed++) {
+        for (let seed = 1; seed <= 40; seed++) {
           const { state } = runHeadless(chantSim, { seed, faction, extraTime, bot: bots.idle });
           const unit = extraTime ? 12 : 11; // ticks: 200 ms (+9%) / 183.3 ms (+0.2%)
           // never the first chant a player meets (neither as their line nor as the call)

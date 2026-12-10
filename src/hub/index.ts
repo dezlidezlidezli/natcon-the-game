@@ -801,6 +801,9 @@ export function startHub(app: App): void {
       drawText(c, txt, r.x + 6, r.y + 4, INK);
       HUD_PROBE.door = r;
     }
+    // toasts ("Clipped on: ...") sit below the chip and the Games / Menu buttons (24 px), and below
+    // the door card while it is up (play-test: the toast was drawn over both at 320 and 390)
+    app.ui.toastTop = HUD_PROBE.door ? HUD_PROBE.door.y + HUD_PROBE.door.h + 3 - s.y : 28;
     // the first-walk hint, near the thumb; stays until the player has walked
     if (hintOn && mode === 'walk' && !stick.active && !app.ui.modalOpen && !screen) {
       const cx = Math.round(s.x + s.w / 2);
@@ -1224,8 +1227,8 @@ export function startHub(app: App): void {
     },
   };
   app.setScene(hub);
-  // toasts sit below the Numbers / Deposit / guide chips
-  app.ui.toastTop = 20;
+  // toasts sit below the guide chip and the Games / Menu buttons (drawHud moves them under the door card)
+  app.ui.toastTop = 28;
   (window as unknown as { __natconHub?: unknown }).__natconHub = {
     perf: () => ({ ...perf }),
     state: () => ({ camX: camera.position.x, camZ: camera.position.z, followX: cam.x, followZ: cam.z, drawnX: drawn.x, drawnZ: drawn.z, x: P.x, z: P.z, mode, screen: !!screen, modal: app.ui.modalOpen, walked: visit.walked, guide: visit.guide ?? autoGuide, clock }),

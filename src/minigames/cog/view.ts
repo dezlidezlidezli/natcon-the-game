@@ -26,9 +26,9 @@ const TAB: { c: string; d: string }[] = [
   { c: PAL.flyer[2], d: PAL.unity[0] },
   { c: PAL.flyer[1], d: PAL.marker[0] },
   { c: PAL.flyer[4], d: PAL.grassroots[0] },
-  { c: PAL.flyer[3], d: PAL.regional[0] },
+  { c: PAL.flyer[3], d: PAL.rust[0] },
   { c: PAL.media[2], d: PAL.media[0] },
-  { c: PAL.marker[0], d: PAL.regional[0] },
+  { c: PAL.marker[0], d: PAL.rust[0] },
 ];
 
 /** World metres per stage pixel at the table, and the camera. */
@@ -105,7 +105,7 @@ export function createCogView(host: ViewHost): MinigameView<CogState, CogInput> 
   const spines = keep(
     decalTex(48, 80, (g, w, h) => {
       rect(g, 0, 0, w, h, PAL.wood[1]);
-      const cs = [PAL.flyer[0], PAL.flyer[2], PAL.flyer[5], PAL.unity[1], PAL.leaf[1], PAL.regional[1], PAL.marker[0], PAL.media[1], PAL.paper];
+      const cs = [PAL.flyer[0], PAL.flyer[2], PAL.flyer[5], PAL.unity[1], PAL.leaf[1], PAL.rust[1], PAL.marker[0], PAL.media[1], PAL.paper];
       for (let row = 0; row < 8; row++) {
         const y0 = row * 10 + 1;
         rect(g, 0, y0 + 8, w, 1, PAL.wood[0]);

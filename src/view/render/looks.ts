@@ -31,7 +31,6 @@ export const LOOKS: Record<CharacterKind, KindLook> = {
   left: { shirt: PAL.left[1], dark: PAL.left[0], accent: PAL.left[2], pants: PAL.pants[2], tag: { text: 'LEFT', bg: PAL.left[2], fg: PAL.paper } },
   salt: { shirt: PAL.salt[1], dark: PAL.salt[0], accent: PAL.paper, pants: PAL.pants[0], tag: { text: 'SALT', bg: INK, fg: PAL.paper } },
   grassroots: { shirt: PAL.grassroots[1], dark: PAL.grassroots[0], accent: PAL.grassroots[2], pants: PAL.pants[1], tag: { text: 'INDIE', bg: PAL.grassroots[1], fg: PAL.paper } },
-  regional: { shirt: PAL.regional[1], dark: PAL.regional[0], accent: PAL.regional[2], pants: PAL.pants[2], tag: { text: 'REGIONAL', bg: PAL.regional[1], fg: PAL.paper } },
   observer: { shirt: PAL.observer[1], dark: PAL.observer[0], accent: PAL.paper, pants: PAL.pants[1], tag: { text: 'OBSERVER', bg: PAL.observer[1], fg: INK } },
   media: { shirt: PAL.media[1], dark: PAL.media[0], accent: PAL.paper, pants: PAL.pants[0], tag: { text: 'MEDIA', bg: PAL.media[1], fg: PAL.paper } },
   liberal: { shirt: PAL.liberal[1], dark: PAL.liberal[0], accent: PAL.liberal[2], pants: PAL.wood[2], tag: { text: 'LIBERAL', bg: PAL.liberal[0], fg: PAL.paper } },

@@ -70,7 +70,7 @@ async function run(browser, [W, H], stepped, orders, withGame) {
     }
     return false;
   };
-  // Card buttons (tutorial Play / Not now, result Campus) carry a press guard: a press that begins
+  // Card buttons (tutorial Play / Not now, result Back to campus / Replay) carry a press guard: a press that begins
   // within 0.4 s of the card appearing, or before every finger was lifted, is ignored on purpose.
   // Wait the guard out, press, and check the card actually went (retry once more if it did not).
   const tapCard = async (id, tries = 40) => {

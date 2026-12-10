@@ -27,6 +27,9 @@ import {
   MOTIONS,
 } from '../src/data/content';
 import * as ALL from '../src/data/content';
+import { SETUP_ORDER } from '../src/data/content/factions';
+import { NPCS } from '../src/data/hub';
+import { FACTION_IDS as SIM_FACTION_IDS, MAIN_FACTIONS, OTHER_FACTIONS, isFactionId } from '../src/sim/ids';
 import { meta as bizcommMeta } from '../src/minigames/bizcomm/meta';
 import { meta as chantMeta } from '../src/minigames/chant/meta';
 import { meta as checkinMeta } from '../src/minigames/checkin/meta';
@@ -97,9 +100,9 @@ describe('content: global rules', () => {
 });
 
 describe('factions', () => {
-  it('has the eight factions with short name tags', () => {
+  it('has the seven factions with short name tags', () => {
     expect(FACTIONS.map((f) => f.id).sort()).toEqual(
-      ['grassroots', 'left', 'liberal', 'media', 'observer', 'regional', 'salt', 'unity'],
+      ['grassroots', 'left', 'liberal', 'media', 'observer', 'salt', 'unity'],
     );
     expect(unique(FACTIONS.map((f) => f.nameTag))).toEqual([]);
     for (const f of FACTIONS) {
@@ -108,6 +111,22 @@ describe('factions', () => {
       expect(f.short.length, f.id).toBeLessThanOrEqual(10);
       expect(f.tagline.length, f.id).toBeLessThanOrEqual(60);
     }
+  });
+});
+
+describe('retired factions', () => {
+  it("has no 'regional' faction id in the faction tables or faction-keyed content", () => {
+    const ids: string[] = [
+      ...SIM_FACTION_IDS, ...MAIN_FACTIONS, ...OTHER_FACTIONS,
+      ...FACTIONS.map((f) => f.id), ...SETUP_ORDER.main, ...SETUP_ORDER.other,
+      ...Object.keys(CHANT_LEAD),
+      ...CHANT_LINES.flatMap((c) => ('faction' in c && c.faction ? [c.faction] : [])),
+      ...BARKS.map((b) => b.speaker as string),
+      ...Object.values(MINIGAMES).flatMap((m) => Object.keys(m.flavour)),
+      ...NPCS.map((n) => n.kind as string),
+    ];
+    expect(ids.filter((id) => /regional/i.test(id))).toEqual([]);
+    expect(isFactionId('regional')).toBe(false);
   });
 });
 
@@ -288,7 +307,7 @@ describe('ui and core bundle', () => {
   });
 
   it('builds the core CONTENT bundle', () => {
-    expect(CONTENT.factions.length).toBe(8);
+    expect(CONTENT.factions.length).toBe(7);
     expect(CONTENT.barks.length).toBe(BARKS.length);
     expect(CONTENT.kit.length).toBe(12);
     expect(CONTENT.bingo.filter((s) => s.free).length).toBe(1);

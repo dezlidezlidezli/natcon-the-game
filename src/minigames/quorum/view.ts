@@ -152,7 +152,7 @@ export function createQuorumView(host: ViewHost): MinigameView<QuorumState, Quor
   scene.add(groundPlane(80, 80, step({ map: boards })));
   const carpetTex = own(
     worldTex(8, 8, (g) => {
-      rect(g, 0, 0, 8, 8, PAL.regional[0]);
+      rect(g, 0, 0, 8, 8, PAL.rust[0]);
       px(g, 2, 2, PAL.brick[1]);
       px(g, 6, 6, PAL.brick[1]);
     }),

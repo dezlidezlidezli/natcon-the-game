@@ -228,7 +228,7 @@ function moment(s: QuorumState, ctx: MinigameContext, slug: string): void {
 
 // ---------------------------------------------------------------- init
 
-const KINDS: readonly DelegateKind[] = ['unity', 'unity', 'left', 'left', 'salt', 'salt', 'grassroots', 'regional', 'observer', 'liberal'];
+const KINDS: readonly DelegateKind[] = ['unity', 'unity', 'left', 'left', 'salt', 'salt', 'grassroots', 'grassroots', 'observer', 'liberal'];
 /** Seats: spread over the hall (clear of the stewards' rows), so one pass can't collect everyone. */
 const SEATS = [
   { x: 24, y: 128 },

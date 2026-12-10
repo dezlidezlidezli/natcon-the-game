@@ -147,25 +147,8 @@ export const BARKS = [
   { id: 'B90', speaker: 'grassroots', context: 'afterWin', text: "A win! Someone write it down. Any of the three.", source: 'invented' },
   { id: 'B91', speaker: 'grassroots', context: 'afterLose', text: "Lost? Classic. We'll release a statement. To us.", source: 'invented' },
 
-  // ---------------------------------------------------------------- Small & Regional indie (16)
-  { id: 'B92', speaker: 'regional', context: 'idle', text: 'Drove six hours. Worth it. Probably.', source: 'invented' },
-  { id: 'B93', speaker: 'regional', context: 'idle', text: "Where's that, sorry? It's on the map. Small bit.", moment: 'hub:heard-where-sorry', source: 'invented' },
-  { id: 'B94', speaker: 'regional', context: 'idle', text: 'Brought exact cash. One $50 note. Ironed.', source: 'owner' },
-  { id: 'B95', speaker: 'regional', context: 'idle', text: "Ballarat's practically the city for us.", source: 'invented' },
-  { id: 'B96', speaker: 'regional', context: 'idle', text: "Is it Thursday? We've got a motion Thursday.", source: 'owner' },
-  { id: 'B97', speaker: 'regional', context: 'location', location: 'L1', text: 'Missed the city bus. Drove. Got here first.', source: 'owner' },
-  { id: 'B98', speaker: 'regional', context: 'sameFaction', text: "Another regional! What's your drive? ...Rookie.", source: 'invented' },
-  { id: 'B99', speaker: 'regional', context: 'sameFaction', text: 'Sit up the back with us. Closest to the car park.', source: 'invented' },
-  { id: 'B100', speaker: 'regional', context: 'rivalFaction', text: 'Oh, a city campus. Lovely for you.', source: 'invented' },
-  { id: 'B101', speaker: 'regional', context: 'rivalFaction', text: 'Our motion is on page 498. We know it by heart.', source: 'reported 2026' },
-  { id: 'B102', speaker: 'regional', context: 'toMedia', text: 'Put our campus in the headline. Spell it slowly.', source: 'invented' },
-  { id: 'B103', speaker: 'regional', context: 'toMedia', text: "We'd do media, but our paper's printed monthly.", source: 'invented' },
-  { id: 'B104', speaker: 'regional', context: 'toObserver', text: 'Tip: fill up the tank before the speeches.', source: 'invented' },
-  { id: 'B105', speaker: 'regional', context: 'toObserver', text: 'First conference? Mine too. Six hours each way.', source: 'invented' },
-  { id: 'B106', speaker: 'regional', context: 'afterWin', text: 'Won! Worth the drive. Mostly.', source: 'invented' },
-  { id: 'B107', speaker: 'regional', context: 'afterLose', text: 'Lost, but I saw a kangaroo on the way. Net positive.', source: 'invented' },
-
-  // ---------------------------------------------------------------- First-year observer (16)
+  // ---------------------------------------------------------------- First-year observer (17)
+  { id: 'B93', speaker: 'observer', context: 'idle', text: "The Paddock? Where's that, sorry? Is it outside?", moment: 'hub:heard-where-sorry', source: 'invented' },
   { id: 'B108', speaker: 'observer', context: 'idle', text: "Sorry, which one's quorum? The tall one?", source: 'invented' },
   { id: 'B109', speaker: 'observer', context: 'idle', text: 'Someone said BizComm eats paper. Is that a sandwich?', moment: 'hub:heard-eats-paper', source: 'owner' },
   { id: 'B110', speaker: 'observer', context: 'idle', text: "I've been holding my lanyard up since lunch.", source: 'invented' },

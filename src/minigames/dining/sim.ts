@@ -293,7 +293,7 @@ function arrive(s: DiningState, ctx: MinigameContext): void {
   ctx.fx('win', { secs });
 }
 
-const KINDS: readonly PersonKind[] = ['left', 'unity', 'salt', 'grassroots', 'regional', 'observer', 'media', 'liberal', 'delegate', 'delegate', 'secretariat'];
+const KINDS: readonly PersonKind[] = ['left', 'unity', 'salt', 'grassroots', 'observer', 'media', 'liberal', 'delegate', 'delegate', 'secretariat'];
 
 // ------------------------------------------------------------------ the sim
 

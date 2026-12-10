@@ -9,6 +9,7 @@ import { INK, PAL } from '../view/render/palette';
 import { BODY, drawText, textWidth, wrapText } from '../view/render/font';
 import { pixelPanel, placeLabel } from '../view/render/tags';
 import type { PixelLayer } from '../view/render/layer';
+import { getFrame } from '../view/frame';
 import type { TagSpec } from '../view/render/looks';
 import { drawIcon, type DoorLook } from './doorlook';
 
@@ -84,7 +85,14 @@ export function drawLabels(
   const W = layer.W;
   const H = layer.H;
   const placed: Rect[] = [...extraObstacles];
-  const bounds: Rect = { x: 2, y: 2, w: W - 4, h: H - 4 };
+  // inside the VISIBLE world grid (its last column may be partial) and the safe insets, with a
+  // margin: at 320 px wide a door tag at the edge was drawn into the screen edge (play-test)
+  const f = getFrame();
+  const visW = Math.min(W, Math.floor(f.DW / f.world.s));
+  const visH = Math.min(H, Math.floor(f.DH / f.world.s));
+  const bl = Math.max(3, f.world.safe.left + 2);
+  const bt = Math.max(2, f.world.safe.top + 2);
+  const bounds: Rect = { x: bl, y: bt, w: visW - bl - Math.max(3, f.world.safe.right + 2), h: visH - bt - Math.max(2, f.world.safe.bottom + 2) };
   let arrow: [number, number] | null = null;
   if (player && !player.hidden) {
     const f = projectTo(player.feet, camera, W, H);
@@ -100,7 +108,8 @@ export function drawLabels(
   /** Place a label; if there is no room this frame, keep its spot from a moment ago (when still free). */
   const place = (l: Label, _p: [number, number], x: number, y: number, w: number, h: number): { r: Rect; held: boolean } | null => {
     const key = `${l.kind}|${l.text}`;
-    const r = placeLabel(x, y, w, h, placed, bounds);
+    // 2 px apart (1 px made two stacked tags read as one block: SESSION DELAYED / Business Committee)
+    const r = placeLabel(x, y, w, h, placed, bounds, 2);
     if (r) {
       held.set(key, { r, t: _t });
       return { r, held: false };
@@ -118,7 +127,9 @@ export function drawLabels(
     // texel-stepped camera bobbing an anchor across the line cannot blink it every frame
     const last = held.get(`${l.kind}|${l.text}`);
     const up = LABEL_HOLD > 0 && !!last && _t - last.t < LABEL_HOLD;
-    const mx = up ? 90 : 60;
+    // (a label appears only once its anchor is on screen: one 16-60 px out was pinned to the
+    // screen edge for a moment and culled again as the player walked on, a blink)
+    const mx = up ? 90 : 0;
     const my = up ? 50 : 30;
     if (p[0] < -mx || p[0] > W + mx || p[1] < -my || p[1] > H + my) continue;
     if (l.kind === 'bubble') {

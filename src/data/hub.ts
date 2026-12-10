@@ -9,7 +9,7 @@
  */
 import type { LocationId, MinigameId } from '../sim/ids';
 
-export const HUB_REV = 6;
+export const HUB_REV = 7;
 
 /** Player and NPC collision radius (m). */
 export const BODY_R = 0.45;
@@ -152,7 +152,7 @@ function buildDoors(): DoorDef[] {
     }
   }
   // Outdoor, both facing the camera: the Chant-off arch beside the paddock and the footbridge gate.
-  out.push({ minigame: 'chant', loc: 'L6', x: -9.1, z: -8.7, exitX: -9.1, exitZ: -8.7 + EXIT_OUT, nx: 0, nz: 1, building: '', label: 'gate', tagY: 3.75 });
+  out.push({ minigame: 'chant', loc: 'L6', x: -9.8, z: -8.7, exitX: -9.8, exitZ: -8.7 + EXIT_OUT, nx: 0, nz: 1, building: '', label: 'gate', tagY: 3.75 });
   // beside the footbridge, never on its deck or its approach (a pad on the path trapped walkers)
   out.push({ minigame: 'media', loc: 'L7', x: 9.6, z: -3.3, exitX: 9.6, exitZ: -3.3 + EXIT_OUT, nx: 0, nz: 1, building: '', label: 'gate', tagY: 3.75 });
   return out;
@@ -208,7 +208,7 @@ export const GROUND_RECTS: readonly GroundRect[] = [
   // the footbridge path stops at the deck and starts again past it (never under it)
   { kind: 'path', x0: 4, z0: -17, x1: 6, z1: -12.6 },
   { kind: 'path', x0: 4, z0: -6.6, x1: 6, z1: 0 },
-  { kind: 'path', x0: -13, z0: -17, x1: -10.6, z1: 0 },
+  { kind: 'path', x0: -13.7, z0: -17, x1: -11.3, z1: 0 },
   { kind: 'path', x0: 22, z0: -17, x1: 24, z1: 0 },
   // approach paths start where the door's apron ends (no double paving)
   { kind: 'path', x0: -12, z0: -26, x1: -10, z1: -21 },
@@ -237,7 +237,7 @@ export const GROUND_RECTS: readonly GroundRect[] = [
   { kind: 'apron', x0: -5.5, z0: 12, x1: 3.5, z1: 15.6 },
   { kind: 'apron', x0: 7.5, z0: 11.5, x1: 20.5, z1: 15.6 },
   { kind: 'apron', x0: 8, z0: 30, x1: 18, z1: 34 }, // HQ forecourt, out to the HQ walk
-  { kind: 'apron', x0: -10.6, z0: -10.4, x1: -7.3, z1: -6 }, // Chant-off arch (meets the paddock path)
+  { kind: 'apron', x0: -11.3, z0: -10.4, x1: -8, z1: -6 }, // Chant-off arch (meets the paddock path; its east post stays 1.6 m clear of the pond: no wedge notch)
   { kind: 'apron', x0: 7.8, z0: -5.0, x1: 11.4, z1: -1.4 }, // Avoid Student Media gate, beside the bridge
   { kind: 'path', x0: 6, z0: -3.5, x1: 7.8, z1: -1.9 }, // bridge path to the media gate (no gap, full width)
 ];
@@ -864,7 +864,7 @@ export function kitSpot(id: string, loc: LocationId): { x: number; z: number } {
 }
 
 export type NpcKind =
-  | 'left' | 'unity' | 'salt' | 'grassroots' | 'regional' | 'observer' | 'media' | 'liberal'
+  | 'left' | 'unity' | 'salt' | 'grassroots' | 'observer' | 'media' | 'liberal'
   | 'secretariat' | 'guard' | 'reporter' | 'local' | 'delegate';
 
 export interface NpcDef {
@@ -899,7 +899,7 @@ export const NPCS: readonly NpcDef[] = [
   { id: 'n-grass', kind: 'grassroots', x: -4, z: 30, loc: 'L12', roam: 3, seed: 41 },
   { id: 'n-sec-hq', kind: 'secretariat', x: 10, z: 33, loc: 'L13', roam: 2, seed: 45 },
   { id: 'n-local-b', kind: 'local', x: -24, z: 34.8, loc: 'L14', roam: 3, seed: 49 },
-  { id: 'n-regional-bar', kind: 'regional', x: 26.5, z: 17, loc: 'L10', roam: 2.5, seed: 51 },
+  { id: 'n-liberal-bar', kind: 'liberal', x: 26.5, z: 17, loc: 'L10', roam: 2.5, seed: 51 },
 ];
 
 /** NPC body radius (m). */

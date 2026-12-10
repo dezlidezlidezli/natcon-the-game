@@ -12,7 +12,8 @@
 // - screenshots of both states (docs/screens/cards-<mg>-intro.png / -result.png, 390x844 @3x);
 // - the press guard (src/view/kit/ui.ts PressGuard), on the first game listed: a finger held from
 //   gameplay through the result card blocks every press until it lifts, and rapid tapping at the
-//   Replay position from before the card appears never replays within 0.8 s of the card.
+//   Replay position from before the card appears never replays within 0.8 s of the card; a tap
+//   right after a quick drag still presses (buttons fire on pointer-up, not on click).
 
 const { chromium } = require('playwright');
 const fs = require('node:fs');
@@ -230,6 +231,29 @@ async function guardChecks(browser, mg) {
       } catch {
         fail(`${mg}: a later tap on Replay did nothing`);
       }
+    }
+
+    // C) quick drag then tap (play-test: Chromium dropped the click of a tap right after a quick
+    //    drag): buttons fire on pointer-up inside, so the tap must replay
+    await page.goto(url);
+    await page.waitForSelector('[data-ui="res-again"]', { state: 'attached', timeout: 240000 });
+    await sleep(1500);
+    const sx = rp.x + 60, sy = rp.y - 120;
+    await touch(cdp, 'touchStart', [[sx, sy]]);
+    for (let k = 1; k <= 4; k++) {
+      await touch(cdp, 'touchMove', [[sx - k * 25, sy + k * 12]]);
+      await sleep(8);
+    }
+    await touch(cdp, 'touchEnd', []);
+    await sleep(40);
+    await touch(cdp, 'touchStart', [[rp.x, rp.y]]);
+    await sleep(40);
+    await touch(cdp, 'touchEnd', []);
+    try {
+      await page.waitForSelector('[data-ui="res-again"]', { state: 'detached', timeout: 1500 });
+      ok(`${mg}: quick drag then tap: the tap on Replay works`);
+    } catch {
+      fail(`${mg}: quick drag then tap: the tap on Replay did nothing`);
     }
   } catch (e) {
     fail(`${mg} guard: ${e.message.split('\n')[0]}`);

@@ -508,7 +508,7 @@ function blobShadow(rx: number, rz?: number): THREE.Mesh {
   return m;
 }
 
-const CAR_COLS = [PAL.flyer[0], PAL.flyer[2], PAL.paper, PAL.asphalt[0], PAL.flyer[1], PAL.leaf[1], PAL.metal[2], PAL.regional[1]];
+const CAR_COLS = [PAL.flyer[0], PAL.flyer[2], PAL.paper, PAL.asphalt[0], PAL.flyer[1], PAL.leaf[1], PAL.metal[2], PAL.rust[1]];
 
 function buildProp(p: PropDef, signs: SignLabel[]): THREE.Object3D | null {
   const g = new THREE.Group();
@@ -979,6 +979,8 @@ export function buildWorld(): World {
     if (!o) continue;
     scene.add(o);
     if (p.kind === 'tower') faders.push(makeFader(fade, { x0: p.x - 2.1, x1: p.x + 2.1, y1: 9.4, z0: p.z - 2.1, z1: p.z + 2.1 }));
+    // a sign post's board stands at head height: it fades like a tree when it hides the player
+    if (p.kind === 'post') faders.push(makeFader(fade, { x0: p.x - 0.9, x1: p.x + 0.9, y1: 2.45, z0: p.z - 0.15, z1: p.z + 0.2 }));
     if (p.kind === 'bus') faders.push(makeFader(fade, { x0: p.x - 5, x1: p.x + 5, y1: 3, z0: p.z - 1.3, z1: p.z + 1.3 }));
   }
 

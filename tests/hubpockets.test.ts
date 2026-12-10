@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { DOORS, PROPS, SPAWN, TOWER_LEGS, isBlocked } from '../src/data/hub';
+import { BODY_R, DOORS, GATE_HALF_W, PROPS, SPAWN, TOWER_LEGS, doorwayOf, isBlocked } from '../src/data/hub';
 import { walkStep } from '../src/data/hubPads';
 import { createRng } from '../src/sim/rng';
 
@@ -58,5 +58,29 @@ describe('campus pockets', () => {
     for (const [lx, lz] of TOWER_LEGS) expect(isBlocked(t.x + lx, t.z + lz, 0.05)).toBe(true);
     expect(isBlocked(t.x, t.z)).toBe(false);
     expect(openDirs(t.x, t.z)).toBeGreaterThanOrEqual(4);
+  });
+
+  it('outdoor gates: a body passes round either end, no notch beside it (play-test: Chant-off gate by the pond)', () => {
+    // The Chant-off gate's east end stood 0.89 m from the pond, just under a body's width (0.9 m):
+    // a notch the player slid into from the pad and wedged in. From each end, along the gate's
+    // line (its centre and both faces), the clear run to the next solid must either be closed
+    // (touching) or take a body with room to spare.
+    const need = 2 * BODY_R + 0.25;
+    const bad: string[] = [];
+    for (const d of DOORS.filter((x) => !x.building)) {
+      const w = doorwayOf(d);
+      const ax = Math.abs(d.nz); // gate runs across the door normal
+      const az = Math.abs(d.nx);
+      for (const side of [-1, 1]) {
+        for (const face of [-0.12, 0, 0.12]) {
+          const x0 = w.x + side * GATE_HALF_W * ax + d.nx * face;
+          const z0 = w.z + side * GATE_HALF_W * az + d.nz * face;
+          let run = 0;
+          while (run < need && !isBlocked(x0 + side * ax * (run + 0.02), z0 + side * az * (run + 0.02), 0.001)) run += 0.02;
+          if (run > 0.06 && run < need) bad.push(`${d.minigame} ${side < 0 ? 'west' : 'east'} end, face ${face}: ${run.toFixed(2)} m clear`);
+        }
+      }
+    }
+    expect(bad).toEqual([]);
   });
 });

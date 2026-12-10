@@ -125,8 +125,13 @@ export const HUB_MOMENTS = {
 
 export interface BingoSquare {
   id: string;
-  /** Printed on the square: at most 22 characters, plain ASCII. */
+  /** The square's full text (shown under the card when picked): at most 22 characters, plain ASCII. */
   label: string;
+  /**
+   * Shorter text printed in the grid cell when a word of `label` is too wide for it (tiny font,
+   * 32 px; wraps at spaces only, or after a hyphen). tests/hubbingo.test.ts checks every cell.
+   */
+  cell?: string;
   /** The main moment that ticks the square. */
   key: string;
   /** Every moment that ticks the square (always includes `key`). Core shape. */
@@ -154,7 +159,7 @@ export const BINGO_SQUARES = [
   { id: 'sq-fiddled-sleeve', label: 'Fiddled the sleeve', key: 'checkin:fiddled-sleeve', moments: ['checkin:fiddled-sleeve'], source: 'owner' },
   // Cog the motions
   { id: 'sq-signed-cog', label: 'Signed the cog', key: 'cog:signed-cog', moments: ['cog:signed-cog'], source: 'reported 2025' },
-  { id: 'sq-forged', label: 'Forged a signature', key: 'cog:forged-signature', moments: ['cog:forged-signature'], source: 'owner' },
+  { id: 'sq-forged', label: 'Forged a signature', cell: 'Forged a name', key: 'cog:forged-signature', moments: ['cog:forged-signature'], source: 'owner' },
   // Business committee
   { id: 'sq-ate-motion', label: 'Ate a motion', key: 'bizcomm:ate-motion', moments: ['bizcomm:ate-motion'], source: 'owner' },
   { id: 'sq-tore-motion', label: 'Tore up a motion', key: 'bizcomm:tore-motion', moments: ['bizcomm:tore-motion'], source: 'owner' },
@@ -165,20 +170,20 @@ export const BINGO_SQUARES = [
   { id: 'sq-exact-change', label: 'Exact change', key: 'dining:exact-change', moments: ['dining:exact-change'], source: 'invented' },
   // Avoid student media
   { id: 'sq-no-comment', label: 'No comment', key: 'media:no-comment', moments: ['media:no-comment'], source: 'reported 2025' },
-  { id: 'sq-quoted-anon', label: 'Quoted anonymously', key: 'media:quoted', moments: ['media:quoted', 'hub:heard-anonymously'], source: 'reported 2023' },
+  { id: 'sq-quoted-anon', label: 'Quoted anonymously', cell: 'Quoted anon.', key: 'media:quoted', moments: ['media:quoted', 'hub:heard-anonymously'], source: 'reported 2023' },
   { id: 'sq-unquoted', label: 'Made it unquoted', key: 'media:unquoted', moments: ['media:unquoted'], source: 'invented' },
   // Mix the punch
   { id: 'sq-punch-1145', label: 'Punch! at 11:45', key: 'punch:punch-1145', moments: ['punch:punch-1145', 'hub:heard-punch'], source: 'reported 2025' },
-  { id: 'sq-perfect-cup', label: 'Ratio: classified', key: 'punch:perfect-cup', moments: ['punch:perfect-cup'], source: 'invented' },
+  { id: 'sq-perfect-cup', label: 'Ratio: classified', cell: 'Ratio: secret', key: 'punch:perfect-cup', moments: ['punch:perfect-cup'], source: 'invented' },
   // Quorum pull
-  { id: 'sq-schrodinger', label: "Schrodinger's quorum", key: 'quorum:schrodinger', moments: ['quorum:schrodinger', 'hub:heard-quorum-possibly'], source: 'reported 2025' },
-  { id: 'sq-inquorate', label: 'Inquorate!', key: 'quorum:inquorate', moments: ['quorum:inquorate'], source: 'reported 2025' },
-  { id: 'sq-standing-outside', label: 'Standing outside', key: 'quorum:stood-outside', moments: ['quorum:stood-outside', 'hub:heard-standing-outside'], source: 'reported 2025' },
+  { id: 'sq-schrodinger', label: "Schrodinger's quorum", cell: 'Quorum? Maybe', key: 'quorum:schrodinger', moments: ['quorum:schrodinger', 'hub:heard-quorum-possibly'], source: 'reported 2025' },
+  { id: 'sq-inquorate', label: 'Inquorate!', cell: 'No quorum!', key: 'quorum:inquorate', moments: ['quorum:inquorate'], source: 'reported 2025' },
+  { id: 'sq-standing-outside', label: 'Standing outside', cell: 'Stood outside', key: 'quorum:stood-outside', moments: ['quorum:stood-outside', 'hub:heard-standing-outside'], source: 'reported 2025' },
   // En bloc rush
   { id: 'sq-en-bloc', label: 'Moved en bloc', key: 'enbloc:moved-en-bloc', moments: ['enbloc:moved-en-bloc'], source: 'reported 2025' },
   { id: 'sq-heard-en-bloc', label: 'Whole chapter en bloc', key: 'hub:heard-en-bloc', moments: ['hub:heard-en-bloc'], source: 'reported 2025' },
   { id: 'sq-whole-chapter', label: 'A whole chapter', key: 'enbloc:whole-chapter', moments: ['enbloc:whole-chapter'], source: 'reported 2025' },
-  { id: 'sq-duplicate', label: 'Merged a duplicate', key: 'enbloc:merged-duplicate', moments: ['enbloc:merged-duplicate'], source: 'reported 2025' },
+  { id: 'sq-duplicate', label: 'Merged a duplicate', cell: 'Merged a dupe', key: 'enbloc:merged-duplicate', moments: ['enbloc:merged-duplicate'], source: 'reported 2025' },
   // Chant-off (and heard on the hub)
   { id: 'sq-six-seven', label: 'Six seven!', key: 'chant:six-seven', moments: ['chant:six-seven', 'hub:heard-six-seven'], source: 'reported 2025' },
   { id: 'sq-shame', label: 'SHAME!', key: 'hub:heard-shame', moments: ['hub:heard-shame', 'chant:shame'], source: 'reported 2025' },
@@ -199,15 +204,15 @@ export const BINGO_SQUARES = [
   { id: 'sq-second-flyer', label: 'Handed a second flyer', key: 'hub:heard-second-flyer', moments: ['hub:heard-second-flyer'], source: 'reported 2026' },
   { id: 'sq-all-three', label: 'All three made it', key: 'hub:heard-all-three', moments: ['hub:heard-all-three', 'hub:heard-barely-meet'], source: 'reported 2026' },
   { id: 'sq-where-sorry', label: "Where's that, sorry?", key: 'hub:heard-where-sorry', moments: ['hub:heard-where-sorry'], source: 'invented' },
-  { id: 'sq-sandwich', label: 'Is BizComm a sandwich?', key: 'hub:heard-eats-paper', moments: ['hub:heard-eats-paper'], source: 'owner' },
+  { id: 'sq-sandwich', label: 'Is BizComm a sandwich?', cell: 'Is BizComm a sanga?', key: 'hub:heard-eats-paper', moments: ['hub:heard-eats-paper'], source: 'owner' },
   { id: 'sq-lions-den', label: "The lion's den", key: 'hub:heard-lions-den', moments: ['hub:heard-lions-den', 'hub:heard-nothing-happens'], source: 'reported 2026' },
   { id: 'sq-any-seat', label: 'Any seat taken?', key: 'hub:heard-any-seat', moments: ['hub:heard-any-seat'], source: 'reported 2025' },
   { id: 'sq-drop-bear', label: 'Drop bear sighting', key: 'hub:heard-drop-bear', moments: ['hub:heard-drop-bear'], source: 'reported 2024' },
   // Hub: officials and campus
-  { id: 'sq-be-kind', label: 'Thanked for kindness', key: 'hub:heard-be-kind', moments: ['hub:heard-be-kind'], source: 'owner' },
-  { id: 'sq-reaccredited', label: 'Re-accredited. Ish.', key: 'hub:heard-reaccreditation', moments: ['hub:heard-reaccreditation'], source: 'reported 2025' },
+  { id: 'sq-be-kind', label: 'Thanked for kindness', cell: 'Thanked for being kind', key: 'hub:heard-be-kind', moments: ['hub:heard-be-kind'], source: 'owner' },
+  { id: 'sq-reaccredited', label: 'Re-accredited. Ish.', cell: 'Re-accred. Ish.', key: 'hub:heard-reaccreditation', moments: ['hub:heard-reaccreditation'], source: 'reported 2025' },
   { id: 'sq-quorum-anyone', label: 'Quorum? Anyone?', key: 'hub:heard-quorum-anyone', moments: ['hub:heard-quorum-anyone'], source: 'reported 2025' },
-  { id: 'sq-rescinded', label: 'Carried. Rescinded.', key: 'hub:heard-rescinded', moments: ['hub:heard-rescinded'], source: 'reported 2025' },
+  { id: 'sq-rescinded', label: 'Carried. Rescinded.', cell: 'Carried. Undone.', key: 'hub:heard-rescinded', moments: ['hub:heard-rescinded'], source: 'reported 2025' },
   { id: 'sq-zero-of-418', label: 'Zero of 418', key: 'hub:heard-zero-of-418', moments: ['hub:heard-zero-of-418'], source: 'reported 2025' },
   { id: 'sq-quiet-time', label: 'Quiet time, mate', key: 'hub:heard-quiet-time', moments: ['hub:heard-quiet-time'], source: 'owner' },
   { id: 'sq-duck', label: 'Heckled by a duck', key: 'hub:heard-duck', moments: ['hub:heard-duck'], source: 'invented' },
@@ -215,7 +220,7 @@ export const BINGO_SQUARES = [
   { id: 'sq-session-delayed', label: 'Session delayed', key: 'hub:visit-session-delayed', moments: ['hub:visit-session-delayed'], source: 'reported 2025' },
   { id: 'sq-big-screen', label: 'Phone game, hour four', key: 'hub:visit-big-screen', moments: ['hub:visit-big-screen'], source: 'reported 2024' },
   { id: 'sq-water-tower', label: 'Found the water tower', key: 'hub:visit-water-tower', moments: ['hub:visit-water-tower'], source: 'owner' },
-  { id: 'sq-footbridge', label: 'Over the footbridge', key: 'hub:visit-footbridge', moments: ['hub:visit-footbridge'], source: 'owner' },
+  { id: 'sq-footbridge', label: 'Over the footbridge', cell: 'Over the bridge', key: 'hub:visit-footbridge', moments: ['hub:visit-footbridge'], source: 'owner' },
   { id: 'sq-kit-first', label: 'Clipped on a thing', key: 'hub:kit-first', moments: ['hub:kit-first'], source: 'invented' },
   { id: 'sq-kit-full', label: 'Nice lanyard', key: 'hub:kit-full', moments: ['hub:kit-full'], source: 'invented' },
   { id: 'sq-played-all', label: 'Every door stamped', key: 'hub:played-all', moments: ['hub:played-all'], source: 'invented' },

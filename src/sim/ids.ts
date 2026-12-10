@@ -9,16 +9,15 @@ export type FactionId =
   | 'unity' // Student Unity
   | 'salt' // Socialist Alternative
   | 'grassroots' // Other: Grassroots / Independent
-  | 'regional' // Other: Small & Regional indie
   | 'observer' // Other: First-year observer
   | 'media' // Other: Student media
   | 'liberal'; // Other: Lone Liberal
 
 export const FACTION_IDS: readonly FactionId[] = [
-  'left', 'unity', 'salt', 'grassroots', 'regional', 'observer', 'media', 'liberal',
+  'left', 'unity', 'salt', 'grassroots', 'observer', 'media', 'liberal',
 ];
 export const MAIN_FACTIONS: readonly FactionId[] = ['left', 'unity', 'salt'];
-export const OTHER_FACTIONS: readonly FactionId[] = ['grassroots', 'regional', 'observer', 'media', 'liberal'];
+export const OTHER_FACTIONS: readonly FactionId[] = ['grassroots', 'observer', 'media', 'liberal'];
 
 export function isFactionId(v: unknown): v is FactionId {
   return typeof v === 'string' && (FACTION_IDS as readonly string[]).includes(v);

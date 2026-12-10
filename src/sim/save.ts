@@ -8,7 +8,7 @@ import { isFactionId, isMinigameId, type BingoSquareId, type FactionId, type Kit
  * To change the format: bump SAVE_VERSION, add a migration step to MIGRATIONS that converts the
  * previous version's raw object, and default the new field in normalizeSave().
  */
-export const SAVE_VERSION = 1;
+export const SAVE_VERSION = 2;
 export const SAVE_KEY = 'natcon.save';
 
 export interface Settings {
@@ -96,7 +96,27 @@ const strList = (v: unknown, max = 500): string[] =>
  */
 export const MIGRATIONS: Record<number, (raw: Raw) => Raw> = {
   0: (raw) => ({ ...raw, version: 1 }),
+  // v2: the 'regional' faction was removed at the owner's request; those delegates become
+  // Grassroots / Independent. Faction is only stored in the profile (no per-faction stats, kit or
+  // bingo keys), so that is the only field to move.
+  1: (raw) => {
+    const p = isObj(raw.profile) ? raw.profile : null;
+    const profile = p && p.faction === 'regional' ? { ...p, faction: 'grassroots' } : raw.profile;
+    return { ...raw, ...(profile === undefined ? {} : { profile }), version: 2 };
+  },
 };
+
+/** Saved faction ids that no longer exist, and what they became. */
+const RETIRED_FACTIONS: ReadonlyMap<string, FactionId> = new Map([['regional', 'grassroots']]);
+/** Any unknown saved faction string falls back to this (an independent: no bloc to belong to). */
+const FALLBACK_FACTION: FactionId = 'grassroots';
+
+/** A saved faction value as a valid FactionId: null stays null (not chosen yet). */
+export function coerceFaction(v: unknown): FactionId | null {
+  if (isFactionId(v)) return v;
+  if (typeof v !== 'string' || v === '') return null;
+  return RETIRED_FACTIONS.get(v) ?? FALLBACK_FACTION;
+}
 
 /** Run migrations up to SAVE_VERSION. Unknown future versions are kept as-is and normalised. */
 export function migrate(raw: Raw): Raw {
@@ -141,7 +161,7 @@ export function normalizeSave(input: unknown, bingoSeed = 1): SaveData {
       extraTime: bool(s.extraTime, d.settings.extraTime),
     },
     profile: {
-      faction: isFactionId(p.faction) ? p.faction : null,
+      faction: coerceFaction(p.faction),
       name: typeof p.name === 'string' ? p.name.slice(0, 16) : '',
       look: {
         skin: int(l.skin, DEFAULT_LOOK.skin, 0, 15),

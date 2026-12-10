@@ -72,7 +72,7 @@ minigame (listed under each game). There are no perks, weaknesses or balance cha
   [owner look; reported 2026 flyers joke] See T7.
 - **F4 Other** — choose one:
   - **O1 Grassroots / Independent** — *All three of you.* [reported 2026]
-  - **O2 Small & Regional indie** — *Drove six hours; "where's that, sorry?"* [invented]
+  - ~~O2 Small & Regional indie~~ — removed at the owner's request (see DECISIONS.md).
   - **O3 First-year observer** — *A lanyard reading OBSERVER; everyone explains things to you,
     wrongly.* [invented]
   - **O4 Student media** — *Notepad only: the floor banned filming again.* [reported 2025]
@@ -266,7 +266,6 @@ round ends with a score and a grade (D3).
 - **Ends.** Key and towel handed over, with a score for time. Handing over 3 × $20 still finishes,
   with a grade of "We'll hold the full $60."
 - **Faction flavour.** Bag contents: SAlt, a stack of papers. Unity, spare proxy forms. Left, badges.
-  Regional, exact cash right on top.
 
 ### M6 — Mix the punch *(L4 Common room)*
 *11:45pm, the floor hits its midnight stop, someone yells "Punch!", and you have a tub and a stack

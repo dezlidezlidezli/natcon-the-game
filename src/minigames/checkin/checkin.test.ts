@@ -396,7 +396,7 @@ describe('checkin sim', () => {
     for (const flick of [false, true]) {
       const run = runHeadless(checkinSim, {
         seed: 8,
-        faction: 'regional',
+        faction: 'grassroots',
         maxSeconds: 90,
         bot: (s, _rng, tick) => {
           const t = target(s)!;

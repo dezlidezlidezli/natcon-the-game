@@ -23,7 +23,7 @@ export const DOOR_LOOK: Record<MinigameId, DoorLook> = {
   // a room key
   keytowel: { col: PAL.flyer[2], fg: PAL.paper, icon: ['.###...', '#o.o#..', '#...#..', '.###...', '..#....', '..##...', '..###..'] },
   // a fork and plate
-  dining: { col: PAL.regional[1], fg: PAL.paper, icon: ['#.#.###', '#.#.#o#', '###.#o#', '.#..#o#', '.#..###', '.#.....', '.#.....'] },
+  dining: { col: PAL.rust[1], fg: PAL.paper, icon: ['#.#.###', '#.#.#o#', '###.#o#', '.#..#o#', '.#..###', '.#.....', '.#.....'] },
   // a cog
   cog: { col: PAL.marker[1], fg: DARK, icon: ['..#.#..', '.#####.', '##o#o##', '.##.##.', '##o#o##', '.#####.', '..#.#..'] },
   // a megaphone

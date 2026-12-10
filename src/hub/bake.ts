@@ -23,6 +23,8 @@ export const FADE_SLOTS = 6;
  * what is inside it outright (a closed door leaf while its moving copy slides).
  */
 export const FADE_ALPHA = 0.25;
+/** Opacity steps per unit while a box eases (FADE_ALPHA is a whole step: 3 of 12). */
+const FADE_STEPS = 12;
 export class FadeBoxes {
   readonly boxes = { value: Array.from({ length: FADE_SLOTS }, () => new THREE.Vector4(1, 1, -1, -1)) };
   readonly tops = { value: new Array<number>(FADE_SLOTS).fill(-1) };
@@ -35,6 +37,8 @@ export class FadeBoxes {
   readonly hole = { value: new THREE.Vector4(-1e4, -1e4, 1, 1) };
   private owner: (object | null)[] = new Array<object | null>(FADE_SLOTS).fill(null);
   private want = new Array<number>(FADE_SLOTS).fill(1);
+  /** The eased opacity; `alphas` publishes it in FADE_STEPS steps (see tick). */
+  private eased = new Array<number>(FADE_SLOTS).fill(1);
   private last = 0;
 
   /** Turn a box on or off for `who`; returns false when every slot is taken. */
@@ -58,6 +62,7 @@ export class FadeBoxes {
     this.tops.value[j] = b.y1 + (full ? 1000 : 0);
     this.want[j] = full ? 1 : FADE_ALPHA;
     this.alphas.value[j] = 1;
+    this.eased[j] = 1;
     return true;
   }
 
@@ -66,6 +71,7 @@ export class FadeBoxes {
     this.boxes.value[i]!.set(1, 1, -1, -1);
     this.tops.value[i] = -1;
     this.alphas.value[i] = 1;
+    this.eased[i] = 1;
     this.want[i] = 1;
   }
 
@@ -75,10 +81,15 @@ export class FadeBoxes {
     this.last = t;
     for (let i = 0; i < FADE_SLOTS; i++) {
       if (!this.owner[i] || this.tops.value[i]! > 500) continue;
-      const a = this.alphas.value[i]!;
+      const a = this.eased[i]!;
       const w = this.want[i]!;
       const n = w < a ? Math.max(w, a - dt * 3) : Math.min(w, a + dt * 3);
-      this.alphas.value[i] = n;
+      this.eased[i] = n;
+      // Published in whole steps (9 over the quarter second), not every frame: a continuously
+      // easing see-through blend wobbled single colour channels by 1/255 up and down from frame
+      // to frame (the flicker guard's hub-walk blips inside a fading building). Steps also keep
+      // the colour pass (ncA < 0.999) and the outline clip (< 0.98) switching on the same frame.
+      this.alphas.value[i] = n === w ? w : Math.round(n * FADE_STEPS) / FADE_STEPS;
       if (w === 1 && n >= 1) this.free(i);
     }
   }

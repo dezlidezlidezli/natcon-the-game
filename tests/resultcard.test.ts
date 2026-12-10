@@ -1,6 +1,6 @@
 /** Result card wording and marks (src/view/kit/ui.ts): plain words, robust to custom grade labels. */
 import { describe, expect, it } from 'vitest';
-import { PressGuard, metaRows, resultMark, showNewBest } from '../src/view/kit/ui';
+import { ButtonPresses, PressGuard, metaRows, resultMark, showNewBest } from '../src/view/kit/ui';
 import { textWidth } from '../src/view/render/font';
 
 describe('result card', () => {
@@ -72,5 +72,44 @@ describe('card press guard (play-test: a pour landed on Replay as the card appea
     expect(g.accepts(5.4)).toBe(true);
     g.show(50, 1); // a second show() never re-arms or moves the clock
     expect(g.accepts(5.5)).toBe(true);
+  });
+});
+
+describe('card buttons fire on pointer-up inside the button (not on a synthetic click)', () => {
+  it('quick drag then tap: the tap fires on its own pointer-up, with no click needed', () => {
+    const g = new PressGuard(0.8);
+    const p = new ButtonPresses();
+    g.show(10, 0);
+    // a quick drag elsewhere on the card (pointer 1) ends at 11.00 ...
+    g.lift(0);
+    // ... and a tap on Back to campus begins 50 ms later (pointer 2)
+    expect(p.down('res-campus', 2, g.accepts(11.05))).toBe(true);
+    g.lift(0);
+    expect(p.up('res-campus', 2, true)).toBe(true);
+    // the drag's pointer never pressed the button, so its release never fires it
+    expect(p.up('res-campus', 1, true)).toBe(false);
+  });
+
+  it('a press must begin on the same button and end inside it', () => {
+    const p = new ButtonPresses();
+    expect(p.up('res-again', 5, true)).toBe(false); // began elsewhere, released on the button
+    p.down('res-again', 6, true);
+    expect(p.up('res-again', 6, false)).toBe(false); // slid off before release
+    p.down('res-again', 7, true);
+    p.cancel('res-again', 7);
+    expect(p.up('res-again', 7, true)).toBe(false); // cancelled (scroll, system gesture)
+    p.down('res-again', 8, true);
+    expect(p.down('res-again', 9, true)).toBe(false); // a second finger does not steal the press
+    expect(p.up('res-again', 9, true)).toBe(false);
+    expect(p.up('res-again', 8, true)).toBe(true);
+  });
+
+  it('a press the guard refused when it began never fires, even if released after the delay', () => {
+    const g = new PressGuard(0.8);
+    const p = new ButtonPresses();
+    g.show(10, 0);
+    p.down('res-again', 1, g.accepts(10.3));
+    expect(g.accepts(11)).toBe(true);
+    expect(p.up('res-again', 1, true)).toBe(false);
   });
 });

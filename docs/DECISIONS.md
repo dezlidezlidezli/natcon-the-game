@@ -12,7 +12,7 @@ These override anything in `PROPOSAL.md` that disagrees.
 - Meters: a Numbers tally that only goes up (saved), and a per-visit Deposit that starts at $50 and is
   docked by comic failures (never saved). No Energy, Cred or faction floor share.
 - Set-up is one skippable screen: faction (Student Left, Student Unity, Socialist Alternative, Other:
-  Grassroots/Independent, Small & Regional indie, First-year observer, Student media, Lone Liberal),
+  Grassroots/Independent, First-year observer, Student media, Lone Liberal),
   with optional name and look. Faction is flavour only.
 
 ## First release: ten minigames
@@ -84,3 +84,5 @@ These override anything in `PROPOSAL.md` that disagrees.
 - The keffiyeh stays as the Socialist Alternative look.
 - "Do. You. Fight?" appears only in the Chant-off, never as a hub speech bubble.
 - The Lone Liberal stays in, teased for habits like every other faction.
+- Regional delegate type removed at the owner's request (save v2 migrates a saved 'regional'
+  faction to Grassroots / Independent; any unknown saved faction also falls back to Grassroots).

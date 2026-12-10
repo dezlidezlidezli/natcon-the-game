@@ -84,7 +84,7 @@ export function createBizcommView(host: ViewHost): MinigameView<BizcommState, Bi
   add(chair.root);
   const committee: Character[] = [];
   const seats: [number, number, number][] = [[2.15, -5.1, -0.7], [2.15, -2.2, -0.5]];
-  const kinds: FactionId[] = (['unity', 'left', 'salt', 'grassroots', 'regional', 'liberal', 'media', 'observer'] as FactionId[]).filter((k) => k !== host.faction);
+  const kinds: FactionId[] = (['unity', 'left', 'salt', 'grassroots', 'liberal', 'media', 'observer'] as FactionId[]).filter((k) => k !== host.faction);
   seats.forEach(([x, z, r], i) => {
     const c = makeCharacter({ kind: kinds[(i + host.seed) % kinds.length] as FactionId, seed: host.seed + i * 13, tag: null, pose: 'idle' });
     c.root.position.set(x, 0, z);

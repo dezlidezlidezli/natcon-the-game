@@ -34,7 +34,7 @@ export const SWATCHES: readonly Swatch[] = [
   { fill: PAL.salt[1], dark: PAL.salt[0], fg: PAL.paper },
   { fill: PAL.flyer[1], dark: PAL.marker[0], fg: INK },
   { fill: PAL.flyer[4], dark: PAL.grassroots[0], fg: INK },
-  { fill: PAL.flyer[3], dark: PAL.regional[1], fg: INK },
+  { fill: PAL.flyer[3], dark: PAL.rust[1], fg: INK },
   { fill: PAL.media[1], dark: PAL.media[0], fg: PAL.paper },
 ];
 const sw = (i: number): Swatch => SWATCHES[i] as Swatch;

@@ -27,6 +27,7 @@ export const PAL = {
   wood: ['#4d3522', '#6f4f31', '#906c45', '#b08d5f'],
   glass: ['#1e2a31', '#2d4550', '#5f8794'],
   metal: ['#5d5c58', '#8b8a84', '#b5b3aa'],
+  rust: ['#6e2a1e', '#a8452e', '#e0b08a'],
   // ---- reserved, saturated: characters and interactables only
   marker: ['#f08a10', '#ffc83a', '#ffe98a', '#fffbe0'],
   you: ['#0f6f86', '#22b8d4', '#8beeff'],
@@ -35,7 +36,6 @@ export const PAL = {
   salt: ['#2a2a30', '#43434c'],
   media: ['#4a2a6e', '#7c48b0', '#b48ae0'],
   grassroots: ['#2f5e2a', '#4f8f3f', '#cfe3a8'],
-  regional: ['#6e2a1e', '#a8452e', '#e0b08a'],
   observer: ['#5d5c58', '#9a9890', '#f6f0dc'],
   liberal: ['#3f6a9a', '#8fb6dc', '#e8eef4'],
   vest: ['#7d8418', '#c9d22e', '#eef27a'],

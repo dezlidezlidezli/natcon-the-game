@@ -5,10 +5,13 @@
  */
 import { createRng } from '../sim/rng';
 import { BINGO_SQUARES, FREE_SQUARE, BINGO_CARD } from '../data/content/bingo';
+import { TINY, textWidth } from '../view/render/font';
 
 export interface Square {
   id: string;
   label: string;
+  /** Shorter grid-cell text (content `cell`), when the label has a word too wide for a cell. */
+  cell?: string;
   moments: readonly string[];
   free?: boolean;
 }
@@ -70,4 +73,28 @@ export function applyMoment(card: readonly Square[], ticked: string[], key: stri
   const lines = now.length > before ? now.filter((l) => l.some((i) => newly.includes((card[i] as Square).id))) : [];
   const full = card.every((_, i) => isTicked(card, ticked, i));
   return { ticked: newly, lines, full };
+}
+
+/**
+ * A bingo cell's lines (tiny font, upper case): wrapped at spaces only, never mid-word; a word
+ * still too wide may break after its own hyphen. Words join on a line only within `maxW - 2` (a
+ * pixel clear of the cell border each side); a single word may use the full `maxW`. `fits` is
+ * false when a line is still wider than `maxW` (the caller draws it condensed) or there are more
+ * than `maxLines` lines. Commas are dropped (the tiny font has none).
+ * (Play-test: "SANDWI-CH", "BICOMM-IT" from mid-word hyphenation.)
+ */
+export function cellLines(sq: Pick<Square, 'label' | 'cell'>, maxW: number, maxLines = 4): { lines: string[]; fits: boolean } {
+  const words: string[] = [];
+  for (const w of (sq.cell ?? sq.label).toUpperCase().replace(/,/g, '').split(/\s+/).filter(Boolean)) {
+    if (textWidth(w, TINY) <= maxW || !w.slice(0, -1).includes('-')) words.push(w);
+    else words.push(...w.split(/(?<=-)(?!$)/));
+  }
+  const lines: string[] = [];
+  for (const w of words) {
+    const last = lines[lines.length - 1];
+    const glue = last !== undefined && !last.endsWith('-') ? ' ' : '';
+    if (last !== undefined && textWidth(last + glue + w, TINY) <= maxW - 2) lines[lines.length - 1] = last + glue + w;
+    else lines.push(w);
+  }
+  return { lines, fits: lines.length <= maxLines && lines.every((l) => textWidth(l, TINY) <= maxW) };
 }

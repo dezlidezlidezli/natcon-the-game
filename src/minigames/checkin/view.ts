@@ -191,10 +191,10 @@ export function drawItem(ctx: Ctx, kind: ItemKind | 'lanyard' | 'key' | 'towel',
       return;
     }
     case 'snack': {
-      panel(ctx, { x: x + 3, y: y + 14, w: w - 6, h: 22 }, PAL.regional[2], { border: INK });
+      panel(ctx, { x: x + 3, y: y + 14, w: w - 6, h: 22 }, PAL.rust[2], { border: INK });
       for (let i = x + 4; i < x + w - 4; i += 3) {
-        fill(ctx, i, y + 12, 2, 3, PAL.regional[2]);
-        fill(ctx, i, y + 35, 2, 3, PAL.regional[2]);
+        fill(ctx, i, y + 12, 2, 3, PAL.rust[2]);
+        fill(ctx, i, y + 35, 2, 3, PAL.rust[2]);
       }
       fill(ctx, x + 3, y + 14, 6, 22, PAL.wood[2]);
       fill(ctx, x + w - 9, y + 14, 6, 22, PAL.wood[2]);
@@ -386,7 +386,7 @@ export function createCheckinView(host: ViewHost): MinigameView<CheckinState, Ch
   me.root.position.set(2.35, 0, -0.55);
   me.root.rotation.y = -1.75;
   scene.add(me.root);
-  const kinds = (['unity', 'left', 'salt', 'grassroots', 'regional', 'observer', 'media', 'liberal'] as const).filter((k) => k !== host.faction);
+  const kinds = (['unity', 'left', 'salt', 'grassroots', 'observer', 'media', 'liberal'] as const).filter((k) => k !== host.faction);
   const queue: Character[] = [];
   for (let i = 0; i < 4; i++) {
     const kind = kinds[(host.seed + i * 3) % kinds.length] as (typeof kinds)[number];

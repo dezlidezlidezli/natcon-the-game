@@ -9,7 +9,6 @@ export type ContentFactionId =
   | 'unity'
   | 'salt'
   | 'grassroots'
-  | 'regional'
   | 'observer'
   | 'media'
   | 'liberal';
@@ -20,7 +19,6 @@ export type ShirtKey =
   | 'cream-red-pocket' // cream shirt, small red pocket lettering
   | 'own-clothes' // no uniform shirt
   | 'indie-purple' // plain tee in the --indie token
-  | 'flannel-check' // checked overshirt
   | 'plain-grey' // plain tee, nothing to say yet
   | 'plain-black' // plain dark tee, pen in collar
   | 'pressed-collar'; // ironed collared shirt
@@ -30,7 +28,6 @@ export type AccessoryKey =
   | 'keffiyeh' // bold checked keffiyeh, drawn respectfully
   | 'badge-cluster'
   | 'tote-bag'
-  | 'car-keys'
   | 'observer-lanyard'
   | 'notepad'
   | 'tie';
@@ -107,17 +104,6 @@ export const FACTIONS = [
     source: 'reported 2026',
   },
   {
-    id: 'regional',
-    name: 'Small & Regional indie',
-    short: 'Regional',
-    group: 'other',
-    tagline: "Drove six hours. Where's that, sorry?",
-    blurb: "Drove six hours. Where's that, sorry?",
-    nameTag: 'INDIE',
-    look: { shirt: 'flannel-check', accessory: 'car-keys', tokens: ['straw', 'gum'] },
-    source: 'invented',
-  },
-  {
     id: 'observer',
     name: 'First-year observer',
     short: 'Observer',
@@ -155,12 +141,12 @@ export const FACTIONS = [
 /** Order of the set-up tiles: three main tiles, then "Other" with its sub-choices. */
 export const SETUP_ORDER = {
   main: ['left', 'unity', 'salt'],
-  other: ['grassroots', 'regional', 'observer', 'media', 'liberal'],
+  other: ['grassroots', 'observer', 'media', 'liberal'],
 } as const satisfies { main: readonly ContentFactionId[]; other: readonly ContentFactionId[] };
 
 /** Label on the "Other" tile in set-up. */
 export const OTHER_TILE = {
   name: 'Other',
   nameTag: 'OTHER',
-  tagline: 'Independent, regional, new, press, or brave.',
+  tagline: 'Independent, new, press, or brave.',
 } as const;

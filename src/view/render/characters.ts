@@ -8,7 +8,6 @@
  *   left       cream shirt with a red pocket square (enlarged so it reads at hub zoom)
  *   salt       charcoal top with a bold black-and-white check keffiyeh (drawn plainly)
  *   grassroots green tee and a canvas tote
- *   regional   red-brown check flannel
  *   observer   grey tee with a big OBSERVER card on the lanyard
  *   media      purple jacket, press pass, cap, notepad (filming is banned)
  *   liberal    pale blue button shirt
@@ -279,13 +278,6 @@ function shirtFront(kind: CharacterKind): Decal {
           rect(g, 13, 5, 10, 10, PAL.left[2]);
           rect(g, 13, 5, 10, 1, '#8e1219');
           drawText(g, 'SL', 15, 8, PAL.left[1], { font: tinyFont });
-          break;
-        case 'regional':
-          for (let i = 0; i < 24; i += 4) {
-            rect(g, i, 0, 2, 24, PAL.regional[0]);
-            rect(g, 0, i, 24, 2, PAL.regional[0]);
-          }
-          rect(g, 11, 3, 2, 21, PAL.regional[2]);
           break;
         case 'observer':
           rect(g, 9, 0, 1, 8, PAL.you[0]);
