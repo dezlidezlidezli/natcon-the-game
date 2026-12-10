@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { follow, texelSnap } from '../src/hub/camfollow';
+import { stickSpeed, STICK_FULL, PAD_SLOW } from '../src/hub/camfollow';
 
 /** Device px per texel at 390x844@3 (world grid scale 5) and the hub's metres per texel. */
 const S = 5;
@@ -73,5 +74,42 @@ describe('hub camera follow', () => {
       worst = Math.max(worst, Math.abs(shownX - (-cx / QX) * S));
     }
     expect(worst).toBeGreaterThan(2);
+  });
+});
+
+describe('analogue stick', () => {
+  const DEAD = 0.12;
+  it('is zero in the dead zone, proportional up to STICK_FULL, full beyond', () => {
+    expect(stickSpeed(0.05, DEAD)).toBe(0);
+    expect(stickSpeed(DEAD, DEAD)).toBe(0);
+    const a = stickSpeed(DEAD + 0.06, DEAD);
+    const b = stickSpeed(DEAD + 0.12, DEAD);
+    expect(a).toBeGreaterThan(0);
+    expect(a).toBeLessThan(0.2); // a small deflection is a small speed
+    expect(b / a).toBeCloseTo(2, 6); // proportional
+    expect(stickSpeed(STICK_FULL, DEAD)).toBe(1);
+    expect(stickSpeed(0.9, DEAD)).toBe(1);
+  });
+  it('covers the same ground at 30, 60 and 120 Hz', () => {
+    const dist = (hz: number): number => {
+      let x = 0;
+      const dt = 1 / hz;
+      for (let i = 0; i < hz; i++) x += stickSpeed(0.3, DEAD) * PAD_SLOW * dt;
+      return x;
+    };
+    expect(dist(30)).toBeCloseTo(dist(60), 9);
+    expect(dist(120)).toBeCloseTo(dist(60), 9);
+    expect(dist(60)).toBeCloseTo(((0.3 - DEAD) / (STICK_FULL - DEAD)) * PAD_SLOW, 9);
+  });
+});
+
+describe('texelSnap hysteresis', () => {
+  it('does not flip the rendered camera back and forth on a half-texel boundary', () => {
+    const out = texelSnap(0.49, 0, 1, 1, undefined, 0.15);
+    expect(out.x).toBe(0);
+    for (const x of [0.51, 0.49, 0.52, 0.6, 0.48]) expect(texelSnap(x, 0, 1, 1, out, 0.15).x).toBe(0);
+    expect(texelSnap(0.66, 0, 1, 1, out, 0.15).x).toBe(1);
+    expect(texelSnap(0.4, 0, 1, 1, out, 0.15).x).toBe(1);
+    expect(Math.abs(out.sx)).toBeLessThanOrEqual(0.65 + 1e-9);
   });
 });

@@ -38,7 +38,7 @@ export const MINIGAME_MOMENTS = {
   dining: {
     'hot-lunch': 'Reached the bain-marie while it was still hot',
     'bumped-back': 'Got bumped back a place',
-    'exact-change': 'Made change for the vending machine',
+    'exact-change': 'Paid a registration fee in exact change',
   },
   media: {
     'no-comment': 'Spotted by student media (no comment)',

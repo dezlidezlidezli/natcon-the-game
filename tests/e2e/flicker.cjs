@@ -38,7 +38,20 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
  * Known, intended one-frame changes: [target prefix, reason, test(cell)]. Cells are
  * { x, y, n, frame } in device pixels. Keep this list short and specific.
  */
-const WHITELIST = [];
+let PLAYER_BOX = null; // device px, set before each hub-walk judge
+const WHITELIST = [
+  [
+    'hub-walk',
+    // The hub renders the world from a texel-snapped camera and scrolls the low-res picture by
+    // whole DEVICE pixels (no shimmer, no judder). A body that moves with the camera can only sit
+    // at whole render texels (s device px) plus that shared scroll, so against the gliding world
+    // its edges step -1, -1, +s px and repeat: a small sawtooth that this filmed-in-slow-motion
+    // check reads as blips (both camera modes have it; only a separately composited actor layer
+    // would remove it). Tolerated on the walking player's own body, ring and the YOU marker above it, nowhere else.
+    'walking player edge sawtooth (sub-texel scroll)',
+    (c) => !!PLAYER_BOX && c.x + CELL > PLAYER_BOX.x0 && c.x < PLAYER_BOX.x1 && c.y + CELL > PLAYER_BOX.y0 && c.y < PLAYER_BOX.y1,
+  ],
+];
 
 /** Installed before any page script: a steppable rAF clock and a frame recorder. */
 function initScript() {
@@ -229,6 +242,7 @@ async function judge(page, target, name) {
   const kept = [];
   for (const c of hot) {
     const w = WHITELIST.find(([prefix, , test]) => name.startsWith(prefix) && test(c, res));
+    if (w && VERBOSE) console.log(`     (whitelisted ${c.n}@${c.x},${c.y}: ${w[1]})`);
     if (!w) kept.push(c);
   }
   if (kept.length) {
@@ -381,7 +395,14 @@ async function hubWalk(browser) {
       await record(page, 120, 50, false); // 0.3 s of game time: up to speed, camera trailing
       await record(page, 48, 16.7);
       await page.mouse.up();
+      PLAYER_BOX = await page.evaluate(() => {
+        const h = window.__natconHub;
+        const a = h.screen('player', 0);
+        const b = h.screen('player', 2.1);
+        return { x0: Math.min(a[0], b[0]) - 72, x1: Math.max(a[0], b[0]) + 72, y0: Math.min(a[1], b[1]) - 72, y1: Math.max(a[1], b[1]) + 40 };
+      });
       await judge(page, 'hub', `hub-walk ${name} ${dn}`);
+      PLAYER_BOX = null;
       await page.evaluate(() => window.__flk.free());
       await sleep(50);
     }

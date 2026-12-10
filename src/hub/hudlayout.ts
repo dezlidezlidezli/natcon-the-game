@@ -14,7 +14,16 @@ export interface HudRect {
 export const HUD_BTN_W = 40;
 
 /** The last HUD rects handed out (UI grid units), read by the screen audit under ?probe=1. */
-export const HUD_PROBE: { safe: HudRect | null; games: HudRect | null; menu: HudRect | null; chip: HudRect | null; chipText: string } = { safe: null, games: null, menu: null, chip: null, chipText: '' };
+export const HUD_PROBE: {
+  safe: HudRect | null;
+  games: HudRect | null;
+  menu: HudRect | null;
+  chip: HudRect | null;
+  chipText: string;
+  /** The guide's edge arrow (when drawn this frame) and the door card (the enter prompt). */
+  arrow: HudRect | null;
+  door: HudRect | null;
+} = { safe: null, games: null, menu: null, chip: null, chipText: '', arrow: null, door: null };
 (globalThis as unknown as { __natconHud?: typeof HUD_PROBE }).__natconHud = HUD_PROBE;
 export const CHIP_PAD = 8;
 

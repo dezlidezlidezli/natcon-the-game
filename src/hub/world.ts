@@ -45,7 +45,7 @@ export interface Fader {
   y1: number;
   z0: number;
   z1: number;
-  set(faded: boolean): void;
+  set(faded: boolean, dt?: number): void;
   faded: boolean;
 }
 
@@ -67,6 +67,8 @@ export interface World {
   scene: THREE.Scene;
   doors: Map<MinigameId, DoorHandle>;
   faders: Fader[];
+  /** The shared fade boxes (the pipeline's outline mask leaves faded regions out). */
+  fade: FadeBoxes;
   signs: SignLabel[];
   addKit(id: string, x: number, z: number): KitPickup;
   update(t: number): void;
@@ -204,14 +206,16 @@ function makeFader(fade: FadeBoxes, box: { x0: number; x1: number; y1: number; z
   const f: Fader = {
     ...box,
     faded: false,
-    set(on) {
-      // hysteresis: never flip on a single frame (a tree at the edge of the sight line used to
-      // strobe between solid and checkerboard); fade after 4 agreeing frames, restore after 12
+    set(on, dt = 1 / 60) {
+      // hysteresis in GAME time (frames were not enough: at 120 Hz or in slow motion a building on
+      // the edge of the test faded and came back over and over, a whole facade of windows
+      // blinking): fade after 0.07 s of agreeing, restore only after 0.7 s
       if (on === f.faded) {
         streak = 0;
         return;
       }
-      if (++streak < (on ? 4 : 12)) return;
+      streak += Math.max(0, Math.min(0.1, dt));
+      if (streak < (on ? 0.07 : 0.7)) return;
       streak = 0;
       if (fade.set(f, on, box)) f.faded = on;
     },
@@ -994,6 +998,7 @@ export function buildWorld(): World {
     scene,
     doors,
     faders,
+    fade,
     signs,
     addKit(id, x, z) {
       const root = kitMesh(id);

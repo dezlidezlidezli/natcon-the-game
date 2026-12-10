@@ -85,6 +85,8 @@ async function frameRects(page, W) {
       arrow: L.arrow ? T({ x: L.arrow[0] - 4, y: L.arrow[1] - 10, w: 8, h: 6 }) : null,
       chip: st.mode === 'walk' && !st.modal && !st.screen ? U(h.chip) : null,
       chipText: h.chipText,
+      edgeArrow: st.mode === 'walk' && !st.modal && !st.screen ? U(h.arrow) : null,
+      doorCard: st.mode === 'walk' && !st.modal && !st.screen ? U(h.door) : null,
       games: U(h.games),
       menu: U(h.menu),
       safe: U(h.safe),
@@ -98,7 +100,7 @@ function checkFrame(f, vp, where, W, H) {
   for (let i = 0; i < ls.length; i++) {
     const a = ls[i];
     for (let j = i + 1; j < ls.length; j++) if (hit(a, ls[j])) report('LABEL-LABEL', vp, where, `${a.text} / ${ls[j].text}`);
-    for (const [n, r] of [['chip', f.chip], ['Games', f.games], ['Menu', f.menu]]) if (r && hit(a, r)) report('LABEL-HUD', vp, where, `${a.kind} "${a.text}" under ${n}${n === 'chip' ? ` "${f.chipText}"` : ''}`);
+    for (const [n, r] of [['chip', f.chip], ['Games', f.games], ['Menu', f.menu], ['edge arrow', f.edgeArrow], ['door card', f.doorCard]]) if (r && hit(a, r)) report('LABEL-HUD', vp, where, `${a.kind} "${a.text}" under ${n}${n === 'chip' ? ` "${f.chipText}"` : ''}`);
     for (const [n, r] of [['player', f.player], ['YOU arrow', f.arrow]]) if (r && hit(a, r)) report('LABEL-PLAYER', vp, where, `${a.kind} "${a.text}" over the ${n}`);
     if (a.x < 0 || a.y < 0 || a.x + a.w > W || a.y + a.h > H) report('CLIPPED', vp, where, `${a.kind} "${a.text}" ${r1(a.x)},${r1(a.y)} ${r1(a.w)}x${r1(a.h)}`);
   }
@@ -106,7 +108,11 @@ function checkFrame(f, vp, where, W, H) {
     for (const [n, r] of [['player', f.player], ['YOU arrow', f.arrow]]) if (r && hit(f.chip, r)) report('CHIP-PLAYER', vp, where, `guide chip over the ${n}`);
     for (const r of [f.games, f.menu]) if (r && hit(f.chip, r)) report('LABEL-HUD', vp, where, `guide chip under a HUD button`);
   }
-  for (const [n, r] of [['chip', f.chip], ['Games', f.games], ['Menu', f.menu]]) if (r && (r.x < 0 || r.y < 0 || r.x + r.w > W || r.y + r.h > H)) report('CLIPPED', vp, where, `${n} outside the screen`);
+  for (const [n, r] of [['edge arrow', f.edgeArrow], ['door card', f.doorCard]]) {
+    if (!r) continue;
+    for (const [m, o] of [['chip', f.chip], ['Games', f.games], ['Menu', f.menu], ['player', f.player]]) if (o && hit(r, o)) report('LABEL-HUD', vp, where, `${n} over the ${m}`);
+  }
+  for (const [n, r] of [['chip', f.chip], ['Games', f.games], ['Menu', f.menu], ['edge arrow', f.edgeArrow], ['door card', f.doorCard]]) if (r && (r.x < 0 || r.y < 0 || r.x + r.w > W || r.y + r.h > H)) report('CLIPPED', vp, where, `${n} outside the screen`);
 }
 
 /** Changed 8x8 blocks between two PNG screenshots, decoded in the page. */

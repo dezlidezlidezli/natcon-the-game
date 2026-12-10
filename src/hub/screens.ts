@@ -11,7 +11,7 @@ import { INK, PAL } from '../view/render/palette';
 import { BODY, LINE_H, TINY, drawText, fitText, textWidth, wrapText } from '../view/render/font';
 import { LOOKS } from '../view/render/looks';
 import { FACTIONS, SETUP_ORDER, type ContentFactionId } from '../data/content/factions';
-import { TITLE_SCREEN, SETUP, NAME_SYLLABLES, PAUSE_MENU, BINGO_UI } from '../data/content/ui';
+import { TITLE_SCREEN, SETUP, PAUSE_MENU, BINGO_UI } from '../data/content/ui';
 import { KIT_COPY } from '../data/content/collectibles';
 import { DOOR_ORDER } from '../data/hub';
 import { locationById } from '../data/locations';
@@ -20,12 +20,17 @@ import { GRADE_LABELS } from '../sim/minigame';
 import type { FactionId, MinigameId } from '../sim/ids';
 import type { Look } from '../sim/save';
 import { loadSave } from '../view/store';
-import { createRng } from '../sim/rng';
 import { bestGrade, currentCard, KIT_ON_MAP } from './meta';
 import { isTicked } from './bingo';
 
 export interface Screen {
   close(): void;
+  /**
+   * True once closed, however it closed (its own buttons close it themselves, e.g. Menu ->
+   * Resume): the hub drops a closed screen every frame, so a stale handle can never keep the
+   * world modal and the stick dead (soft-lock found in a play-test).
+   */
+  readonly closed: boolean;
 }
 
 function pushScreen(app: App, o: { modal: boolean; draw?: (ctx: Ctx, t: number, f: Frame) => void; hits: (f: Frame) => HitSpec[]; top?: (ctx: Ctx, t: number, f: Frame) => void }): Screen {
@@ -33,10 +38,15 @@ function pushScreen(app: App, o: { modal: boolean; draw?: (ctx: Ctx, t: number, 
   const top: Overlay = { modal: false, draw: o.top ?? (() => {}), hits: () => [] };
   app.ui.push(base);
   app.ui.push(top);
+  let closed = false;
   return {
     close() {
+      closed = true;
       app.ui.remove(base);
       app.ui.remove(top);
+    },
+    get closed() {
+      return closed;
     },
   };
 }
@@ -126,6 +136,9 @@ export function titleScreen(app: App, onPlay: (choose: boolean) => void): Screen
       if (unpainted === hitsFor) unpainted = null;
       inner.close();
     },
+    get closed() {
+      return inner.closed;
+    },
   };
 }
 
@@ -139,14 +152,6 @@ export interface SetupState {
 
 const FACTION_BY_ID = new Map(FACTIONS.map((f) => [f.id as string, f]));
 
-export function rollName(seed: number): string {
-  const r = createRng(seed);
-  const a = r.pick(NAME_SYLLABLES.start);
-  const b = r.pick(NAME_SYLLABLES.end);
-  const c = r.pick(NAME_SYLLABLES.start);
-  const d = r.pick(NAME_SYLLABLES.end);
-  return `${a}${b} ${c}${d}`;
-}
 
 interface SetupLayout {
   panel: Rect;
@@ -154,7 +159,6 @@ interface SetupLayout {
   other: Rect[];
   tagY: number;
   name: Rect;
-  roll: Rect;
   look: Rect[];
   just: Rect;
   go: Rect;
@@ -179,14 +183,13 @@ function setupLayout(f: Frame): SetupLayout {
   yy += 50;
   const tagY = yy;
   yy += 22;
-  const roll = { x: x + w - pad - 40, y: yy, w: 40, h: 24 };
-  const name = { x: x + pad, y: yy, w: iw - 43, h: 24 };
+  const name = { x: x + pad, y: yy, w: iw, h: 24 };
   yy += 27;
   const lw = Math.floor((iw - 9) / 4);
   const look = [...Array(4)].map((_, i) => ({ x: x + pad + i * (lw + 3), y: yy, w: lw, h: 24 }));
   yy += 30;
   const bw = Math.floor((iw - 4) / 2);
-  return { panel: { x, y, w, h: H }, main, other, tagY, name, roll, look, just: { x: x + pad, y: yy, w: bw - 10, h: 28 }, go: { x: x + pad + bw - 6, y: yy, w: iw - bw + 6, h: 28 } };
+  return { panel: { x, y, w, h: H }, main, other, tagY, name, look, just: { x: x + pad, y: yy, w: bw - 10, h: 28 }, go: { x: x + pad + bw - 6, y: yy, w: iw - bw + 6, h: 28 } };
 }
 
 const LOOK_LABELS = ['Skin', 'Hair', 'Style', 'Specs'] as const;
@@ -220,7 +223,6 @@ function quickLayout(f: Frame): { panel: Rect; play: Rect; choose: Rect } {
 export function setupScreen(app: App, init: SetupState, detailedAtStart: boolean, onChange: (s: SetupState) => void, onDone: (s: SetupState) => void): Screen {
   let detailed = detailedAtStart;
   const st: SetupState = { faction: init.faction, name: init.name, look: { ...init.look } };
-  let rolls = (Date.now() & 0xffff) >>> 0;
   const input = document.createElement('input');
   input.type = 'text';
   input.maxLength = 16;
@@ -289,7 +291,6 @@ export function setupScreen(app: App, init: SetupState, detailedAtStart: boolean
       const hs: HitSpec[] = [];
       SETUP_ORDER.main.forEach((id, i) => hs.push({ id: `su-${id}`, rect: L.main[i] as Rect, label: FACTION_BY_ID.get(id)?.short ?? id, variant: tileVariant(id), onPress: () => pick(id) }));
       SETUP_ORDER.other.forEach((id, i) => hs.push({ id: `su-${id}`, rect: L.other[i] as Rect, label: FACTION_BY_ID.get(id)?.short ?? id, variant: tileVariant(id), onPress: () => pick(id) }));
-      hs.push({ id: 'su-roll', rect: L.roll, label: 'Roll', variant: 'secondary', onPress: () => { st.name = rollName(rolls++); input.value = st.name; change(); } });
       const looks: (() => void)[] = [
         () => (st.look.skin = (st.look.skin + 1) % 4),
         () => (st.look.hair = (st.look.hair + 1) % 5),
@@ -339,6 +340,9 @@ export function setupScreen(app: App, init: SetupState, detailedAtStart: boolean
     close() {
       sc.close();
       input.remove();
+    },
+    get closed() {
+      return sc.closed;
     },
   };
 }
@@ -494,7 +498,12 @@ export function mapScreen(app: App, current: MinigameId | null, onPick: (id: Min
       });
     },
   });
-  return { close };
+  return {
+    close,
+    get closed() {
+      return sc?.closed ?? true;
+    },
+  };
 }
 
 /** Title for a door whose minigame is not built yet. */
@@ -596,7 +605,12 @@ export function kitScreen(app: App, onClose: () => void): Screen {
       wrapText(cap, r.w - 20).slice(0, 2).forEach((l, j) => drawText(ctx, l, r.x + 10, capY + 3 + j * 10, INK));
     },
   });
-  return { close };
+  return {
+    close,
+    get closed() {
+      return sc?.closed ?? true;
+    },
+  };
 }
 
 const KIT_ICON: Record<string, [string, string]> = {
@@ -668,7 +682,12 @@ export function bingoScreen(app: App, onClose: () => void): Screen {
       void t;
     },
   });
-  return { close };
+  return {
+    close,
+    get closed() {
+      return sc?.closed ?? true;
+    },
+  };
 }
 
 export { GRADE_LABELS, BODY };

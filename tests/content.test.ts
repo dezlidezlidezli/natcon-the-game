@@ -7,7 +7,6 @@ import {
   ENBLOC_DUPLICATE_POOL,
   ENBLOC_LINES,
   HEADLINE_NAME_RULE,
-  NAME_SYLLABLES,
   POLICY_MOTIONS,
   PROCEDURAL_MOTIONS,
   SHARE_CARD,
@@ -383,11 +382,21 @@ describe('tone evenness', () => {
     for (const f of FACTION_IDS) expect(per[f] ?? 0, f).toBeLessThanOrEqual(1);
   });
 
-  it('rolls only clean names', () => {
-    const BLOCK = ['abo', 'mabo', 'coon', 'boong', 'gin', 'poo', 'poof', 'homo', 'nazi', 'dick', 'cock', 'slut',
-      'porn', 'piss', 'wank', 'nig', 'jap', 'chink', 'spic', 'fag', 'lezz', 'tit', 'cum', 'sex', 'kill', 'rape'];
-    const names = NAME_SYLLABLES.start.flatMap((a) => NAME_SYLLABLES.end.map((b) => (a + b).toLowerCase()));
-    expect(names.filter((n) => BLOCK.some((w) => n.includes(w)))).toEqual([]);
-    expect(NAME_SYLLABLES.start as readonly string[]).not.toContain('Mab');
+  it('has no personal names: no {NAME} placeholder, no syllable roller in the hub', () => {
+    // owner rule "no real individuals": role words only ("a delegate", "the Chair", ...)
+    const mods = import.meta.glob('../src/data/content/*.ts', { eager: true }) as Record<string, Record<string, unknown>>;
+    const strings: string[] = [];
+    const walk = (v: unknown, depth: number): void => {
+      if (typeof v === 'string') strings.push(v);
+      else if (v && typeof v === 'object' && depth < 8) for (const x of Object.values(v)) walk(x, depth + 1);
+    };
+    for (const m of Object.values(mods)) walk(m, 0);
+    expect(strings.length).toBeGreaterThan(200);
+    expect(strings.filter((s) => s.includes('{NAME}'))).toEqual([]);
+    expect(SHARE_CARD.line).not.toMatch(/\{NAME\}/);
+    const hub = import.meta.glob('../src/hub/*.ts', { eager: true, query: '?raw', import: 'default' }) as Record<string, string>;
+    for (const [f, src] of Object.entries(hub)) {
+      expect(src, f).not.toMatch(/NAME_SYLLABLES|rollName/);
+    }
   });
 });

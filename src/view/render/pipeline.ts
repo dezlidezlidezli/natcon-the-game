@@ -14,6 +14,9 @@
 import * as THREE from 'three';
 import { INK } from './palette';
 import { snapGlsl, snapUniform } from './materials';
+
+/** Slots of `LowResPipeline.maskClip` (the hub's FADE_SLOTS must equal it). */
+export const MASK_CLIP_SLOTS = 6;
 import type { Frame, Grid } from '../frame';
 import { clock } from '../clock';
 
@@ -124,6 +127,24 @@ export class LowResPipeline {
   private postCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
   /** Turn the outline pass off (saves the mask render) for very simple scenes. */
   outlines = true;
+  /**
+   * Moving things drawn without the vertex snap (direct children of the scene: the hub's player
+   * and walking NPCs), in a second pass over the same depth. With the sub-texel scroll the world
+   * glides by device pixels while a snapped body could only move by whole texels in the render
+   * target: against the world it went -1, -1, +3 device px over and over (an edge shimmer, the
+   * flicker guard's hub-walk failures). Unsnapped, it moves on screen with the camera.
+   */
+  noSnap: THREE.Object3D[] = [];
+  /**
+   * World-space boxes whose contents leave the outline mask while see-through (the hub's
+   * occluder fade, bake.ts FadeBoxes: x0, z0, x1, z1 / top / opacity per slot). A faded tree kept
+   * its solid ink rim and read as a thick dark blob. Point `.value` at the live arrays.
+   */
+  readonly maskClip = {
+    boxes: { value: Array.from({ length: MASK_CLIP_SLOTS }, () => new THREE.Vector4(1, 1, -1, -1)) },
+    tops: { value: new Array<number>(MASK_CLIP_SLOTS).fill(-1) },
+    alphas: { value: new Array<number>(MASK_CLIP_SLOTS).fill(1) },
+  };
   /** Per-frame counters (draw calls / triangles of every render() this frame, JS ms of the frame). */
   readonly perf = { calls: 0, tris: 0, frameCalls: 0, frameTris: 0, jsMs: 0, frames: 0 };
 
@@ -312,18 +333,29 @@ export class LowResPipeline {
     if (!m) {
       m = new THREE.ShaderMaterial({
         side,
-        uniforms: { uSnap: snapUniform, uId: { value: id }, uPrio: { value: prio } },
+        uniforms: { uSnap: snapUniform, uId: { value: id }, uPrio: { value: prio }, uClipB: this.maskClip.boxes, uClipY: this.maskClip.tops, uClipA: this.maskClip.alphas },
         // skinning chunks: characters are one skinned mesh each (no-ops for plain meshes)
         vertexShader: `#include <common>
           #include <skinning_pars_vertex>
-          uniform vec2 uSnap; varying float vD;
+          uniform vec2 uSnap; varying float vD; varying vec3 vW;
           void main(){
             vec3 transformed = position;
             #include <skinbase_vertex>
             #include <skinning_vertex>
+            vW = (modelMatrix * vec4(transformed, 1.)).xyz;
             vec4 mv = modelViewMatrix*vec4(transformed,1.); vD = -mv.z; gl_Position = projectionMatrix*mv; ${snapGlsl('mv')}
           }`,
-        fragmentShader: 'uniform float uId, uPrio; varying float vD; void main(){ gl_FragColor = vec4(uId, vD/200., uPrio, 1.); }',
+        fragmentShader: `uniform float uId, uPrio; varying float vD; varying vec3 vW;
+          uniform vec4 uClipB[${MASK_CLIP_SLOTS}]; uniform float uClipY[${MASK_CLIP_SLOTS}]; uniform float uClipA[${MASK_CLIP_SLOTS}];
+          void main(){
+            for (int i = 0; i < ${MASK_CLIP_SLOTS}; i++) {
+              vec4 b = uClipB[i];
+              float top = uClipY[i];
+              if (top > 500.0) top -= 1000.0;
+              if (vW.x > b.x && vW.x < b.z && vW.z > b.y && vW.z < b.w && vW.y < top && (uClipY[i] > 500.0 || uClipA[i] < 0.98)) discard;
+            }
+            gl_FragColor = vec4(uId, vD/200., uPrio, 1.);
+          }`,
       });
       this.maskMats.set(k, m);
     }
@@ -341,7 +373,9 @@ export class LowResPipeline {
     const mat = mesh.material;
     const first = (Array.isArray(mat) ? mat[0] : mat) as THREE.Material;
     const md = o.userData.mask as MaskTag | undefined;
-    if ((o as THREE.Sprite).isSprite || o.userData.noMask || (!md && first.transparent)) {
+    // translucent things (an occluder faded out in front of the player) get no ink outline: a
+    // solid dark rim round a see-through tree read as a thick black blob that crawled as it faded
+    if ((o as THREE.Sprite).isSprite || o.userData.noMask || (first.transparent && (!md || first.opacity < 0.98))) {
       this.hidden.push(o);
       return;
     }
@@ -349,6 +383,43 @@ export class LowResPipeline {
     this.swappedMats.push(mat);
     mesh.material = this.maskMat(md ? md.id : 0, md ? md.prio : 0, first.side);
   };
+
+  private kidsVis: boolean[] = [];
+  /** Render the scene; the `noSnap` objects in a second pass with the vertex snap off. */
+  private drawSplit(scene: THREE.Scene, camera: THREE.Camera): void {
+    const r = this.renderer;
+    const ns = this.noSnap;
+    let any = false;
+    for (const o of ns) if (o.visible && o.parent === scene) any = true;
+    if (!any || !this.shiftOn) {
+      r.render(scene, camera);
+      return;
+    }
+    const kids = scene.children;
+    const was = this.kidsVis;
+    was.length = 0;
+    for (const c of kids) was.push(c.visible);
+    for (const o of ns) if (o.parent === scene) o.visible = false;
+    r.render(scene, camera);
+    for (let i = 0; i < kids.length; i++) {
+      const c = kids[i] as THREE.Object3D;
+      c.visible = (c as THREE.Light).isLight ? was[i]! : false;
+    }
+    for (const o of ns) if (o.parent === scene) o.visible = was[kids.indexOf(o)]!;
+    const bg = scene.background;
+    scene.background = null;
+    const ac = r.autoClear;
+    r.autoClear = false;
+    const sx = snapUniform.value.x;
+    const sy = snapUniform.value.y;
+    snapUniform.value.set(1e6, 1e6);
+    r.info.render.frame--;
+    r.render(scene, camera);
+    snapUniform.value.set(sx, sy);
+    r.autoClear = ac;
+    scene.background = bg;
+    for (let i = 0; i < kids.length; i++) (kids[i] as THREE.Object3D).visible = was[i]!;
+  }
 
   /** Render a scene through the pipeline to the canvas. Sets the camera aspect for you. */
   render(scene: THREE.Scene, camera: THREE.Camera): void {
@@ -385,7 +456,7 @@ export class LowResPipeline {
       pm.premultiply(this.projScale);
     }
     r.setRenderTarget(this.rtColor);
-    r.render(scene, camera);
+    this.drawSplit(scene, camera);
     if (this.outlines) {
       const swapped = this.swapped;
       const hidden = this.hidden;
@@ -403,7 +474,7 @@ export class LowResPipeline {
       // Same frame number as the colour pass: three then skips re-uploading skinning bones and
       // re-checking geometry for every object (identical within one frame).
       info.render.frame--;
-      r.render(scene, camera);
+      this.drawSplit(scene, camera);
       r.setClearColor(this.prevClear, prevAlpha);
       for (let i = 0; i < swapped.length; i++) (swapped[i] as THREE.Mesh).material = this.swappedMats[i] as THREE.Material;
       for (let i = 0; i < hidden.length; i++) (hidden[i] as THREE.Object3D).visible = true;

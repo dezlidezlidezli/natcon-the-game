@@ -24,6 +24,9 @@ import { INK, PAL } from '../view/render/palette';
 import { makeCharacter, type Character } from '../view/render/characters';
 import { decalTex, px } from '../view/render/textures';
 import { drawText, textWidth } from '../view/render/font';
+import { MASK_CLIP_SLOTS } from '../view/render/pipeline';
+import { FADE_SLOTS } from './bake';
+if (FADE_SLOTS !== MASK_CLIP_SLOTS) throw new Error('hub FADE_SLOTS must equal the pipeline mask clip slots');
 import { chip, panel } from '../view/kit/draw';
 import type { HitSpec } from '../view/kit/ui';
 import { play, tone, noise } from '../audio/index';
@@ -33,12 +36,12 @@ import { DOORS, DOOR_ORDER, TRIGGER_R, SPAWN, VISITS, guideRoute, kitSpot, moveB
 import { DOOR_CARD } from '../data/content/ui';
 import { KIT_COPY } from '../data/content/collectibles';
 import { buildWorld, type DoorHandle } from './world';
-import { follow, texelSnap } from './camfollow';
+import { follow, texelSnap, stickSpeed, PAD_SLOW } from './camfollow';
 import { drawCrumbs, drawLabels, projectTo, type Label } from './labels';
 import { DOOR_LOOK } from './doorlook';
-import { guideChip, hudButtonRects } from './hudlayout';
+import { guideChip, hudButtonRects, HUD_PROBE } from './hudlayout';
 import { doorSignFor } from '../data/hubSigns';
-import { disarmPad, newPad, stepPad, type PadState } from '../data/hubPads';
+import { disarmPad, newPad, stepPad, PAD_R, type PadState } from '../data/hubPads';
 import { HUB_SHADOW_Y, makeNpcs, makeVoices, pickBark, speakersFor, stepNpcs, type Npc, type Speaker } from './npcs';
 import { installMeta, collectKit, kitComplete, onNotice, KIT_ON_MAP } from './meta';
 import { screenExtraHits, bingoScreen, kitScreen, mapScreen, menuScreen, setupScreen, titleFor, titleScreen, type Screen, type SetupState } from './screens';
@@ -184,6 +187,7 @@ export function startHub(app: App): void {
   /** Whole-pixel camera offset from the player, and where the player is drawn (on the pixel lattice). */
   const camStep = { x: 1e9, z: 1e9 };
   const cell = { x: 1e9, z: 1e9 };
+  const noSnap: THREE.Object3D[] = [];
   const drawn = { x: P.x, z: P.z };
   /** This frame's sub-texel scroll of the picture (render texels, x right, y down). */
   const shift = { x: 0, y: 0 };
@@ -207,8 +211,7 @@ export function startHub(app: App): void {
       // the nearest whole texel (in the camera's screen plane, at the focus depth), so every
       // texel of the world keeps its exact look from frame to frame (no shimmer), and the
       // leftover fraction moves the upscaled picture by whole DEVICE pixels (pipeline.setShift).
-      // The world then scrolls as smoothly as the camera glides; the player is drawn where they
-      // really are (the vertex snap keeps them crisp on the same lattice as the world).
+      // The world then scrolls as smoothly as the camera glides.
       const qx = (CAM_LEN * cam.zoom * Math.tan((camera.fov * Math.PI) / 360)) / (app.pipeline.H / 2);
       const qz = (qx * CAM_LEN) / CAM_OFF.y;
       const sn = texelSnap(cam.x, cam.z, qx, qz, snapped);
@@ -216,6 +219,7 @@ export function startHub(app: App): void {
       fz = sn.z;
       shift.x = sn.sx;
       shift.y = sn.sy;
+      // (the player and walking NPCs are drawn without the vertex snap: pipeline.noSnap)
       camStep.x = camStep.z = 1e9;
       cell.x = cell.z = 1e9;
     } else if (CAM_LATTICE && Math.abs(zoom - cam.zoom) < 0.004 && !snap) {
@@ -278,12 +282,13 @@ export function startHub(app: App): void {
     stick.kx = Math.round(stick.cx + vx * STICK_RADIUS);
     stick.ky = Math.round(stick.cy + vy * STICK_RADIUS);
     const mm = Math.min(1, m);
-    const k = mm < STICK_DEAD ? 0 : (mm - STICK_DEAD) / (1 - STICK_DEAD) / (mm || 1);
+    const k = stickSpeed(mm, STICK_DEAD) / (mm || 1);
     stick.x = vx * k;
     stick.y = vy * k;
   };
   const onGesture = (e: GestureEvent): void => {
     if (e.type === 'down') {
+      if (screen?.closed) screen = null;
       if (mode !== 'walk' || app.ui.modalOpen || screen) return;
       const c = clampCentre(e.x, e.y);
       Object.assign(stick, { active: true, cx: Math.round(c.x), cy: Math.round(c.y), kx: Math.round(e.x), ky: Math.round(e.y), x: 0, y: 0 });
@@ -509,7 +514,7 @@ export function startHub(app: App): void {
         }
         visit.guide = id;
         guideT = 0;
-        calmToast(`Guide: ${label(id)}`, 'info', true);
+        // no "Guide: ..." toast: it sat under Games / Menu over the chip, which already says it
       },
       () => (screen = null),
     );
@@ -545,13 +550,14 @@ export function startHub(app: App): void {
   const headV = new THREE.Vector3();
   const camV = new THREE.Vector3();
   const tmpV = new THREE.Vector3();
+  let fadeDt = 1 / 60;
   function updateFaders(): void {
     camV.copy(camera.position);
     for (const f of world.faders) {
       const cx = (f.x0 + f.x1) / 2;
       const cz = (f.z0 + f.z1) / 2;
       if (cz < P.z - 3 || Math.abs(cx - P.x) > 16 || cz > P.z + 22 || mode === 'title' || mode === 'setup' || mode === 'enter' || mode === 'exit' || mode === 'busy') {
-        f.set(false);
+        f.set(false, fadeDt);
         continue;
       }
       // only things actually between the camera and the player (feet to head, a soft 0.5 m around)
@@ -566,7 +572,8 @@ export function startHub(app: App): void {
       // ... a building or tree south of the player whose top edge reaches above the bottom quarter
       if (!hide && f.z0 > P.z + 0.5) {
         tmpV.set(Math.max(f.x0, Math.min(f.x1, P.x)), f.y1, f.z0).project(camera);
-        if (tmpV.y > -0.5 && Math.abs(tmpV.x) < 1.1) hide = true;
+        // (a faded one stays faded a little past the line: no flip-flop as the camera steps)
+        if (tmpV.y > (f.faded ? -0.6 : -0.5) && Math.abs(tmpV.x) < (f.faded ? 1.2 : 1.1)) hide = true;
       }
       // ... and anything covering a door that is in view
       for (const d of DOORS) {
@@ -583,7 +590,7 @@ export function startHub(app: App): void {
           if (x > f.x0 && x < f.x1 && z > f.z0 && z < f.z1 && y < f.y1) hide = true;
         }
       }
-      f.set(hide);
+      f.set(hide, fadeDt);
     }
   }
 
@@ -688,7 +695,10 @@ export function startHub(app: App): void {
     const s = f.uiSafe;
     const k = app.tags.W / f.ui.W;
     const R = (x: number, y: number, w: number, h: number): { x: number; y: number; w: number; h: number } => ({ x: Math.floor(x * k), y: Math.floor(y * k), w: Math.ceil(w * k), h: Math.ceil(h * k) });
-    const out = [R(s.x, s.y, 120, 20), R(s.x + s.w - 76, s.y, 76, 26)];
+    // the guide chip as last drawn (it grows with the name and distance), the edge arrow, the door card
+    const chipR = HUD_PROBE.chip ?? { x: s.x, y: s.y, w: 120, h: 20 };
+    const out = [R(chipR.x, chipR.y - 2, chipR.w, chipR.h + 4), R(s.x + s.w - 86, s.y, 86, 26)];
+    for (const r of [HUD_PROBE.arrow, HUD_PROBE.door]) if (r) out.push(R(r.x - 2, r.y - 2, r.w + 4, r.h + 4));
     out.push(R(s.x + (s.w - 176) / 2, s.y + s.h - (visit.walked ? 40 : 128), 176, visit.walked ? 40 : 128));
     const sr = STICK_RADIUS + 4;
     if (stick.active) out.push(R(stick.cx - sr, stick.cy - sr, sr * 2, sr * 2));
@@ -718,6 +728,8 @@ export function startHub(app: App): void {
   function drawHud(c: CanvasRenderingContext2D, _t: number): void {
     const f = app.frame;
     const s = f.uiSafe;
+    HUD_PROBE.arrow = null;
+    HUD_PROBE.door = null;
     for (const h of hudHits) app.ui.paintHit(c, h);
     // the always-on guide chip
     const gid = visit.guide ?? autoGuide;
@@ -740,10 +752,14 @@ export function startHub(app: App): void {
         const cy = s.y + s.h / 2;
         const ang = Math.atan2(p[1] - cy, p[0] - cx);
         const kx = Math.abs(Math.cos(ang)) > 1e-3 ? (s.w / 2 - 8) / Math.abs(Math.cos(ang)) : 1e9;
-        const ky = Math.abs(Math.sin(ang)) > 1e-3 ? (s.h / 2 - 34) / Math.abs(Math.sin(ang)) : 1e9;
+        // (top: clear of the Games / Menu buttons and the door card under them)
+        const ky = Math.abs(Math.sin(ang)) > 1e-3 ? (s.h / 2 - (Math.sin(ang) < 0 ? 62 : 34)) / Math.abs(Math.sin(ang)) : 1e9;
         const k = Math.min(kx, ky);
         const bob = getSettings().reduceMotion ? 0 : Math.round(Math.sin(_t * 4) * 2 + 2);
-        drawArrow(c, Math.round(cx + Math.cos(ang) * k), Math.round(cy + Math.sin(ang) * k), ang, bob);
+        const ax = Math.round(cx + Math.cos(ang) * k);
+        const ay = Math.round(cy + Math.sin(ang) * k);
+        drawArrow(c, ax, ay, ang, bob);
+        HUD_PROBE.arrow = { x: ax - 12, y: ay - 12, w: 24, h: 24 };
       }
     }
     // door card near a door
@@ -762,11 +778,15 @@ export function startHub(app: App): void {
       const id = near.minigame;
       const built = isBuilt(id);
       // small and quiet: one line, only right by the door
-      const txt = !built ? `${label(id)} · opening soon` : `${label(id)} · stand still to play`;
+      // a disarmed pad (just declined, or back from the game) must not say "stand still"
+      const armed = pads.get(id)?.armed !== false;
+      const txt = !built ? `${label(id)} · opening soon` : armed ? `${label(id)} · stand still to play` : 'Walk off and back to play';
       const w = Math.min(s.w, textWidth(txt) + 12);
-      const r = { x: Math.floor(s.x + (s.w - w) / 2), y: s.y + s.h - (hintOn ? 70 : 22), w, h: 16 };
+      // under the chip and buttons, clear of the thumb, the stick and the awnings at the bottom edge
+      const r = { x: Math.floor(s.x + (s.w - w) / 2), y: s.y + 30, w, h: 16 };
       panel(c, r, PAL.paper, { hi: PAL.path[3], lo: PAL.path[1] });
       drawText(c, txt, r.x + 6, r.y + 4, INK);
+      HUD_PROBE.door = r;
     }
     // the first-walk hint, near the thumb; stays until the player has walked
     if (hintOn && mode === 'walk' && !stick.active && !app.ui.modalOpen && !screen) {
@@ -856,6 +876,8 @@ export function startHub(app: App): void {
       nowS = t;
       source.update(now);
       world.update(t);
+      // a screen that closed itself (Menu -> Resume, a list pick) must not keep the hub modal
+      if (screen?.closed) screen = null;
       const modal = app.ui.modalOpen || screen !== null;
       if (barkCool > 0) barkCool -= dt;
 
@@ -864,7 +886,10 @@ export function startHub(app: App): void {
       if (mode === 'walk' && !modal && stick.active) {
         const m = Math.hypot(stick.x, stick.y);
         if (m > 0) {
-          const sp = Math.min(1, m) * SPEED;
+          // gently slower inside a door pad (easy to stop on it)
+          let onPad = false;
+          for (const d of DOORS) if (Math.hypot(d.x - P.x, d.z - P.z) < PAD_R) onPad = true;
+          const sp = Math.min(1, m) * SPEED * (onPad ? PAD_SLOW : 1);
           const vx = (stick.x / m) * sp;
           const vz = (stick.y / m) * sp;
           // Sub-stepped (<= 3 cm a step): sliding along walls and round props then follows the
@@ -1077,8 +1102,17 @@ export function startHub(app: App): void {
       placeCamera(camTX, camTZ, zoom, dt);
       me.root.position.set(drawn.x, 0, drawn.z);
       ring.position.set(drawn.x, 0.125, drawn.z);
+      fadeDt = dt;
       updateFaders();
       if (CAM_STEPPED && !CAM_LATTICE) app.pipeline.setShift(shift.x, shift.y);
+      noSnap.length = 0;
+      noSnap.push(me.root);
+      for (const n of npcs) noSnap.push(n.ch.root);
+      app.pipeline.noSnap = noSnap;
+      const mc = app.pipeline.maskClip;
+      mc.boxes.value = world.fade.boxes.value;
+      mc.tops.value = world.fade.tops.value;
+      mc.alphas.value = world.fade.alphas.value;
       app.pipeline.render(scene, camera);
       perf.calls = app.pipeline.perf.calls;
       perf.tris = app.pipeline.perf.tris;
@@ -1161,6 +1195,8 @@ export function startHub(app: App): void {
       screen?.close();
       unNotice();
       source.dispose();
+      app.pipeline.noSnap = [];
+      app.pipeline.maskClip.tops.value = new Array<number>(MASK_CLIP_SLOTS).fill(-1);
       me.dispose();
       for (const n of npcs) n.ch.dispose();
       world.dispose();

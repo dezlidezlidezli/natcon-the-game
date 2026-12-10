@@ -89,7 +89,6 @@ export const SETUP = {
   justPlayHint: 'Picks a faction for you at random.',
   namePrompt: 'Name (optional)',
   namePlaceholder: 'Delegate',
-  rollName: 'Roll a name',
   lookPrompt: 'Look (optional)',
   look: { skin: 'Skin', hair: 'Hair', glasses: 'Glasses', tote: 'Tote bag' },
   confirm: 'Collect lanyard',
@@ -99,20 +98,24 @@ export const SETUP = {
   mediaLanyard: 'MEDIA',
 } as const;
 
-/** Syllables for "Roll a name". Combined start + end; fictional on purpose. */
+/**
+ * @deprecated No longer used for names anywhere in the hub or content (owner rule "no real
+ * individuals"). Kept ONLY because src/minigames/media/sim.ts still imports it to consume its seeded
+ * RNG draw (its result is discarded for HEADLINE_NAME_RULE.fallback); delete with that import.
+ */
 export const NAME_SYLLABLES = {
   start: ['Bri', 'Cal', 'Dar', 'Fen', 'Jal', 'Kip', 'Lor', 'Nim', 'Pel', 'Quin', 'Ros', 'Tav', 'Wil', 'Yar', 'Zel'],
   end: ['bo', 'da', 'ek', 'ie', 'ko', 'la', 'mo', 'ny', 'per', 'quo', 'rin', 'sy', 'to', 'vy', 'wen', 'zo'],
 } as const;
 
 /**
- * Share card (N1). {NAME} follows HEADLINE_NAME_RULE in minigames.ts: a rolled name or
- * "DELEGATE", never a typed name.
+ * Share card (N1). No personal names at all (owner rule "no real individuals": a rolled
+ * syllable name could land on a real person's nickname), only a role word.
  */
 export const SHARE_CARD = {
   title: '{TITLE}: {GRADE}',
-  line: '{NAME} scored {n} at NatCon.',
-  nameRule: 'rolled-or-DELEGATE',
+  line: 'A delegate scored {n} at NatCon.',
+  nameRule: 'role-word-only',
   allowTypedName: false,
 } as const;
 
