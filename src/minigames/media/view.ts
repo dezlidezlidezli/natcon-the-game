@@ -107,9 +107,8 @@ export function createMediaView(host: ViewHost): MinigameView<MediaState, MediaI
   let ring!: THREE.Mesh;
   const reporters: Character[] = [];
   const cones: THREE.Mesh[] = [];
-  /** Cover gums whose crowns fade when they would hide you from the camera (shared faded materials). */
+  /** Cover gums whose crowns are cut while they would hide you from the camera. */
   const fadeable: { x: number; z: number; meshes: THREE.Mesh[]; solid: THREE.Material[]; faded: boolean }[] = [];
-  const fadedOf = new Map<THREE.Material, THREE.Material>();
   let door!: ReturnType<typeof doorMarker>;
   const coneCalm = new THREE.MeshBasicMaterial({ color: hex(PAL.marker[0]), transparent: true, opacity: 0.4, depthWrite: false, fog: false, side: THREE.DoubleSide });
   const coneHot = new THREE.MeshBasicMaterial({ color: hex(PAL.flyer[0]), transparent: true, opacity: 0.55, depthWrite: false, fog: false, side: THREE.DoubleSide });
@@ -229,18 +228,14 @@ export function createMediaView(host: ViewHost): MinigameView<MediaState, MediaI
             m.visible = false;
             return;
           }
-          if (!fadedOf.has(mat)) {
-            const f = mat.clone();
-            f.transparent = true;
-            f.opacity = 0.35;
-            f.depthWrite = false;
-            fadedOf.set(mat, f);
-            disposables.push(f);
-          }
           meshes.push(m);
           solid.push(mat);
         });
-        fadeable.push({ x: c.x, z: c.z, meshes, solid, faded: false });
+        // A crown that would hang between the camera and a reporter (or the start of its cone)
+        // is cut for good: every spotter and its cone stay fully in view.
+        const nearSpotter = s.reporters.some((r) => Math.abs(r.x - c.x) < 4 && r.z > c.z - 6.6 && r.z < c.z + 2);
+        if (nearSpotter) for (const m of meshes) m.visible = false;
+        else fadeable.push({ x: c.x, z: c.z, meshes, solid, faded: false });
       } else {
         const b = noticeboard();
         b.position.set(c.x, 0, c.z);
@@ -452,8 +447,9 @@ export function createMediaView(host: ViewHost): MinigameView<MediaState, MediaI
         for (let k = 0; k < g.meshes.length; k++) {
           const m = g.meshes[k]!;
           const solid = g.solid[k]!;
-          m.material = fade ? (fadedOf.get(solid) ?? solid) : solid;
-          m.userData.noMask = fade;
+          // cut, not see-through: a faded crown would tint you
+          m.visible = !fade;
+          void solid;
         }
       }
       if (s.phase === 'won') door.update(0, 1);

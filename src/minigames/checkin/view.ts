@@ -12,7 +12,7 @@ import {
 } from '../../view/render';
 import { mergeStatic } from '../../view/render/props';
 import {
-  INSTRUCTION, LAYOUT, OUTRO_TICKS, centre, currentRequest, isClutter, target, isCorrect, nextTouch, showDemo, showHint, timeLeftTicks,
+  GOAL, INSTRUCTION, LAYOUT, OUTRO_TICKS, centre, currentRequest, isClutter, target, isCorrect, nextTouch, showDemo, showHint, timeLeftTicks,
   type CheckinInput, type CheckinState, type Item, type ItemKind,
 } from './sim';
 
@@ -57,6 +57,25 @@ export function drawItem(ctx: Ctx, kind: ItemKind | 'lanyard' | 'key' | 'towel',
       return note(ctx, x, y, w, h, PAL.marker[1], PAL.marker[0], '$50', INK, big);
     case 'n5':
       return note(ctx, x, y, w, h, PAL.flyer[3], PAL.media[0], '$5', INK, big);
+    case 'n5g':
+      // the late look-alike: the $50's own colour; only the big numeral differs
+      return note(ctx, x, y, w, h, PAL.marker[1], PAL.marker[0], '$5', INK, big);
+    case 'tix26':
+    case 'tix25': {
+      const yr = kind === 'tix26' ? '2026' : '2025';
+      panel(ctx, { x, y, w, h }, PAL.paper, { border: INK });
+      fill(ctx, x + 1, y + 1, w - 2, Math.max(2, Math.round(h * 0.14)), PAL.vest[1]);
+      // a perforated stub on the left
+      for (let i = y + 4; i < y + h - 3; i += 4) fill(ctx, x + 10, i, 1, 2, PAL.metal[1]);
+      if (big) {
+        drawText(ctx, 'TICKET', x + 16, y + 9, INK);
+        drawText(ctx, yr, x + 16, y + 19, INK, { scale: 2 });
+      } else {
+        fill(ctx, x + 13, y + 5, w - 16, 2, INK);
+        fill(ctx, x + 13, y + 9, w - (kind === 'tix26' ? 18 : 24), 2, INK);
+      }
+      return;
+    }
     case 'n20x3': {
       fill(ctx, x + 7, y, w - 7, h - 6, INK);
       fill(ctx, x + 8, y + 1, w - 9, h - 8, PAL.ui.badDark);
@@ -113,26 +132,35 @@ export function drawItem(ctx: Ctx, kind: ItemKind | 'lanyard' | 'key' | 'towel',
     case 'code':
     case 'code-blank': {
       panel(ctx, { x, y, w, h }, PAL.paper, { border: INK });
-      if (big) drawText(ctx, 'CODE', x + 5, y + 4, INK);
-      else fill(ctx, x + 3, y + 3, w - 10, 2, INK);
-      for (let i = 0; i < 2; i++) fill(ctx, x + 5, y + (big ? 14 : 8) + i * 4, w - 26 - i * 8, 1, PAL.metal[1]);
-      const ly = y + h - (big ? 8 : 5);
-      fill(ctx, x + 5, ly, w - (big ? 26 : 12), 1, INK);
+      if (!big) {
+        fill(ctx, x + 3, y + 3, w - 10, 2, INK);
+        fill(ctx, x + 3, y + h - 4, w - 12, 1, INK);
+        if (kind === 'code') fill(ctx, x + w - 6, y + 3, 4, 4, PAL.ui.good);
+        return;
+      }
+      drawText(ctx, 'CODE', x + 6, y + 4, INK);
+      for (let i = 0; i < 2; i++) fill(ctx, x + 6, y + 14 + i * 4, 26 - i * 6, 1, PAL.metal[1]);
+      // the mark (all inside FEATURE: x+4..x+64, y+8..y+34): a big tick box and the signature
+      const ly = y + 31;
+      fill(ctx, x + 6, ly, 34, 1, INK);
+      const bx = x + 44;
+      const by = y + 10;
       if (kind === 'code') {
-        const pts = big
-          ? [[6, -4], [11, -9], [14, -2], [19, -8], [23, -1], [29, -7], [34, -3], [40, -5]]
-          : [[3, -2], [6, -5], [8, -1], [11, -4], [14, -1], [18, -3]];
+        const pts = [[7, -3], [11, -8], [14, -1], [19, -7], [23, -1], [28, -6], [33, -2], [38, -4]];
         for (let i = 1; i < pts.length; i++) {
           const a = pts[i - 1] as number[];
           const b = pts[i] as number[];
           line(ctx, x + (a[0] as number), ly + (a[1] as number), x + (b[0] as number), ly + (b[1] as number), PAL.unity[1]);
         }
-        if (big) {
-          panel(ctx, { x: x + w - 19, y: y + 10, w: 16, h: 16 }, PAL.ui.good, { border: INK });
-          drawText(ctx, '✓', x + w - 14, y + 14, PAL.paper);
-        } else fill(ctx, x + w - 6, y + 3, 4, 4, PAL.ui.good);
-      } else if (big) {
-        panel(ctx, { x: x + w - 19, y: y + 10, w: 16, h: 16 }, PAL.path[3], { border: INK });
+        panel(ctx, { x: bx, y: by, w: 18, h: 18 }, PAL.ui.good, { border: INK });
+        drawText(ctx, '✓', bx + 6, by + 5, PAL.paper);
+      } else {
+        // an empty dashed box: nothing ticked, nothing signed
+        panel(ctx, { x: bx, y: by, w: 18, h: 18 }, PAL.paper, { border: INK });
+        for (let i = 3; i < 15; i += 4) {
+          fill(ctx, bx + i, by + 3, 2, 1, PAL.metal[1]);
+          fill(ctx, bx + i, by + 14, 2, 1, PAL.metal[1]);
+        }
       }
       return;
     }
@@ -379,7 +407,7 @@ export function createCheckinView(host: ViewHost): MinigameView<CheckinState, Ch
     while (deskProps.length < want) {
       const i = deskProps.length;
       const c = i === 0 ? (s.paid === '3x20' ? PAL.flyer[0] : PAL.marker[1]) : PAL.paper;
-      const m = box(0.5, 0.03, 0.32, col(c), -0.7 + i * 0.6, 1.0, 0.1);
+      const m = box(0.34, 0.03 + (i % 2) * 0.01, 0.26, col(c), -1.15 + i * 0.4, 1.0, 0.12);
       LowResPipeline.mark(m, propId(), OUTLINE.prop);
       desk.add(m);
       deskProps.push(m);
@@ -441,7 +469,7 @@ export function createCheckinView(host: ViewHost): MinigameView<CheckinState, Ch
     if (s.phase === 'done') return;
     const b = LAYOUT.banner;
     panel(ctx, { x: b.x - 2, y: b.y, w: b.w + 4, h: b.h }, PAL.paper, { border: INK, lo: PAL.path[1] });
-    const cnt = `${s.progress}/3`;
+    const cnt = `${s.progress}/${GOAL}`;
     const cw = textWidth(cnt) * 2 + 6;
     panel(ctx, { x: 178 - cw, y: 2, w: cw, h: b.h - 5 }, PAL.ui.chip, { border: INK });
     drawText(ctx, cnt, 181 - cw, 4, PAL.paper, { scale: 2 });

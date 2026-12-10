@@ -332,7 +332,9 @@ function build(ctx: MinigameContext): MediaState {
     reporters,
     covers,
     moments: [],
-    name: rollName(rng),
+    // Owner rule: no names in headlines at all (a rolled name can read like a real person's).
+    // The roll still happens so every seed lays out the walk as before.
+    name: (rollName(rng), HEADLINE_NAME_RULE.fallback),
     factionShort: (fac?.short ?? 'Delegate').toUpperCase(),
     quipWin: rng.pick(copy.win),
     quipLose: rng.pick(copy.lose),
@@ -502,6 +504,41 @@ export function finalScore(s: Readonly<MediaState>): number {
   return Math.round(progress(s) * 240);
 }
 
+/** Result lines, chosen by outcome so the card never contradicts what happened. */
+export const QUIPS = {
+  clean: ['Reached the No Camera Zone. Not one quote.'],
+  glimpsed: [
+    "The live-blog says 'delegate sighted, briefly'. That's all.",
+    'You crossed the footbridge like a rumour.',
+    'The reporters filed about the duck instead.',
+    'Through the doors. One notepad has half a sentence.',
+  ],
+  quoted: [
+    "Quoted. Tomorrow's headline is you.",
+    "'No comment,' you said. They printed it in bold.",
+    'Quoted anonymously. Everyone knows it was you.',
+    "Your full quote: 'um'. Front page.",
+    'You made the doors. The quote made the front page.',
+  ],
+  unseenLate: ['The gossip account had it before you reached the doors.'],
+  late: ['The doors closed before you reached them.', 'Out of time on the way. The notepads are full.', 'Still walking when the doors closed. Noted.'],
+  lateBridge: ['Out of time on the footbridge. Nowhere to go but the lake.'],
+} as const;
+
+export type QuipOutcome = keyof typeof QUIPS;
+
+export function quipOutcome(s: Readonly<MediaState>): QuipOutcome {
+  if (s.phase === 'won') return s.spots === 0 ? 'clean' : s.spots < QUOTED_AT ? 'glimpsed' : 'quoted';
+  if (s.spots === 0) return 'unseenLate';
+  return s.z <= LAKE.near && s.z >= LAKE.far ? 'lateBridge' : 'late';
+}
+
+function quipFor(s: Readonly<MediaState>): string {
+  const pool = QUIPS[quipOutcome(s)] as readonly string[];
+  const roll = Math.max(0, MINIGAMES.media.win.indexOf(s.quipWin as never)) + Math.max(0, MINIGAMES.media.lose.indexOf(s.quipLose as never));
+  return pool[roll % pool.length] as string;
+}
+
 /** Stars: 3 = a clean, steady walk (no sighting, doors inside about 25 s);
  *  2 = clean, or one sighting on a very quick walk; 1 = reached the doors. */
 export const GRADES: [number, number, number] = [300, 780, 1000];
@@ -510,14 +547,14 @@ function result(s: Readonly<MediaState>): MinigameResult {
   const score = finalScore(s);
   const won = s.phase === 'won';
   const grade = won ? gradeFor(score, GRADES) : 'lapsed';
-  const secs = Math.ceil(ticksLeft(s) / STEP_HZ);
+  const took = Math.round((s.endTick >= 0 ? s.endTick : s.tick) / STEP_HZ);
+  const walk = `${Math.floor(took / 60)}:${String(took % 60).padStart(2, '0')}`;
   const stats = [
-    { label: won ? 'Time left' : 'Distance', value: won ? `0:${String(secs).padStart(2, '0')}` : `${Math.round(progress(s) * ROUTE_LEN)} of ${ROUTE_LEN.toFixed(0)} m` },
+    // The clock only shows for its last 10 s, so the card reports the walk itself.
+    { label: won ? 'Walk time' : 'Distance', value: won ? walk : `${Math.round(progress(s) * ROUTE_LEN)} of ${ROUTE_LEN.toFixed(0)} m` },
     { label: 'Times spotted', value: String(s.spots) },
   ];
-  let quip = won && s.spots < QUOTED_AT ? s.quipWin : s.quipLose;
-  if (won && s.spots === 0) quip = 'Reached the No Camera Zone. Not one quote.';
-  if (!won && s.spots === 0) quip = 'The gossip account had it before you reached the doors.';
+  const quip = quipFor(s);
   const out: MinigameResult = { score, grade, quip, stats, moments: [...s.moments] };
   if (!won && s.spots > 0) out.gradeLabel = 'Quoted anonymously';
   if (s.headline) out.headline = s.headline;

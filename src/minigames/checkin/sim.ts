@@ -2,16 +2,17 @@
  * M5 Check-in — the reference sim. Pure and deterministic: no DOM, no three.js.
  *
  * One verb: DRAG. Your open bag is a pile: a few big notes and cards at the bottom, chunky
- * clutter on top. Drag clutter aside (or flick it out of the bag) to dig, then drag the asked-for
- * thing onto the check-in desk. Three digs, each in a re-shuffled bag: the real $50 note, your
- * photo ID, the signed Code of Conduct. Then the volunteer hands over lanyard, key AND towel.
+ * clutter on top. Drag clutter aside (out of the bag, or onto the table round the desk: free) to
+ * dig, then drag the asked-for thing onto the check-in desk. Six digs, each in a re-shuffled bag:
+ * the first is gentle (it teaches), later ones are buried under 2-5 things with close look-alikes
+ * ($5 in the $50's colour, unsigned Codes, last year's ticket) told apart by one named mark.
+ * Then the volunteer hands over lanyard, key AND towel.
  *
  * Coordinates are stage pixels (STAGE_W x STAGE_H, origin top-left).
  */
 import type { FactionId, MomentKey } from '../../sim/ids';
 import {
   STEP_HZ,
-  gradeFor,
   roundTicks,
   type DepositDock,
   type HudState,
@@ -33,15 +34,22 @@ export type CheckinInput =
 // ---------------------------------------------------------------- tuning
 
 export const ROUND_SECONDS = 50;
+/** Three stars: all six handed over, at most one wrong offer, and this much clock left. */
+export const THREE_STAR_LEFT = 8;
 export const PENALTY_SECONDS = 3;
 /** No time penalties in the first seconds (the guide: the first 10 seconds are easy). */
 export const GRACE_SECONDS = 10;
 /** Pause after a correct hand-over before the next dig. */
-export const BEAT_TICKS = 50;
-export const OUTRO_TICKS = 150;
+export const BEAT_TICKS = 30;
+/** Lanyard, key, towel: one beat each (0.5 s), no input needed. */
+export const OUTRO_TICKS = 90;
 /** Seconds into a dig before the buried target gets a hint outline. */
 export const HINT_SECONDS = 6;
-export const GOAL = 3;
+export const GOAL = 6;
+/** How many things lie on top of the wanted one when each bag opens (the first bag teaches). */
+export const COVERS = [1, 2, 3, 3, 4, 5] as const;
+/** From this bag on, the decoys are close look-alikes and one decoy is buried too. */
+export const LATE_FROM = 3;
 /** Release speed (stage px/s) that flicks clutter out of the bag. */
 export const FLICK_SPEED = 240;
 
@@ -69,13 +77,14 @@ export const NOTE_H = 42;
 export const CLUTTER_W = 80;
 export const CLUTTER_H = 56;
 
-export type Request = 'fifty' | 'id' | 'code';
+export type Request = 'fifty' | 'id' | 'code' | 'ticket';
 
 export type ItemKind =
   // notes and cards (the bottom layer)
-  | 'n50' | 'n20x3' | 'n5'
+  | 'n50' | 'n20x3' | 'n5' | 'n5g'
   | 'id' | 'sleeve' | 'buspass'
   | 'code' | 'code-blank'
+  | 'tix26' | 'tix25'
   // clutter (the top layer, drawn as pictures)
   | 'socks' | 'charger' | 'snack' | 'bottle' | 'sunnies' | 'policy' | 'phone' | 'flavour';
 
@@ -159,13 +168,22 @@ export interface CheckinState {
 export const INSTRUCTION: Record<Request, { lead: string; big: string }> = {
   fifty: { lead: 'Dig out the', big: '$50 NOTE' },
   id: { lead: 'Dig out your', big: 'PHOTO ID' },
-  code: { lead: 'Dig out the signed', big: 'CODE' },
+  code: { lead: 'Dig out the', big: 'SIGNED CODE' },
+  ticket: { lead: 'Dig out the', big: '2026 TICKET' },
 };
+
+/** The one mark that tells the wanted thing from its look-alikes ($50, the tick, 2026) is drawn
+ * inside this part of every note and card. Bags are packed so that nothing ever lies across it
+ * part-way: it is either fully hidden or fully in view. */
+export const FEATURE = { dx: 4, dy: 8, w: 60, h: 26 } as const;
+export const featureRect = (it: Readonly<Rect>): Rect => ({ x: it.x + FEATURE.dx, y: it.y + FEATURE.dy, w: FEATURE.w, h: FEATURE.h });
 
 
 /** Why the volunteer slid it back (three words at most). */
 export const REJECT: Partial<Record<ItemKind, string>> = {
   n5: "That's a $5.",
+  n5g: "That's a $5.",
+  tix25: "That's last year's.",
   sleeve: "Sleeve's empty.",
   buspass: "That's a bus pass.",
   'code-blank': 'Not signed.',
@@ -179,7 +197,7 @@ export const REJECT: Partial<Record<ItemKind, string>> = {
   flavour: 'Not that.',
 };
 
-const CORRECT: Record<Request, ItemKind> = { fifty: 'n50', id: 'id', code: 'code' };
+const CORRECT: Record<Request, ItemKind> = { fifty: 'n50', id: 'id', code: 'code', ticket: 'tix26' };
 export const targetKind = (r: Request): ItemKind => CORRECT[r];
 
 // ---------------------------------------------------------------- set-up
@@ -207,6 +225,8 @@ function makeItem(s: CheckinState, kind: ItemKind, x: number, y: number): Item {
 /** Bag rules (play-test on a small phone): at most 5 things, piles two deep, each one at least
  * 40% visible. Checked on a 3 px grid. */
 export const MAX_IN_BAG = 5;
+/** Later bags: three notes, up to five things on the pile and one on a decoy. */
+export const MAX_IN_DEEP_BAG = 9;
 export const MIN_VISIBLE = 0.4;
 
 /** Visible share of each item and the deepest pile (items stacked at one point). */
@@ -244,12 +264,76 @@ function pileOk(items: readonly Item[]): boolean {
 /** Fill the bag for the current dig: notes in the bottom slots, a little clutter on top. The
  * wanted thing always has something lying over its middle, but shows at least 40% of itself. */
 function loadDig(s: CheckinState, ctx: MinigameContext): void {
+  if (s.reqIdx > 0) loadDeep(s, ctx);
+  else loadFirst(s, ctx);
+  const req = s.requests[s.reqIdx] as Request;
+  if (req === 'fifty') s.fiftyUnder = itemAt(s, centre(s.items[0] as Item), 0)?.kind ?? null;
+  s.reqTick = 0;
+  s.held = -1;
+}
+
+function bottomsFor(req: Request, late: boolean): ItemKind[] {
+  switch (req) {
+    case 'fifty':
+      return late ? ['n50', 'n5g', 'n5'] : ['n50', 'n20x3', 'n5'];
+    case 'id':
+      return ['id', 'sleeve', 'buspass'];
+    case 'code':
+      return late ? ['code', 'code-blank', 'code-blank'] : ['code', 'code-blank'];
+    case 'ticket':
+      return late ? ['tix26', 'tix25', 'tix25'] : ['tix26', 'tix25'];
+  }
+}
+
+/** A resting place for clutter over the note slot `at`: it covers that slot's whole mark and
+ * stays clear of every other slot's mark (the slots are far enough apart for that). */
+function coverPos(rng: MinigameContext['rng'], at: Pt): Pt {
+  const b = LAYOUT.bag;
+  const fx = at.x + FEATURE.dx;
+  const fy = at.y + FEATURE.dy;
+  const x0 = Math.max(b.x + 2, fx + FEATURE.w - CLUTTER_W);
+  const x1 = Math.min(b.x + b.w - CLUTTER_W - 2, fx);
+  const y0 = Math.max(b.y + 4, fy + FEATURE.h - CLUTTER_H);
+  const y1 = Math.min(b.y + b.h - CLUTTER_H - 2, fy);
+  return { x: rng.int(x0, x1), y: rng.int(y0, y1) };
+}
+
+/** Later bags: the wanted thing lies under a pile of 2-5 things; from LATE_FROM on the decoys
+ * are close look-alikes and one of them is buried too. */
+function loadDeep(s: CheckinState, ctx: MinigameContext): void {
+  const rng = ctx.rng;
+  const idx = s.reqIdx;
+  const late = idx >= LATE_FROM;
+  const req = s.requests[idx] as Request;
+  s.items = [];
+  s.nextZ = 0;
+  const order = rng.shuffle([0, 1, 2, 3]);
+  const notes = bottomsFor(req, late).map((k, i) => {
+    const slot = LAYOUT.slots[order[i] as number] as Pt;
+    return makeItem(s, k, slot.x, slot.y);
+  });
+  s.items.push(...notes);
+  s.nextZ = 10;
+  const pool = rng.shuffle([...CLUTTER_KINDS, 'flavour'] as ItemKind[]);
+  let p = 0;
+  const t = notes[0] as Item;
+  const n = COVERS[Math.min(idx, COVERS.length - 1)] as number;
+  for (let k = 0; k < n; k++) {
+    const at = coverPos(rng, t);
+    s.items.push(makeItem(s, pool[p++ % pool.length] as ItemKind, at.x, at.y));
+  }
+  if (late) {
+    const d = notes[1 + rng.int(0, notes.length - 2)] as Item;
+    const at = coverPos(rng, d);
+    s.items.push(makeItem(s, pool[p++ % pool.length] as ItemKind, at.x, at.y));
+  }
+}
+
+/** The first bag (the tutorial): a few things, piles two deep, the $50 peeking out. */
+function loadFirst(s: CheckinState, ctx: MinigameContext): void {
   const rng = ctx.rng;
   const req = s.requests[s.reqIdx] as Request;
-  const bottom: ItemKind[] =
-    req === 'fifty' ? ['n50', 'n20x3', 'n5']
-      : req === 'id' ? ['id', 'sleeve', 'buspass']
-        : ['code', 'code-blank'];
+  const bottom = bottomsFor(req, false);
   const pool = rng.shuffle(CLUTTER_KINDS);
   // The first bag stays gentle (it teaches); the Code bag has one more thing on top.
   const tops: ItemKind[] = req === 'id' ? ['flavour', pool[0] as ItemKind] : pool.slice(0, req === 'code' ? 3 : 2);
@@ -291,9 +375,15 @@ function loadDig(s: CheckinState, ctx: MinigameContext): void {
     const coverOk = itemAt(s, centre(t), 0) !== t;
     if ((coverOk && pileOk(s.items)) || attempt >= 40) break;
   }
-  if (req === 'fifty') s.fiftyUnder = itemAt(s, centre(s.items[0] as Item), 0)?.kind ?? null;
-  s.reqTick = 0;
-  s.held = -1;
+}
+
+/** Six asks: the $50 first (it teaches), then ID, Code and ticket in some order, then two more
+ * (never the same twice running). */
+function makeRequests(rng: MinigameContext['rng']): Request[] {
+  const out: Request[] = ['fifty', ...rng.shuffle(['id', 'code', 'ticket'] as Request[])];
+  const more = rng.shuffle(['fifty', 'code', 'ticket'] as Request[]).filter((r) => r !== out[out.length - 1]);
+  out.push(...more.slice(0, GOAL - out.length));
+  return out;
 }
 
 export function initCheckin(ctx: MinigameContext): CheckinState {
@@ -306,7 +396,7 @@ export function initCheckin(ctx: MinigameContext): CheckinState {
     penaltyTicks: 0,
     ptr: { down: false, x: 0, y: 0, x0: 0, y0: 0, t0: 0, moved: 0 },
     trail: [],
-    requests: ['fifty', 'id', 'code'],
+    requests: makeRequests(rng),
     reqIdx: 0,
     reqTick: 0,
     beat: 0,
@@ -468,7 +558,7 @@ function offer(s: CheckinState, it: Item, ctx: MinigameContext): void {
     const pts = 150;
     s.points += pts;
     if (req === 'fifty') {
-      s.paid = '50';
+      if (s.paid === 'none') s.paid = '50';
       moment(s, ctx, 'found-fifty');
       say(s, 'One $50. Lovely.', 'good');
     } else if (req === 'code') {
@@ -595,11 +685,17 @@ function onUp(s: CheckinState, p: Pt, ctx: MinigameContext): void {
     say(s, isCorrect(s, it) ? 'Drag it to the desk!' : 'Drag it aside.', 'info');
     return;
   }
-  // Anything released in the generous zone round the desk tray is an offer (clutter is refused
-  // there, with a word). A note or card flicked up toward the desk is an offer too.
+  // A note or card released in the generous zone round the desk tray, or flicked up toward it,
+  // is an offer.
   const drop = LAYOUT.drop;
-  if (inRect(p, drop, 0) || inRect(c, drop, 0) || (!isClutter(it.kind) && flickedUp(s))) {
+  const nearDesk = inRect(p, drop, 0) || inRect(c, drop, 0);
+  if (!isClutter(it.kind) && (nearDesk || flickedUp(s))) {
     offer(s, it, ctx);
+    return;
+  }
+  // Clutter put down on the table round the desk is just set aside: it costs nothing.
+  if (nearDesk) {
+    fling(s, it, ctx);
     return;
   }
   // Clutter dragged out of any other edge, or flicked, is just tossed aside.
@@ -728,7 +824,13 @@ function winQuip(s: Readonly<CheckinState>): string {
   return name ? `Found the fifty under the ${name}. Classic hiding spot.` : 'Handed over the fifty. It was even a real one.';
 }
 
-export const GRADE_AT = [300, 560, 650] as const;
+/** Stars: three need all six, at most one wrong offer and THREE_STAR_LEFT seconds to spare. Out
+ * of time with five handed over is two stars, with three or four one. */
+export function gradeCheckin(s: Readonly<CheckinState>): 'unanimous' | 'carried' | 'amended' | 'lapsed' {
+  if (!s.finished) return s.progress >= 5 ? 'carried' : s.progress >= 3 ? 'amended' : 'lapsed';
+  if (s.mistakes <= 1 && timeLeftTicks(s) >= THREE_STAR_LEFT * STEP_HZ) return 'unanimous';
+  return s.mistakes >= 4 ? 'amended' : 'carried';
+}
 
 export function resultCheckin(s: Readonly<CheckinState>): MinigameResult {
   const score = liveScore(s);
@@ -738,7 +840,11 @@ export function resultCheckin(s: Readonly<CheckinState>): MinigameResult {
     { label: 'Time left', value: s.finished ? fmt(timeLeftTicks(s) / STEP_HZ) : '0:00' },
   ];
   const base = { score, stats, moments: [...s.moments], depositDocks: [...s.docks] };
-  if (!s.finished) return { ...base, grade: 'lapsed', quip: 'Still in the queue. Hour five.' };
+  if (!s.finished) {
+    const grade = gradeCheckin(s);
+    if (grade === 'lapsed') return { ...base, grade, quip: 'Still in the queue. Hour five.' };
+    return { ...base, grade, quip: `Out of time at ${s.progress} of ${GOAL}. The volunteer waves you through.` };
+  }
   if (s.paid === '3x20') {
     return {
       ...base,
@@ -748,8 +854,7 @@ export function resultCheckin(s: Readonly<CheckinState>): MinigameResult {
       headline: 'Delegate discovers there is no ATM',
     };
   }
-  const g = gradeFor(score, GRADE_AT);
-  const grade = g === 'lapsed' ? 'amended' : g;
+  const grade = gradeCheckin(s);
   const quip =
     grade === 'amended'
       ? 'Checked in, eventually. The queue remembers your face.'

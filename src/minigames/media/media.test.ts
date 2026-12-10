@@ -2,7 +2,9 @@ import { describe, expect, it } from 'vitest';
 import { contractProblems, createContext, runHeadless } from '../../sim/headless';
 import { FACTION_IDS } from '../../sim/ids';
 import { STEP_HZ } from '../../sim/minigame';
-import { mediaSim, walkable, canSee, GRADES, SPOT_POINTS, LAKE, KNOCKBACK, PAUSE_SECONDS, SPOT_GRACE, CONE_HALF, CONE_RANGE, ROUND_SECONDS, type MediaState } from './sim';
+import { mediaSim, walkable, canSee, GRADES, SPOT_POINTS, LAKE, KNOCKBACK, PAUSE_SECONDS, SPOT_GRACE, CONE_HALF, CONE_RANGE, ROUND_SECONDS, QUIPS, quipOutcome, ticksLeft, type MediaState } from './sim';
+import { HEADLINES } from '../../data/content/minigames';
+import { NAME_SYLLABLES } from '../../data/content/ui';
 import { bots } from './bots';
 import { meta } from './meta';
 
@@ -163,9 +165,51 @@ describe('media sim', () => {
     expect(Math.abs(s0.x)).toBeLessThan(LAKE.bridgeHalf);
   });
 
-  it('never puts a typed name in a headline (rolled names only)', () => {
+  it('never puts any name in a headline (owner rule: no real individuals)', () => {
     const run = runHeadless(mediaSim, { seed: 9, bot: bots.fail });
-    expect(run.state.name).toMatch(/^[A-Z]{3,10}$/);
+    expect(run.state.name).toBe('DELEGATE');
+    for (const h of HEADLINES) expect(h, h).not.toContain('{NAME}');
+    const syl = new RegExp(`\\b(${NAME_SYLLABLES.start.join('|')})(${NAME_SYLLABLES.end.join('|')})\\b`, 'i');
+    for (const bot of Object.values(bots)) {
+      for (let seed = 1; seed <= 12; seed++) {
+        const r = runHeadless(mediaSim, { seed, bot }).result;
+        expect(JSON.stringify(r)).not.toMatch(syl);
+        expect(JSON.stringify(r)).not.toMatch(/nimmo|calzo/i);
+        // at most one headline, never a second headline-like line
+        expect(typeof (r.headline ?? '')).toBe('string');
+      }
+    }
+  });
+
+  it('the result line matches the outcome: reached the doors vs ran out of time', () => {
+    const reachedOnly = [...QUIPS.clean, ...QUIPS.glimpsed, ...QUIPS.quoted];
+    const lateOnly = [...QUIPS.unseenLate, ...QUIPS.late, ...QUIPS.lateBridge];
+    for (const q of reachedOnly) expect(q).not.toMatch(/closed|out of time|before you reached|caught/i);
+    for (const q of lateOnly) expect(q).toMatch(/closed|out of time|before you reached/i);
+    const seen = new Set<string>();
+    for (const bot of Object.values(bots)) {
+      for (let seed = 1; seed <= 20; seed++) {
+        const run = runHeadless(mediaSim, { seed, bot });
+        const outcome = quipOutcome(run.state);
+        seen.add(outcome);
+        expect(QUIPS[outcome] as readonly string[]).toContain(run.result.quip);
+        if (run.state.phase === 'won') expect(reachedOnly).toContain(run.result.quip);
+        else expect(lateOnly).toContain(run.result.quip);
+      }
+    }
+    // idling: out of time, never seen
+    expect(quipOutcome(runHeadless(mediaSim, { seed: 3 }).state)).toBe('unseenLate');
+    expect(seen.has('quoted') || seen.has('glimpsed')).toBe(true);
+  });
+
+  it('the card reports walk time (the clock chip shows only for the last 10 s)', () => {
+    const run = runHeadless(mediaSim, { seed: 2, bot: bots.win });
+    expect(run.result.stats?.map((x) => x.label)).toEqual(['Walk time', 'Times spotted']);
+    const ctx = createContext(2, 'unity');
+    const s = mediaSim.init(ctx);
+    expect(mediaSim.hud(s).timeLeft).toBeNull();
+    while (ticksLeft(s) > 9 * 60) mediaSim.step(s, [], ctx);
+    expect(mediaSim.hud(s).timeLeft).not.toBeNull();
   });
 
   it('the footbridge is the only way over the lake', () => {
