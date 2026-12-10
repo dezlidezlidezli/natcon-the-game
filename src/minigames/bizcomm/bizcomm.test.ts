@@ -3,7 +3,7 @@ import { contractProblems, runHeadless } from '../../sim/headless';
 import { FACTION_IDS } from '../../sim/ids';
 import { BIZCOMM_TITLE_POOL } from '../../data/content/minigames';
 import { createRng } from '../../sim/rng';
-import { BIN, bizcommSim } from './sim';
+import { BIN, BRISK_LEFT_SECONDS, MIN_GAP_SECONDS, TWO_FROM, bizcommSim, timeLeftTicks } from './sim';
 import { bots } from './bots';
 import { meta } from './meta';
 
@@ -26,15 +26,71 @@ describe('bizcomm sim', () => {
       expect(['unanimous', 'carried'], `seed ${seed} score ${run.result.score}`).toContain(run.result.grade);
       expect(run.state.slips).toBe(0);
       expect(run.state.over).toBe('clear');
-      expect(run.seconds).toBeGreaterThanOrEqual(28);
+      expect(run.seconds).toBeGreaterThanOrEqual(25);
       expect(run.seconds).toBeLessThanOrEqual(48);
       expect(run.result.moments).toContain('bizcomm:tore-motion');
     }
   });
 
-  it('exactly 12 red sheets per round, red only', () => {
+  it('star bands: brisk-perfect 3, leisurely-perfect 2, careful human 1-2', () => {
+    let leisurePerfect = 0;
+    let careful12 = 0;
+    for (let seed = 1; seed <= 40; seed++) {
+      const b = runHeadless(bizcommSim, { seed, bot: bots.brisk });
+      expect(b.result.grade, `brisk seed ${seed}`).toBe('unanimous');
+      expect(timeLeftTicks(b.state)).toBeGreaterThanOrEqual(BRISK_LEFT_SECONDS * 60);
+      const l = runHeadless(bizcommSim, { seed, bot: bots.leisurely });
+      if (l.state.binned === 14 && l.state.slips === 0) {
+        leisurePerfect++;
+        expect(l.result.grade, `leisurely seed ${seed}`).toBe('carried');
+      }
+      expect(l.result.grade).not.toBe('unanimous');
+      const c = runHeadless(bizcommSim, { seed, bot: bots.careful }).result.grade;
+      if (c === 'amended' || c === 'carried') careful12++;
+    }
+    expect(leisurePerfect).toBeGreaterThanOrEqual(30);
+    expect(careful12).toBeGreaterThanOrEqual(36);
+  });
+
+  it('the belt is never empty for long: a sheet within reach within 2 s of the belt clearing', () => {
+    for (const bot of [bots.brisk, bots.careful, bots.chaos]) {
+      for (let seed = 1; seed <= 10; seed++) {
+        let empty = 0;
+        runHeadless(bizcommSim, {
+          seed,
+          bot: (s, rng, tick) => {
+            if (s.start >= 0 && !s.finished && s.nextSpawn < s.spawns.length && s.sheets.length === 0) empty++;
+            else empty = 0;
+            expect(empty, `seed ${seed}`).toBeLessThanOrEqual(MIN_GAP_SECONDS * 60 + 1);
+            return bot(s, rng, tick);
+          },
+        });
+      }
+    }
+  });
+
+  it('the clock is hidden until the first sheet is in play, then starts', () => {
+    const ctx = { seed: 2, faction: 'left' as const, extraTime: false, rng: createRng(2), fx: () => {} };
+    const s = bizcommSim.init(ctx);
+    expect(bizcommSim.hud(s).timeLeft).toBeNull();
+    for (let i = 0; i < 20 * 60 && s.start < 0; i++) bizcommSim.step(s, [], ctx);
+    expect(bizcommSim.hud(s).timeLeft).toBe(60);
+  });
+
+  it('grabbing while the Chair looks (after the warm-up) is always a slip and says so', () => {
+    const texts: string[] = [];
+    const ctx = { seed: 3, faction: 'left' as const, extraTime: false, rng: createRng(3), fx: (n: string, d?: Record<string, unknown>) => (n === 'seen' || n === 'refuse') && texts.push(String(d?.text)) };
+    const s = bizcommSim.init(ctx);
+    const rng = createRng(4);
+    for (let t = 0; t < 120 * 60 && !s.finished; t++) bizcommSim.step(s, bots.fail(s, rng, t), ctx);
+    expect(texts).not.toContain('Careful!');
+    expect(texts.filter((x) => x !== 'Seen! Slip' && x !== 'Wait!' && x !== 'Hands off')).toEqual([]);
+    expect(s.seen).toBeGreaterThan(0);
+  });
+
+  it('exactly 14 red sheets per round, red only', () => {
     const s = runHeadless(bizcommSim, { seed: 6 }).state;
-    expect(1 + s.spawns.length).toBe(12);
+    expect(1 + s.spawns.length).toBe(14);
     expect(s.spawns.every((sp) => sp.kind === 'theirs')).toBe(true);
   });
 
@@ -46,7 +102,7 @@ describe('bizcomm sim', () => {
       expect(run.state.through).toBe(3);
       expect(run.result.quip).toBe('You missed 3 sheets.');
       expect(run.seconds).toBeGreaterThanOrEqual(45);
-      expect(run.seconds).toBeLessThanOrEqual(70);
+      expect(run.seconds).toBeLessThanOrEqual(75);
     }
   });
 
@@ -60,7 +116,7 @@ describe('bizcomm sim', () => {
           expect(s.start).toBe(-1);
           expect(s.sheets).toHaveLength(1);
           expect(s.sheets[0]!.y).toBe(s.sheets[0]!.slotY);
-          expect(bizcommSim.hud(s).timeLeft).toBe(60);
+          expect(bizcommSim.hud(s).timeLeft).toBeNull();
         }
         return [];
       },
@@ -98,19 +154,27 @@ describe('bizcomm sim', () => {
     expect(b.seconds / a.seconds).toBeCloseTo(1.5, 1);
   });
 
-  it('one sheet at a time for 12 s, never more than two, never overlapping', () => {
+  it('one sheet at a time for the first two thirds, two on the belt in the last third, never overlapping', () => {
     for (const bot of [bots.idle, bots.win, bots.chaos]) {
+      let two = false;
       runHeadless(bizcommSim, {
         seed: 4,
         bot: (s, rng, tick) => {
           const lane = s.sheets.filter((x) => !x.held).sort((a, b) => a.y - b.y);
-          const clock = s.start < 0 ? 0 : tick - s.start;
-          expect(s.sheets.length).toBeLessThanOrEqual(clock < 12 * 60 ? 1 : 2);
+          expect(s.sheets.length).toBeLessThanOrEqual(s.nextSpawn + 1 <= TWO_FROM ? 1 : 2);
+          if (s.sheets.length === 2) two = true;
           for (let i = 1; i < lane.length; i++) expect(lane[i]!.y - lane[i - 1]!.y).toBeGreaterThanOrEqual(lane[i]!.h);
           return bot(s, rng, tick);
         },
       });
+      if (bot === bots.win) expect(two).toBe(true);
     }
+  });
+
+  it('result card: at most 3 short rows', () => {
+    const r = runHeadless(bizcommSim, { seed: 2, bot: bots.win }).result;
+    expect((r.stats ?? []).length).toBeLessThanOrEqual(3);
+    for (const row of r.stats ?? []) expect(row.label.length).toBeLessThanOrEqual(10);
   });
 
   it('survives random input on many seeds', () => {
@@ -155,7 +219,7 @@ describe('bizcomm sim', () => {
   });
   it('a starred round ended by slips keeps a success label; only a starless one is ruled out of order', () => {
     const s = runHeadless(bizcommSim, { seed: 1, bot: bots.fail }).state;
-    const starred = bizcommSim.result({ ...s, binned: 11, score: 220, over: 'slips', slips: 3 });
+    const starred = bizcommSim.result({ ...s, binned: 12, score: 240, over: 'slips', slips: 3 });
     expect(starred.grade).toBe('amended');
     expect(starred.gradeLabel).toBeUndefined();
     const starless = bizcommSim.result({ ...s, binned: 1, score: 20, over: 'slips', slips: 3 });

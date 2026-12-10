@@ -1,11 +1,12 @@
 /**
  * X2 Quorum Pull: the sim. Pure and deterministic: no DOM, no three.js.
  *
- * One verb: steer (floating stick). Walk up to delegates and they follow you in a short line (up
- * to three at a time). Lead them to the lit main doors: when you (or anyone in your line) reach
- * the door zone, your line walks out, and counts at once. The room is quorate while at least half
- * of its ten delegates are in; get it under five before the bell. Exactly five at the bell is
- * "Schrodinger's quorum". Score = 100 per person led out (+10 a second left on a win): the HUD
+ * One verb: steer (floating stick). Walk past delegates and they join your line (everyone can be
+ * collected; the line trails your footsteps, conga style). Lead them to the lit main doors: when
+ * you (or anyone in your line) reach the door zone, your line walks out, and counts at once. Six
+ * must leave (net). From 16 s a leaver may wander back in (at most two, 10 s apart): they walk in
+ * slowly, pause just inside with a "?" for 2 s, then sit; walk past to collect them again.
+ * Exactly five in at the bell is "Schrodinger's quorum". Score = 100 per person led out (+10 a second left on a win): the HUD
  * shows exactly the score the result card gives.
  *
  * Coordinates are stage pixels (STAGE_W x STAGE_H, origin top-left, y down).
@@ -39,25 +40,39 @@ export const DOOR_ZONE = { x: ROOM.doorX - ROOM.doorHW - 4, y: ROOM.wallY - 20, 
 export const PLAYER_START = { x: 90, y: 200 };
 /** Delegates this close to you join your line (stage px). Shown as your ring. */
 export const FOLLOW_R = 26;
-export const MAX_FOLLOWERS = 2;
 export const PEOPLE = 10;
-const PLAYER_SPEED = 50; // px/s at full stick
-const FOLLOW_SPEED = 70; // px/s, catching up with the line
-const SPACING = 14; // px between people in the line
-const WALK_OUT = 50; // px/s, walking out through the doors
-const RETURN_FIRST = 10 * STEP_HZ;
-const RETURN_EVERY = 7 * STEP_HZ;
-export const RETURN_MAX = 4;
+/** No cap: everyone can join your line (no unexplained statues). */
+export const MAX_FOLLOWERS = PEOPLE;
+export const PLAYER_SPEED = 50; // px/s at full stick
+const FOLLOW_SPEED = 75; // px/s, catching up with the line
+/** Footstep distance between people in the line (conga spacing). */
+export const SPACING = 22;
+const TRAIL_MAX = 130;
+const WALK_OUT = 60; // px/s, walking out through the doors
+/** Clearance between a body and the back wall (no one stands inside the brick). */
+export const WALL_PAD = 10;
+/** Half-width of the walkable doorway (inside the jambs). */
+export const DOOR_IN = ROOM.doorHW - 6;
+export const RETURN_FIRST = 16 * STEP_HZ;
+export const RETURN_EVERY = 10 * STEP_HZ;
+export const RETURN_MAX = 2;
+/** A returner walks in this slowly, then pauses (with a "?") this long before sitting. */
+const RETURN_SPEED = 16;
+export const RETURN_PAUSE = 2 * STEP_HZ;
+/** Where a returner pauses, just inside the doors. */
+export const RETURN_SPOT = { x: ROOM.doorX, y: ROOM.wallY + 30 };
 const STUCK = 5 * STEP_HZ;
 export const POINTS_OUT = 100;
 /** Per person led out (net) when the room is still quorate at the bell: half a win's rate. */
 export const POINTS_LOSS = 50;
 /** How many must leave (net) to get the room under half. */
-export const NEEDED = 7;
+export const NEEDED = 6;
 const POINTS_SECOND = 10;
 /** Unanimous needs a win with this score or more; any other win is carried. */
 /** A win with at least this many seconds left is carried unanimously (three stars). */
-export const FAST_LEFT = 23;
+export const FAST_LEFT = 38;
+/** A lost round with at least this many led out (net) still gets one star. */
+export const AMENDED_NET = 3;
 
 const COPY = MINIGAMES.quorum;
 
@@ -76,8 +91,11 @@ export interface Delegate {
   /** Their seat. */
   hx: number;
   hy: number;
-  /** in (seated or walking back), follow (in your line), leaving (walking out; counted), out. */
-  st: 'in' | 'follow' | 'leaving' | 'out';
+  /** in (seated or walking to a seat), follow (in your line), leaving (walking out; counted), out,
+   * back (a returner walking in / pausing just inside with a "?"; collectable). */
+  st: 'in' | 'follow' | 'leaving' | 'out' | 'back';
+  /** Ticks a returner has paused just inside. */
+  pause: number;
   /** Place in your line (0 = right behind you). */
   slot: number;
   /** Tick of the last change of state. */
@@ -90,6 +108,8 @@ export interface QuorumState {
   phase: 'play' | 'done';
   won: boolean;
   me: { x: number; y: number; vx: number; vy: number; dir: number };
+  /** Your recent footsteps (newest first, about 2 px apart): the line walks along them. */
+  trail: { x: number; y: number }[];
   stick: { x: number; y: number; on: boolean };
   /** True after the first stick input (ends the opening demo). */
   started: boolean;
@@ -110,7 +130,9 @@ export interface QuorumState {
 // ---------------------------------------------------------------- helpers
 
 /** People still counted in the room (seated or in your line). */
-export const peopleIn = (s: Readonly<QuorumState>): number => s.dels.reduce((n, d) => n + (d.st === 'in' || d.st === 'follow' ? 1 : 0), 0);
+export const peopleIn = (s: Readonly<QuorumState>): number => s.dels.reduce((n, d) => n + (d.st === 'in' || d.st === 'follow' || d.st === 'back' ? 1 : 0), 0);
+/** Seated, sitting down or a returner: walk past to collect. */
+export const collectable = (d: Readonly<Delegate>): boolean => d.st === 'in' || d.st === 'back';
 export const followers = (s: Readonly<QuorumState>): number => s.dels.reduce((n, d) => n + (d.st === 'follow' ? 1 : 0), 0);
 export const quorate = (s: Readonly<QuorumState>): boolean => ledNet(s) < NEEDED;
 export const inDoorZone = (x: number, y: number): boolean =>
@@ -126,7 +148,7 @@ export function nearestFree(s: Readonly<QuorumState>): Delegate | null {
   let best: Delegate | null = null;
   let bestD = Infinity;
   for (const d of s.dels) {
-    if (d.st !== 'in') continue;
+    if (!collectable(d)) continue;
     const dd = Math.hypot(d.x - s.me.x, d.y - s.me.y);
     if (dd < bestD) {
       bestD = dd;
@@ -138,7 +160,7 @@ export function nearestFree(s: Readonly<QuorumState>): Delegate | null {
 
 /** Who to collect next, or null when it is time to head for the doors. */
 export function nextTarget(s: Readonly<QuorumState>): Delegate | null {
-  if (followers(s) >= MAX_FOLLOWERS) return null;
+  if (followers(s) >= Math.min(MAX_FOLLOWERS, toGo(s))) return null;
   return nearestFree(s);
 }
 
@@ -173,7 +195,7 @@ function init(ctx: MinigameContext): QuorumState {
     const seat = SEATS[i] as { x: number; y: number };
     const x = seat.x + (i < 2 ? 0 : Math.round(rng.range(-5, 5)));
     const y = seat.y + (i < 2 ? 0 : Math.round(rng.range(-4, 4)));
-    return { id: i, kind, x, y, vx: 0, vy: 0, hx: x, hy: y, st: 'in', slot: 0, at: 0 };
+    return { id: i, kind, x, y, vx: 0, vy: 0, hx: x, hy: y, st: 'in', slot: 0, at: 0, pause: 0 };
   });
   return {
     tick: 0,
@@ -181,6 +203,7 @@ function init(ctx: MinigameContext): QuorumState {
     phase: 'play',
     won: false,
     me: { x: PLAYER_START.x, y: PLAYER_START.y, vx: 0, vy: 0, dir: Math.PI },
+    trail: [{ x: PLAYER_START.x, y: PLAYER_START.y }],
     stick: { x: 0, y: 0, on: false },
     started: false,
     lastProgress: 0,
@@ -235,47 +258,88 @@ function leave(s: QuorumState, d: Delegate, ctx: MinigameContext): void {
   if (d.kind === 'salt') moment(s, ctx, 'stood-outside');
 }
 
+/**
+ * The walls are the only blockers: the side walls, the back wall (bodies keep WALL_PAD clear of
+ * it) and the door jambs (inside the doorway nook you can only go up and down).
+ */
+export function confine(_ox: number, oy: number, nx: number, ny: number, maxY: number): { x: number; y: number } {
+  let x = clamp(nx, ROOM.left, ROOM.right);
+  let y = clamp(ny, ROOM.wallY + 4, maxY);
+  if (y < ROOM.wallY + WALL_PAD && Math.abs(x - ROOM.doorX) > DOOR_IN) {
+    if (oy < ROOM.wallY + WALL_PAD) x = clamp(x, ROOM.doorX - DOOR_IN, ROOM.doorX + DOOR_IN);
+    else y = ROOM.wallY + WALL_PAD;
+  }
+  return { x, y };
+}
+
+/** The point `dist` px back along your footsteps. */
+function trailPoint(s: Readonly<QuorumState>, dist: number): { x: number; y: number } {
+  let px = s.me.x;
+  let py = s.me.y;
+  let left = dist;
+  for (const p of s.trail) {
+    const l = Math.hypot(p.x - px, p.y - py);
+    if (l >= left && l > 0) return { x: px + ((p.x - px) / l) * left, y: py + ((p.y - py) / l) * left };
+    left -= l;
+    px = p.x;
+    py = p.y;
+  }
+  return { x: px, y: py };
+}
+
+/** A leaver walks to the doorway (never through the brick), then out through it. */
+function walkOut(d: Delegate): void {
+  const cx = clamp(d.x, ROOM.doorX - DOOR_IN + 4, ROOM.doorX + DOOR_IN - 4);
+  if (Math.abs(d.x - cx) > 3) walkTo(d, cx, Math.max(d.y - 30, ROOM.wallY + WALL_PAD + 2), WALK_OUT);
+  else walkTo(d, cx, ROOM.wallY - 24, WALK_OUT);
+}
+
 function moveDelegates(s: QuorumState, ctx: MinigameContext): void {
   const me = s.me;
   const line = s.dels.filter((d) => d.st === 'follow').sort((a, b) => a.slot - b.slot);
   line.forEach((d, i) => (d.slot = i));
-  // Anyone seated within reach joins the back of your line.
+  // Anyone seated (or a returner) you walk past joins the back of your line.
   for (const d of s.dels) {
-    if (d.st !== 'in' || line.length >= MAX_FOLLOWERS) continue;
+    if (!collectable(d) || line.length >= MAX_FOLLOWERS) continue;
     if (Math.hypot(d.x - me.x, d.y - me.y) < FOLLOW_R) {
       d.st = 'follow';
       d.slot = line.length;
       d.at = s.tick;
+      d.pause = 0;
       line.push(d);
       s.lastProgress = s.tick;
       ctx.fx('tap', { x: Math.round(d.x), y: Math.round(d.y) });
     }
   }
-  // The line: each walks behind the one in front at a fixed spacing.
-  let lx = me.x;
-  let ly = me.y;
+  // The line: each walks to their spot on your footsteps, SPACING apart (a conga, not a clump).
   for (const d of line) {
-    const dx = d.x - lx;
-    const dy = d.y - ly;
-    const l = Math.hypot(dx, dy) || 1;
-    if (l > SPACING) walkTo(d, lx + (dx / l) * SPACING, ly + (dy / l) * SPACING, FOLLOW_SPEED);
-    else {
-      d.vx *= 0.7;
-      d.vy *= 0.7;
-    }
-    d.x = clamp(d.x, ROOM.left, ROOM.right);
-    d.y = clamp(d.y, ROOM.wallY + 4, ROOM.bottom);
-    lx = d.x;
-    ly = d.y;
+    const p = trailPoint(s, (d.slot + 1) * SPACING);
+    const ox = d.x;
+    const oy = d.y;
+    walkTo(d, p.x, p.y, FOLLOW_SPEED);
+    const c = confine(ox, oy, d.x, d.y, ROOM.bottom);
+    d.x = c.x;
+    d.y = c.y;
   }
   // At the doors your whole line walks out.
   if (line.some((d) => inDoorZone(d.x, d.y)) || (line.length && inDoorZone(me.x, me.y))) for (const d of line) leave(s, d, ctx);
   for (const d of s.dels) {
     if (d.st === 'leaving') {
-      walkTo(d, ROOM.doorX, DOOR_ZONE.y - 10, WALK_OUT);
-      if (d.y < DOOR_ZONE.y || s.tick - d.at > 2 * STEP_HZ) {
+      walkOut(d);
+      if (d.y < ROOM.wallY - 12) {
         d.st = 'out';
         d.at = s.tick;
+      }
+    } else if (d.st === 'back') {
+      // A returner: in slowly through the doors, a 2 s pause just inside ("?"), then to their seat.
+      if (Math.hypot(RETURN_SPOT.x - d.x, RETURN_SPOT.y - d.y) > 1) walkTo(d, RETURN_SPOT.x, RETURN_SPOT.y, RETURN_SPEED);
+      else {
+        d.vx = 0;
+        d.vy = 0;
+        if (++d.pause >= RETURN_PAUSE) {
+          d.st = 'in';
+          d.at = s.tick;
+        }
       }
     } else if (d.st === 'in') {
       // Seated people sit still; a returner walks back to their seat.
@@ -291,15 +355,17 @@ function moveDelegates(s: QuorumState, ctx: MinigameContext): void {
 function returnOne(s: QuorumState, ctx: MinigameContext): void {
   if (s.returns >= RETURN_MAX) return;
   let back: Delegate | null = null;
-  for (const d of s.dels) if (d.st === 'out' && (!back || d.at < back.at)) back = d;
+  for (const d of s.dels) if (d.st === 'out' && s.tick - d.at >= 3 * STEP_HZ && (!back || d.at < back.at)) back = d;
   if (!back) return;
-  back.st = 'in';
+  back.st = 'back';
   back.at = s.tick;
+  back.pause = 0;
   back.x = ROOM.doorX;
-  back.y = DOOR_ZONE.y + DOOR_ZONE.h + 4;
+  back.y = ROOM.wallY - 16;
   back.vx = 0;
   back.vy = 0;
   s.returns++;
+  s.nextReturn = s.tick + RETURN_EVERY;
   ctx.fx('back', { x: Math.round(back.x), y: Math.round(back.y) });
 }
 
@@ -309,9 +375,15 @@ function step(s: QuorumState, inputs: readonly QuorumInput[], ctx: MinigameConte
   const me = s.me;
   me.vx = s.stick.x * PLAYER_SPEED;
   me.vy = s.stick.y * PLAYER_SPEED;
-  me.x = clamp(me.x + me.vx * STEP_DT, ROOM.left, ROOM.right);
-  me.y = clamp(me.y + me.vy * STEP_DT, ROOM.wallY + 4, ROOM.bottom + 6);
+  const c = confine(me.x, me.y, me.x + me.vx * STEP_DT, me.y + me.vy * STEP_DT, ROOM.bottom + 6);
+  me.x = c.x;
+  me.y = c.y;
   if (Math.hypot(me.vx, me.vy) > 4) me.dir = Math.atan2(me.vx, me.vy);
+  const last = s.trail[0];
+  if (!last || Math.hypot(me.x - last.x, me.y - last.y) >= 2) {
+    s.trail.unshift({ x: me.x, y: me.y });
+    if (s.trail.length > TRAIL_MAX) s.trail.pop();
+  }
   moveDelegates(s, ctx);
   s.tick++;
   const p = peopleIn(s);
@@ -323,10 +395,8 @@ function step(s: QuorumState, inputs: readonly QuorumInput[], ctx: MinigameConte
     ctx.fx('win');
     return;
   }
-  if (s.tick >= s.nextReturn) {
-    s.nextReturn = s.tick + RETURN_EVERY;
-    returnOne(s, ctx);
-  }
+  // A due return waits until someone has been outside for a few seconds.
+  if (s.tick >= s.nextReturn) returnOne(s, ctx);
   if (s.tick >= s.end) {
     s.phase = 'done';
     s.schrodinger = p * 2 === PEOPLE;
@@ -370,7 +440,7 @@ function quipFor(s: Readonly<QuorumState>): string {
 
 function gradeOf(s: Readonly<QuorumState>): Grade {
   if (s.won) return ticksLeft(s) >= FAST_LEFT * STEP_HZ ? 'unanimous' : 'carried';
-  if (s.schrodinger || ledNet(s) >= 4) return 'amended';
+  if (s.schrodinger || ledNet(s) >= AMENDED_NET) return 'amended';
   return 'lapsed';
 }
 
@@ -383,8 +453,7 @@ function result(s: Readonly<QuorumState>): MinigameResult {
     quip: quipFor(s),
     ...(s.won ? { headline: COPY.flavour[s.faction] } : {}),
     stats: [
-      { label: 'Led out', value: String(s.exits) },
-      { label: 'Needed', value: String(NEEDED) },
+      { label: 'Led out', value: `${Math.max(0, ledNet(s))} / ${NEEDED}` },
       s.won ? { label: 'Time left', value: `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')}` } : { label: 'Came back', value: String(s.returns) },
     ],
     moments: [...s.moments],

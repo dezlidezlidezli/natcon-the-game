@@ -8,7 +8,7 @@ export const meta: MinigameMeta = {
   location: 'L11',
   seconds: 45,
   tutorial: {
-    body: 'Lead delegates out the main doors.',
+    body: 'Walk past delegates to collect them. Lead them out the doors.',
     controls: ['stick'],
   },
   moments: {

@@ -1,11 +1,20 @@
 import { describe, expect, it } from 'vitest';
 import { contractProblems, createContext, runHeadless } from '../../sim/headless';
 import { FACTION_IDS } from '../../sim/ids';
-import { NEEDED, PEOPLE, peopleIn, quorumSim, toGo } from './sim';
-import { bots } from './bots';
+import { createRng } from '../../sim/rng';
+import type { Bot } from '../../sim/minigame';
+import {
+  DOOR_IN, DOOR_PT, NEEDED, PEOPLE, RETURN_FIRST, RETURN_SPOT, ROOM, WALL_PAD, followers, nearestFree, peopleIn, quorumSim, toGo,
+  type QuorumInput, type QuorumState,
+} from './sim';
+import { bots, makeHuman } from './bots';
 import { meta } from './meta';
 
 describe('quorum sim', () => {
+  it('the tutorial says how people join and where to take them', () => {
+    expect(meta.tutorial.body).toBe('Walk past delegates to collect them. Lead them out the doors.');
+  });
+
   it('meets the minigame contract', () => {
     expect(contractProblems(quorumSim, bots)).toEqual([]);
   });
@@ -26,49 +35,149 @@ describe('quorum sim', () => {
     }
   });
 
-  it('the win bot gets the room under half for every faction', () => {
+  it('the optimal-route bot gets the room under half for every faction', () => {
     for (const faction of FACTION_IDS) {
-      const run = runHeadless(quorumSim, { seed: 7, faction, bot: bots.win });
+      const run = runHeadless(quorumSim, { seed: 7, faction, bot: bots.optimal });
       expect(run.state.won).toBe(true);
-      expect(['unanimous', 'carried']).toContain(run.result.grade);
+      expect(run.result.grade).toBe('unanimous');
       expect(run.result.moments).toContain('quorum:inquorate');
     }
   });
 
-  it('the win bot reaches carried or better on many seeds', () => {
+  it('the optimal-route bot gets three stars on 40 seeds', () => {
     for (let seed = 1; seed <= 40; seed++) {
-      const run = runHeadless(quorumSim, { seed, bot: bots.win });
-      expect(['unanimous', 'carried'], `seed ${seed}`).toContain(run.result.grade);
+      const run = runHeadless(quorumSim, { seed, bot: bots.optimal });
+      expect(run.result.grade, `seed ${seed}`).toBe('unanimous');
       expect(PEOPLE - peopleIn(run.state)).toBeGreaterThanOrEqual(NEEDED);
     }
   });
 
-  it('a naive player (nearest delegate, then the doors) gets the needed number out before the bell', () => {
+  it('a careful human (85% stick, 0.5 s pause per turn, nearest first) gets 1-2 stars', () => {
+    let mid = 0;
+    let zero = 0;
+    for (let seed = 1; seed <= 40; seed++) {
+      const g = runHeadless(quorumSim, { seed, bot: makeHuman() }).result.grade;
+      if (g === 'amended' || g === 'carried') mid++;
+      if (g === 'lapsed') zero++;
+    }
+    expect(mid).toBeGreaterThanOrEqual(32);
+    expect(zero).toBeLessThanOrEqual(4);
+  });
+
+  it('idle and wandering bots get no stars', () => {
+    for (let seed = 1; seed <= 40; seed++) {
+      expect(runHeadless(quorumSim, { seed }).result.grade).toBe('lapsed');
+      expect(runHeadless(quorumSim, { seed, bot: bots.wander }).result.grade, `seed ${seed}`).toBe('lapsed');
+    }
+  });
+
+  it('every follower crosses the doors within 4 s of the line reaching them (no snagging)', () => {
+    // Collect everyone (the longest possible line, from the far corners), then the doors.
+    const all: Bot<QuorumState, QuorumInput> = (s) => {
+      const free = nearestFree(s);
+      const p = free ?? DOOR_PT;
+      const dx = p.x - s.me.x;
+      const dy = p.y - s.me.y;
+      const m = Math.hypot(dx, dy) || 1;
+      return [{ t: 'stick', x: dx / m, y: dy / m, on: true }];
+    };
+    for (const bot of [all, bots.optimal, makeHuman(), bots.chaos]) {
+      for (let seed = 1; seed <= 15; seed++) {
+        const ctx = createContext(seed, 'unity');
+        const st = quorumSim.init(ctx);
+        st.end = 90 * 60;
+        const rng = createRng(seed + 1);
+        const since = new Map<number, number>();
+        for (let tick = 0; tick < 60 * 60 && st.phase === 'play'; tick++) {
+          quorumSim.step(st, bot(st, rng, tick), ctx);
+          for (const d of st.dels) {
+            if (d.st === 'leaving' && !since.has(d.id)) since.set(d.id, st.tick);
+            if (d.st !== 'leaving') since.delete(d.id);
+            if (d.st === 'leaving') expect(st.tick - (since.get(d.id) as number), `seed ${seed} del ${d.id}`).toBeLessThanOrEqual(4 * 60);
+            // Nobody stands inside the back wall beside the doors.
+            if (d.st !== 'leaving' && d.st !== 'out' && d.st !== 'back' && Math.abs(d.x - ROOM.doorX) > DOOR_IN) expect(d.y).toBeGreaterThanOrEqual(ROOM.wallY + WALL_PAD - 0.01);
+          }
+          if (Math.abs(st.me.x - ROOM.doorX) > DOOR_IN) expect(st.me.y).toBeGreaterThanOrEqual(ROOM.wallY + WALL_PAD - 0.01);
+        }
+      }
+    }
+  });
+
+  it('the line trails in a conga, not a clump', () => {
+    const ctx = createContext(3, 'unity');
+    const st = quorumSim.init(ctx);
+    // Collect three, then walk straight down for a while.
+    for (let tick = 0; tick < 25 * 60 && followers(st) < 3; tick++) {
+      const f = nearestFree(st) as { x: number; y: number };
+      const dx = f.x - st.me.x;
+      const dy = f.y - st.me.y;
+      const m = Math.hypot(dx, dy) || 1;
+      quorumSim.step(st, [{ t: 'stick', x: dx / m, y: dy / m, on: true }], ctx);
+    }
+    st.me.x = 90;
+    for (let i = 0; i < 90; i++) quorumSim.step(st, [{ t: 'stick', x: i < 60 ? (st.me.y > 200 ? -1 : 1) * 0.6 : 0, y: i < 60 ? 0.8 : 0, on: i < 60 }], ctx);
+    const pts = [st.me, ...st.dels.filter((d) => d.st === 'follow').sort((a, b) => a.slot - b.slot)];
+    expect(pts.length).toBe(4);
+    for (let i = 0; i < pts.length; i++) for (let j = i + 1; j < pts.length; j++) expect(Math.hypot(pts[i]!.x - pts[j]!.x, pts[i]!.y - pts[j]!.y)).toBeGreaterThan(9);
+  });
+
+  it('a returner walks in slowly, pauses 2 s just inside, and can be collected again', () => {
+    const ctx = createContext(5, 'unity');
+    const st = quorumSim.init(ctx);
+    st.dels[9]!.st = 'out';
+    st.dels[9]!.at = 0;
+    st.exits = 1;
+    st.tick = RETURN_FIRST - 1;
+    st.nextReturn = RETURN_FIRST;
+    quorumSim.step(st, [], ctx);
+    const d = st.dels[9]!;
+    expect(d.st).toBe('back');
+    expect(st.returns).toBe(1);
+    let walked = 0;
+    while (d.pause === 0 && walked < 10 * 60) {
+      quorumSim.step(st, [], ctx);
+      walked++;
+    }
+    expect(walked).toBeGreaterThan(1.5 * 60);
+    let paused = 0;
+    while (d.st === 'back') {
+      quorumSim.step(st, [], ctx);
+      paused++;
+    }
+    expect(paused).toBeGreaterThanOrEqual(2 * 60 - 2);
+    expect(d.st).toBe('in');
+    // Re-collect: walk past them.
+    const st2 = quorumSim.init(ctx);
+    Object.assign(st2.dels[9]!, { st: 'back', pause: 10, x: RETURN_SPOT.x, y: RETURN_SPOT.y });
+    st2.me.x = RETURN_SPOT.x;
+    st2.me.y = RETURN_SPOT.y + 10;
+    quorumSim.step(st2, [], ctx);
+    expect(st2.dels[9]!.st).toBe('follow');
+  });
+
+  it('returns: none before 16 s, then 10 s apart, at most 2', () => {
     for (let seed = 1; seed <= 20; seed++) {
-      const run = runHeadless(quorumSim, { seed, bot: bots.naive });
-      expect(run.state.won, `seed ${seed}`).toBe(true);
-      expect(run.seconds, `seed ${seed}`).toBeLessThanOrEqual(45);
+      for (const bot of [bots.chaos, makeHuman()]) {
+        const run = runHeadless(quorumSim, { seed, bot });
+        const backs = run.fx.filter(([, n]) => n === 'back').map(([t]) => t);
+        expect(backs.length).toBeLessThanOrEqual(2);
+        if (backs[0] !== undefined) expect(backs[0]).toBeGreaterThanOrEqual(16 * 60 - 1);
+        if (backs[1] !== undefined) expect(backs[1]! - backs[0]!).toBeGreaterThanOrEqual(10 * 60 - 1);
+      }
     }
   });
 
   it('no score chip in play; the counter and the card add up', () => {
-    for (const bot of [bots.win, bots.naive, bots.chaos, bots.fail]) {
+    for (const bot of [bots.optimal, makeHuman(), bots.chaos, bots.fail, bots.wander]) {
       for (let seed = 1; seed <= 10; seed++) {
         const run = runHeadless(quorumSim, { seed, bot });
         expect(quorumSim.hud(run.state).score).toBeNull();
         expect(toGo(run.state)).toBe(Math.max(0, NEEDED - (run.state.exits - run.state.returns)));
         if (!run.state.won) expect(run.result.score).toBe(50 * (run.state.exits - run.state.returns));
         if (!run.state.won) expect(run.result.headline).toBeUndefined();
-        expect(run.state.returns).toBeLessThanOrEqual(4);
+        expect(run.state.returns).toBeLessThanOrEqual(2);
         expect(PEOPLE - peopleIn(run.state)).toBe(run.state.exits - run.state.returns);
       }
-    }
-  });
-
-  it('nobody wanders back in the first 10 s', () => {
-    for (let seed = 1; seed <= 10; seed++) {
-      const run = runHeadless(quorumSim, { seed, bot: bots.win });
-      expect(run.fx.filter(([tick, n]) => n === 'back' && tick < 10 * 60 - 1)).toEqual([]);
     }
   });
 
@@ -95,7 +204,7 @@ describe('quorum sim', () => {
     const declared = Object.keys(meta.moments).map((k) => `quorum:${k}`);
     const seen = new Set<string>();
     for (let seed = 1; seed <= 30; seed++) {
-      for (const bot of [bots.win, bots.fail, bots.chaos]) {
+      for (const bot of [bots.optimal, bots.fail, bots.chaos]) {
         for (const m of runHeadless(quorumSim, { seed, bot }).result.moments ?? []) {
           expect(declared).toContain(m);
           seen.add(m);
@@ -120,20 +229,20 @@ describe('quorum sim', () => {
   it('a 0-star round never outscores a 1-star one', () => {
     let maxLapsed = 0;
     let minAmended = Infinity;
-    for (const bot of [bots.chaos, bots.fail, bots.naive]) {
+    for (const bot of [bots.chaos, bots.fail, bots.wander]) {
       for (let seed = 1; seed <= 20; seed++) {
         const r = runHeadless(quorumSim, { seed, bot }).result;
         if (r.grade === 'lapsed') maxLapsed = Math.max(maxLapsed, r.score);
         if (r.grade === 'amended') minAmended = Math.min(minAmended, r.score);
       }
     }
-    expect(maxLapsed).toBeLessThanOrEqual(150);
-    expect(minAmended).toBeGreaterThanOrEqual(200);
+    expect(maxLapsed).toBeLessThanOrEqual(100);
+    expect(minAmended).toBeGreaterThanOrEqual(150);
   });
 
   it('bot results by grade (tuning record)', () => {
     const out: string[] = [];
-    for (const b of ['win', 'naive'] as const) {
+    for (const b of ['optimal', 'human'] as const) {
       const r: string[] = [];
       for (let seed = 1; seed <= 20; seed++) {
         const x = runHeadless(quorumSim, { seed, bot: bots[b] });

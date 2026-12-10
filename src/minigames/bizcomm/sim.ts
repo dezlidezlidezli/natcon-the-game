@@ -3,10 +3,13 @@
  *
  * One verb: drag the red sheets into the BIN. Stop when the Chair looks up.
  * The round opens with one red sheet sitting still and a ghost hand (binned, or 8 s); then a guided
- * look-up: the Chair looks up once while a sheet waits ("Hands off", no penalty); then the clock starts. Sheets then come up one lane toward the Chair, never overlapping.
+ * look-up: the Chair looks up once while a sheet waits ("Hands off", no penalty); then the clock starts
+ * (the HUD hides the clock until then). Sheets then come up one lane toward the Chair, never
+ * overlapping: the next one arrives 0.5 s after the belt empties (at most one per 2 s), and in the last third two ride the
+ * belt at once (an empty belt refills with a pair), so there is always a sheet within reach.
  * The Chair reads (head down, safe), lifts its head for 1 s (the tell, still safe), then looks
  * at the room for ~2.5 s. Dragging while it looks always answers: in the 8 s warm-up the sheet
- * just goes back ("Wait!"); the first time after that is a free "Careful!"; then it is one slip ("Seen!") and the sheet goes back.
+ * just goes back ("Wait!", free); after that it is always one slip ("Seen!") and the sheet goes back.
  * A red sheet reaching the Chair is also one slip ("Missed"). Three slips end the round
  * (never before 20 s of clock, and only once the player has touched anything).
  * The round ends when every sheet is dealt with (about 30-45 s); 60 s is only a backstop.
@@ -61,7 +64,7 @@ export interface BizcommInput {
 }
 
 export interface Spawn {
-  /** Ticks after the clock starts. */
+  /** Least ticks after the previous spawn (used while a second sheet may join the belt). */
   at: number;
   kind: SheetKind;
 }
@@ -72,8 +75,10 @@ export interface BizcommState {
   start: number;
   /** The guided second step: the Chair looks up once, no penalty. */
   lesson: boolean;
-  /** The first time seen each round is a free warning. */
-  warned: boolean;
+  /** Clock tick of the latest spawn (or of the clock start). */
+  lastSpawn: number;
+  /** Clock tick the belt last became empty (-1 while a sheet is on it). */
+  emptySince: number;
   /** What made the latest slip (the result says which ended the round). */
   lastSlip: 'seen' | 'missed' | null;
   /** Ticks left for an in-flight drag after the Chair looks up. */
@@ -145,17 +150,29 @@ export const IN_FLIGHT_GRACE_SECONDS = 0.3;
 /** The round cannot be lost before this many seconds of clock. */
 export const NO_LOSS_SECONDS = 20;
 export const LESSON_LOOK_SECONDS = 2.5;
-export const RED_SHEETS = 12;
+export const RED_SHEETS = 14;
+/** From this many sheets dealt, two may ride the belt at once (the last third). */
+export const TWO_FROM = 9;
+/** The next sheet arrives this long after the belt empties. */
+export const EMPTY_GAP_SECONDS = 0.5;
+/** Sheets never arrive closer than this (one at a time), so a brisk round still takes ~30 s. */
+export const MIN_GAP_SECONDS = 2.0;
+/** A pair arrives only with at least this much of the Chair's read left. */
+export const PAIR_READ_SECONDS = 2.2;
+/** In the last third a second sheet follows the first after about this long. */
+export const PAIR_GAP_SECONDS = 1.6;
 const BIN_POINTS = 20;
-/** [amended, carried, unanimous]: 5, 9 and all 12 red sheets binned. */
-export const GRADES: readonly [number, number, number] = [100, 180, 240];
+/** [amended, carried, unanimous]: 6, 11 and all 14 red sheets binned. */
+export const GRADES: readonly [number, number, number] = [120, 220, 280];
 /** Most slips allowed for three stars. */
 export const TOP_MAX_SLIPS = 0;
+/** Three stars also need this much clock left (clean AND brisk; a leisurely perfect round is two). */
+export const BRISK_LEFT_SECONDS = 26;
 
-/** Stars: 1 for 5+ binned, 2 for 9+, 3 for all 12 with no slips; a round ended by slips keeps at most 1. */
+/** Stars: 1 for 6+ binned, 2 for 11+, 3 for all 14 with no slips and BRISK_LEFT_SECONDS left; a round ended by slips keeps at most 1. */
 export function gradeOf(s: Readonly<BizcommState>): Grade {
   let g = gradeFor(Math.max(0, Math.round(s.score)), GRADES);
-  if (g === 'unanimous' && s.slips > TOP_MAX_SLIPS) g = 'carried';
+  if (g === 'unanimous' && (s.slips > TOP_MAX_SLIPS || timeLeftTicks(s) < sec(s, BRISK_LEFT_SECONDS))) g = 'carried';
   if (s.over === 'slips' && g !== 'lapsed') g = 'amended';
   return g;
 }
@@ -195,7 +212,7 @@ export const inWarmup = (s: Readonly<BizcommState>): boolean => clockTicks(s) < 
 /** Safe to drag: the Chair's head is down (the 0.7 s tell still counts as safe). */
 export const safe = (s: Readonly<BizcommState>): boolean => s.chair !== 'look';
 /** Most sheets allowed on the table right now. */
-export const maxOnTable = (s: Readonly<BizcommState>): number => (inIntro(s) || clockTicks(s) < sec(s, 12) ? 1 : 2);
+export const maxOnTable = (s: Readonly<BizcommState>): number => (!inIntro(s) && 1 + s.nextSpawn >= TWO_FROM ? 2 : 1);
 
 function moment(s: BizcommState, ctx: MinigameContext, slug: string): void {
   const key = `bizcomm:${slug}` as MomentKey;
@@ -206,15 +223,11 @@ function moment(s: BizcommState, ctx: MinigameContext, slug: string): void {
 
 // ------------------------------------------------------------------ init
 
-/** The red sheets after the guided first one (9). */
+/** The red sheets after the guided first one (13); `at` is the least gap after the previous one, in s. */
 function buildSpawns(ctx: MinigameContext): Spawn[] {
   const rng = ctx.rng.fork('spawns');
   const out: Spawn[] = [];
-  let t = 0;
-  for (let i = 0; i < RED_SHEETS - 1; i++) {
-    t += rng.range(2.4, 3.0);
-    out.push({ at: t, kind: 'theirs' });
-  }
+  for (let i = 0; i < RED_SHEETS - 1; i++) out.push({ at: rng.range(PAIR_GAP_SECONDS - 0.2, PAIR_GAP_SECONDS + 0.2), kind: 'theirs' });
   return out;
 }
 
@@ -229,7 +242,8 @@ export const bizcommSim: MinigameSim<BizcommState, BizcommInput> = {
       tick: 0,
       start: -1,
       lesson: false,
-      warned: false,
+      lastSpawn: 0,
+      emptySince: -1,
       looks: 0,
       lastSlip: null,
       grace: 0,
@@ -307,7 +321,8 @@ export const bizcommSim: MinigameSim<BizcommState, BizcommInput> = {
   },
 
   hud(s) {
-    return { timeLeft: timeLeftTicks(s) / STEP_HZ, score: Math.max(0, Math.round(s.score)) };
+    // The clock is hidden until it starts (after the guided first sheet and look-up).
+    return { timeLeft: inIntro(s) ? null : timeLeftTicks(s) / STEP_HZ, score: Math.max(0, Math.round(s.score)) };
   },
 
   done: (s) => s.finished,
@@ -321,6 +336,7 @@ export const bizcommSim: MinigameSim<BizcommState, BizcommInput> = {
     if (outBySlips) quip = endedBy(s);
     else if (grade === 'lapsed') quip = whyLost(s) || copy.lose[6];
     else if (grade === 'unanimous' && s.slips === 0) quip = copy.win[3];
+    else if (s.binned === s.totalTheirs && s.slips === 0) quip = 'All binned, no slips. Be brisker for the third star.';
     else if (grade === 'amended') quip = copy.win[4];
     else quip = copy.win[1];
     return {
@@ -330,9 +346,9 @@ export const bizcommSim: MinigameSim<BizcommState, BizcommInput> = {
       gradeLabel: outBySlips && grade === 'lapsed' ? copy.jokeGrade : undefined,
       quip,
       stats: [
-        { label: 'Red sheets binned', value: `${s.binned} / ${s.totalTheirs}` },
-        { label: 'Seen by the Chair', value: String(s.seen) },
-        { label: 'Red sheets missed', value: String(s.through) },
+        { label: 'Binned', value: `${s.binned} / ${s.totalTheirs}` },
+        { label: 'Slips', value: String(s.slips) },
+        { label: 'Time left', value: clockText(timeLeftTicks(s) / STEP_HZ) },
       ],
       moments: [...s.moments],
     };
@@ -340,6 +356,11 @@ export const bizcommSim: MinigameSim<BizcommState, BizcommInput> = {
 };
 
 // ------------------------------------------------------------------ step helpers
+
+const clockText = (secs: number): string => {
+  const n = Math.floor(secs);
+  return `${Math.floor(n / 60)}:${String(n % 60).padStart(2, '0')}`;
+};
 
 /** Slips loss in plain words, adding up to the HUD: "2 seen, 1 missed. Ended by a missed sheet." */
 export function endedBy(s: Readonly<BizcommState>): string {
@@ -410,18 +431,35 @@ function startClock(s: BizcommState): void {
   if (s.start >= 0) return;
   s.start = s.tick;
   s.lesson = false;
+  s.lastSpawn = 0;
+  s.emptySince = s.sheets.length ? -1 : 0;
   s.chair = 'read';
   // First look-up lands inside the warm-up, so it is free and teaches the rule.
   s.chairTicks = sec(s, 5); // first look-up (6-8.8 s) is mostly in the warm-up
 }
 
+/** The next sheet: 0.5 s after the belt empties; in the last third a second one follows the first. */
 function spawn(s: BizcommState): void {
+  const c = clockTicks(s);
+  if (s.sheets.length === 0) {
+    if (s.emptySince < 0) s.emptySince = c;
+  } else s.emptySince = -1;
   if (s.nextSpawn >= s.spawns.length) return;
   const sp = s.spawns[s.nextSpawn] as Spawn;
-  if (sp.at > clockTicks(s)) return;
   if (s.sheets.length >= maxOnTable(s)) return;
   if (s.sheets.some((x) => x.slotY > SPAWN_Y - SHEET.h - 10)) return;
+  const emptyLong = s.sheets.length === 0 && c - s.emptySince >= sec(s, EMPTY_GAP_SECONDS) && c - s.lastSpawn >= sec(s, MIN_GAP_SECONDS);
+  const pair = s.sheets.length > 0 && c - s.lastSpawn >= sp.at;
+  if (!emptyLong && !pair) return;
   s.nextSpawn++;
+  s.lastSpawn = c;
+  s.emptySince = -1;
+  // Last third: an empty belt refills with a pair (one a sheet-length ahead), two on the belt at once.
+  // Only while the Chair has a good while of reading left, so both can be binned.
+  if (emptyLong && maxOnTable(s) >= 2 && s.nextSpawn < s.spawns.length && s.chair === 'read' && s.chairTicks >= sec(s, PAIR_READ_SECONDS)) {
+    addSheet(s, sp.kind, SPAWN_Y - SHEET.h - 10);
+    s.nextSpawn++;
+  }
   addSheet(s, sp.kind, SPAWN_Y);
 }
 
@@ -465,17 +503,11 @@ function seenSlip(s: BizcommState, sh: Sheet, ctx: MinigameContext): void {
     return;
   }
   moment(s, ctx, 'caught');
-  if (!s.warned) {
-    // First time seen each round: a free warning.
-    s.warned = true;
-    ctx.fx('refuse', { ...at, text: 'Careful!' });
-    return;
-  }
   if (s.slips < MAX_SLIPS) {
     s.seen++;
     s.lastSlip = 'seen';
   }
-  ctx.fx('seen', { ...at, text: 'Seen!' });
+  ctx.fx('seen', { ...at, text: 'Seen! Slip' });
   slip(s);
 }
 

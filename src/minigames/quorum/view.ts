@@ -10,11 +10,11 @@
  * every device and the 3D bleeds past it on all sides.
  */
 import * as THREE from 'three';
-import { STAGE_H, STAGE_W, STEP_HZ } from '../../sim/minigame';
+import { STAGE_H, STAGE_W } from '../../sim/minigame';
 
 /** The YOU tag never rises above this (stage y), so it stays clear of the MAIN DOORS sign. */
 const YOU_MIN_Y = 86;
-import { INK, PAL, chip, dottedPath, drawSprite, drawText, panel, sprite, textWidth, type Ctx, type MinigameView, type ViewHost } from '../../view/kit';
+import { INK, PAL, chip, drawSprite, drawText, panel, sprite, textWidth, type Ctx, type MinigameView, type ViewHost } from '../../view/kit';
 import {
   LowResPipeline, OUTLINE, TEX, blobShadow, box, col, decalTex, doorMarker, groundPlane, hex, makeCharacter, propId, proud, px, signBoard,
   step, worldTex, rect, type Character,
@@ -302,6 +302,8 @@ export function createQuorumView(host: ViewHost): MinigameView<QuorumState, Quor
   const anchorV = new THREE.Vector3();
   let now = 0;
   let lastPopup = -9;
+  let lastMeX = 90;
+  let shownBack = false;
 
   /** The pinned guide line (the one counter, "n more to go", is the HUD status chip). */
   function drawGauge(ctx: Ctx): void {
@@ -322,7 +324,11 @@ export function createQuorumView(host: ViewHost): MinigameView<QuorumState, Quor
 
     render(s, _alpha, t) {
       now = t;
-      if (builtFor !== s || dels.length !== s.dels.length) buildDelegates(s);
+      if (builtFor !== s || dels.length !== s.dels.length) {
+        buildDelegates(s);
+        shownBack = s.returns > 0;
+      }
+      lastMeX = s.me.x;
       const f = host.frame();
       const ui = f.ui.css;
       // The pipeline forces camera.aspect to the screen's; fold the stage aspect into the view
@@ -378,17 +384,39 @@ export function createQuorumView(host: ViewHost): MinigameView<QuorumState, Quor
       if (s.phase !== 'play') return;
       drawGauge(ctx);
 
-      // Your line: small footstep dots from you to each follower.
-      const line = s.dels.filter((d) => d.st === 'follow').sort((a, b) => a.slot - b.slot);
-      if (line.length) dottedPath(ctx, [{ x: s.me.x, y: s.me.y }, ...line.map((d) => ({ x: d.x, y: d.y }))], PAL.you[1], 4);
+      // Where the YOU tag goes (drawn last, on top); other small marks keep clear of it.
+      me.anchor.getWorldPosition(anchorV);
+      const mp = toStage(anchorV);
+      const nf = followers(s);
+      const youLabel = nf > 0 ? `YOU +${nf}` : 'YOU';
+      const yw = textWidth(youLabel) + 8;
+      const you = { x: Math.max(2, Math.min(STAGE_W - yw - 2, mp.x - (yw >> 1))), y: Math.max(YOU_MIN_Y, mp.y - 16), w: yw, h: 13 };
+      const hitsYou = (x: number, y: number, w: number, h: number): boolean => x < you.x + you.w + 2 && x + w > you.x - 2 && y < you.y + you.h + 2 && y + h > you.y - 2;
 
-      // You: a small YOU tag above your head for the first few seconds (or until you move),
-      // kept below the doors' sign.
-      if ((!s.started || s.tick < 3 * STEP_HZ) && s.exits === 0 && now - lastPopup > 0.8) {
-        me.anchor.getWorldPosition(anchorV);
-        const mp = toStage(anchorV);
-        const yw = textWidth('YOU') + 8;
-        chip(ctx, Math.max(2, Math.min(STAGE_W - yw - 2, mp.x - (yw >> 1))), Math.max(YOU_MIN_Y, mp.y - 16), 'YOU', { fill: PAL.you[1], hi: PAL.you[2], fg: INK });
+      // Your line: one small dot in your colour over each follower's head.
+      for (const d of s.dels) {
+        if (d.st !== 'follow') continue;
+        dels[d.id]?.ch.anchor.getWorldPosition(anchorV);
+        const p = toStage(anchorV);
+        const dy = Math.max(YOU_MIN_Y - 6, p.y - 6);
+        ctx.fillStyle = INK;
+        ctx.fillRect(p.x - 3, dy - 2, 6, 5);
+        ctx.fillRect(p.x - 2, dy - 3, 4, 7);
+        ctx.fillStyle = PAL.you[1];
+        ctx.fillRect(p.x - 2, dy - 2, 4, 5);
+        ctx.fillRect(p.x - 1, dy - 2, 2, 1);
+      }
+      // A returner pausing just inside the doors: a small "?" (walk past to collect them again).
+      for (const d of s.dels) {
+        if (d.st !== 'back' || d.pause <= 0) continue;
+        dels[d.id]?.ch.anchor.getWorldPosition(anchorV);
+        const p = toStage(anchorV);
+        const qw = textWidth('?') + 8;
+        // Beside the head (clear of the hint arrow, which sits above heads).
+        const qy = Math.max(YOU_MIN_Y - 4, p.y - 8);
+        let qx = p.x + 7;
+        if (hitsYou(qx, qy, qw, 13)) qx = you.x + you.w + 3 + qw <= STAGE_W - 2 ? you.x + you.w + 3 : you.x - qw - 3;
+        chip(ctx, qx, qy, '?', { fill: PAL.paper, fg: INK });
       }
 
       // The hint (only when stuck): a still arrow over who to fetch, or over the doors.
@@ -425,21 +453,29 @@ export function createQuorumView(host: ViewHost): MinigameView<QuorumState, Quor
         for (let yy = -7; yy <= 7; yy++) for (let xx = -7; xx <= 7; xx++) if (xx * xx + yy * yy <= 49) ctx.fillRect(kx + xx, ky + yy, 1, 1);
         drawSprite(ctx, hand, kx - 4, ky + 2);
       }
+
+      // You: the YOU tag (with your line's size) is always shown, drawn last so it is on top,
+      // kept below the doors' sign.
+      chip(ctx, you.x, you.y, youLabel, { fill: PAL.you[1], hi: PAL.you[2], fg: INK });
     },
 
     fx(name) {
       const k = host.kit;
-      // One small popup at a time, near the doors.
+      // One small popup at a time, beside the doors on the side away from you (clear of the YOU tag).
       const pop = (text: string, tone: 'good' | 'info'): void => {
         if (now - lastPopup < 0.8) return;
         lastPopup = now;
-        k.popup(ROOM.doorX, ROOM.wallY + 6, text, tone);
+        const side = lastMeX < ROOM.doorX ? 1 : -1;
+        k.popup(ROOM.doorX + side * 58, ROOM.wallY + 14, text, tone);
       };
       if (name === 'good') {
         pop('+1 OUT', 'good');
         k.haptic('light');
-      } else if (name === 'back') {
-        pop('Back for air-con', 'info');
+      } else if (name === 'back' && !shownBack) {
+        // Once per round: after that the returner's walk and "?" say it.
+        shownBack = true;
+        lastPopup = -9;
+        pop('Some come back.', 'info');
       }
     },
 
