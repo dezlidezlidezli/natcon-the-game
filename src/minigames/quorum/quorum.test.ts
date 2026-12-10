@@ -33,7 +33,8 @@ describe('quorum sim', () => {
   });
 
   it('the tutorial says how people join and where to take them', () => {
-    expect(meta.tutorial.body).toBe('Walk past delegates to collect them. Lead them out the doors.');
+    expect(meta.tutorial.body).toBe('Walk past delegates to collect them. Lead them out the doors.\nGet 8 out to break quorum.\nStewards send your tail back.');
+    expect(meta.tutorial.body).toContain(`Get ${NEEDED} out`);
   });
 
   it('meets the minigame contract', () => {
@@ -134,13 +135,13 @@ describe('quorum sim', () => {
     const won = runHeadless(quorumSim, { seed: 2, bot: makeHuman() }).result;
     if (won.grade === 'carried') {
       expect(won.gradeLabel).toBe('Quorum broken');
-      expect(won.stats?.find((x) => x.label === 'Next star')?.value).toBe('24 s left');
+      expect(won.stats?.find((x) => x.label === 'Next star')?.value).toBe('Finish with 24 s to spare');
     }
     const top = runHeadless(quorumSim, { seed: 2, bot: bots.optimal }).result;
     expect(top.gradeLabel).toBe('Quorum broken');
     expect(top.stats?.find((x) => x.label === 'Next star')).toBeUndefined();
     expect(top.headline).toBeUndefined();
-    expect(runHeadless(quorumSim, { seed: 2 }).result.stats?.find((x) => x.label === 'Next star')?.value).toBe('4 out');
+    expect(runHeadless(quorumSim, { seed: 2 }).result.stats?.find((x) => x.label === 'Next star')?.value).toBe('Get 4 out');
   });
 
   it('idle and wandering bots get no stars', () => {

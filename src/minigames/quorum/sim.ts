@@ -10,7 +10,8 @@
  * last two back to their seats. From 12 s a leaver may wander back in (at most three, 8 s apart):
  * they walk in slowly, pause just inside with a "?" for 2 s, then sit; walk past to collect them.
  * Exactly five in at the bell is "Schrodinger's quorum". Score = 100 per person led out (+10 a second left on a win): the HUD
- * shows exactly the score the result card gives.
+ * shows exactly the score the result card gives. When the eighth leaves the clock stops and a short
+ * beat plays (phase 'won': the counter reads 8/8, the view shows "QUORUM BROKEN") before the card.
  *
  * Coordinates are stage pixels (STAGE_W x STAGE_H, origin top-left, y down).
  */
@@ -47,7 +48,7 @@ export const PEOPLE = 10;
 /** No cap: everyone can join your line (no unexplained statues). */
 export const MAX_FOLLOWERS = PEOPLE;
 export const PLAYER_SPEED = 42; // px/s at full stick
-const FOLLOW_SPEED = 75; // px/s, catching up with the line
+const FOLLOW_SPEED = 90; // px/s, catching up with the line
 /** Footstep distance between people in the line (conga spacing). */
 export const SPACING = 22;
 const TRAIL_MAX = 130;
@@ -79,6 +80,10 @@ export const STEWARD_WARN = 1 * STEP_HZ;
 export const STEWARD_WARN_FIRST = 2 * STEP_HZ;
 /** The warning a steward gives now (the first catch of a round is the slow one). */
 export const stewardWarn = (s: Readonly<QuorumState>): number => (s.caught === 0 ? STEWARD_WARN_FIRST : STEWARD_WARN);
+/** The beat between breaking quorum and the result card (clock stopped). */
+export const CELEBRATE = Math.round(0.8 * STEP_HZ);
+/** How long the HUD counter shows the line a steward just sent back ("-2"). */
+export const CATCH_SHOW = 2 * STEP_HZ;
 /** The doors glow this long before someone walks back in. */
 export const RETURN_TELL = Math.round(1.5 * STEP_HZ);
 /** Stick dead zone (a resting thumb must not creep you into a wall). */
@@ -136,8 +141,14 @@ export interface Delegate {
 export interface QuorumState {
   tick: number;
   end: number;
-  phase: 'play' | 'done';
+  /** play; won (the short beat after quorum breaks, clock stopped); done. */
+  phase: 'play' | 'won' | 'done';
   won: boolean;
+  /** Tick quorum broke (the clock stops there), or -1. */
+  wonAt: number;
+  /** Tick of the latest steward catch and how many it sent back (the HUD shows "-2"). */
+  lastCatch: number;
+  lastCatchN: number;
   me: { x: number; y: number; vx: number; vy: number; dir: number };
   /** Door stewards patrolling across the aisle (dir +1 / -1; cool = tick until they can catch again). */
   stewards: { x: number; y: number; dir: number; cool: number; warn: number }[];
@@ -181,7 +192,7 @@ export const followers = (s: Readonly<QuorumState>): number => s.dels.reduce((n,
 export const quorate = (s: Readonly<QuorumState>): boolean => ledNet(s) < NEEDED;
 export const inDoorZone = (x: number, y: number): boolean =>
   x >= DOOR_ZONE.x && x <= DOOR_ZONE.x + DOOR_ZONE.w && y <= DOOR_ZONE.y + DOOR_ZONE.h;
-export const ticksLeft = (s: Readonly<QuorumState>): number => Math.max(0, s.end - s.tick);
+export const ticksLeft = (s: Readonly<QuorumState>): number => Math.max(0, s.end - (s.wonAt >= 0 ? s.wonAt : s.tick));
 /** The hint (ghost hand + arrow) shows before the first input and after 5 s without progress. */
 export const showDemo = (s: Readonly<QuorumState>): boolean => s.phase === 'play' && (!s.started || s.tick - s.lastProgress > STUCK);
 /** Where to walk to reach the doors. */
@@ -246,6 +257,9 @@ function init(ctx: MinigameContext): QuorumState {
     end: roundTicks(ROUND_SECONDS, ctx.extraTime),
     phase: 'play',
     won: false,
+    wonAt: -1,
+    lastCatch: -999,
+    lastCatchN: 0,
     me: { x: PLAYER_START.x, y: PLAYER_START.y, vx: 0, vy: 0, dir: Math.PI },
     trail: [{ x: PLAYER_START.x, y: PLAYER_START.y }],
     stewards: STEWARD_ROWS.map((y, i) => ({ x: i === 0 ? STEWARD_BEAT.x0 + 10 : STEWARD_BEAT.x1 - 10, y, dir: i === 0 ? 1 : -1, cool: 0, warn: 0 })),
@@ -403,6 +417,8 @@ function moveDelegates(s: QuorumState, ctx: MinigameContext): void {
     w.warn = 0;
     w.cool = s.tick + STEWARD_COOL;
     s.caught++;
+    s.lastCatch = s.tick;
+    s.lastCatchN = Math.min(2, cur.length);
     for (const d of cur.slice(-2)) {
       sendBack(d);
       s.stewardLost++;
@@ -469,8 +485,26 @@ function returnOne(s: QuorumState, ctx: MinigameContext): void {
   ctx.fx('back', { x: Math.round(back.x), y: Math.round(back.y) });
 }
 
+/** The beat after quorum breaks: leavers walk on out, everyone else holds still; no input, no clock. */
+function celebrate(s: QuorumState): void {
+  s.me.vx = 0;
+  s.me.vy = 0;
+  s.stick = { x: 0, y: 0, on: false };
+  for (const d of s.dels) {
+    if (d.st !== 'leaving') continue;
+    walkOut(d);
+    if (d.y < ROOM.wallY - 12) {
+      d.st = 'out';
+      d.at = s.tick;
+    }
+  }
+  s.tick++;
+  if (s.tick - s.wonAt >= CELEBRATE) s.phase = 'done';
+}
+
 function step(s: QuorumState, inputs: readonly QuorumInput[], ctx: MinigameContext): void {
   if (s.phase === 'done') return;
+  if (s.phase === 'won') return celebrate(s);
   for (const i of inputs) handle(s, i);
   const me = s.me;
   me.vx = s.stick.x * PLAYER_SPEED;
@@ -490,8 +524,9 @@ function step(s: QuorumState, inputs: readonly QuorumInput[], ctx: MinigameConte
   const p = peopleIn(s);
   if (ledNet(s) >= NEEDED) {
     s.won = true;
+    s.wonAt = s.tick;
     s.score = POINTS_OUT * ledNet(s) + Math.floor(ticksLeft(s) / STEP_HZ) * POINTS_SECOND;
-    s.phase = 'done';
+    s.phase = 'won';
     moment(s, ctx, 'inquorate');
     ctx.fx('win');
     return;
@@ -530,12 +565,15 @@ export function ledNet(s: Readonly<QuorumState>): number {
   return s.exits - s.returns;
 }
 
+/** The HUD counter: progress to NEEDED (never past it), with a short note when it just changed. */
 export function toGoText(s: Readonly<QuorumState>): string {
-  const n = toGo(s);
-  if (n === 0) return 'Done!';
-  const out = `Out ${Math.max(0, ledNet(s))}/${NEEDED}`;
+  const out = `Out ${clamp(ledNet(s), 0, NEEDED)}/${NEEDED}`;
+  if (s.won) return out;
   // For a moment after someone comes back, say why the number went down.
-  return s.tick - s.lastBack < 2 * STEP_HZ ? `${out} +1 back` : out;
+  if (s.tick - s.lastBack < 2 * STEP_HZ) return `${out} +1 back`;
+  // After a steward catch, how many your line just lost.
+  if (s.tick - s.lastCatch < CATCH_SHOW) return `${out} line -${s.lastCatchN}`;
+  return out;
 }
 
 function hud(s: Readonly<QuorumState>): HudState {
@@ -581,9 +619,9 @@ function gradeOf(s: Readonly<QuorumState>): Grade {
 export function nextStar(s: Readonly<QuorumState>): string | null {
   const g = gradeOf(s);
   if (g === 'unanimous') return null;
-  if (g === 'carried') return `${FAST_LEFT} s left`;
-  if (g === 'amended') return `all ${NEEDED} out`;
-  return `${AMENDED_NET} out`;
+  if (g === 'carried') return `Finish with ${FAST_LEFT} s to spare`;
+  if (g === 'amended') return `Get all ${NEEDED} out`;
+  return `Get ${AMENDED_NET} out`;
 }
 
 function result(s: Readonly<QuorumState>): MinigameResult {
@@ -595,9 +633,11 @@ function result(s: Readonly<QuorumState>): MinigameResult {
     // Breaking quorum IS the win: say so plainly.
     ...(s.won ? { gradeLabel: 'Quorum broken' } : s.schrodinger ? { gradeLabel: COPY.jokeGrade as string } : {}),
     quip: quipFor(s),
+    // At most three short rows (the shared card keeps its padding): who you led out (and how many
+    // wandered back in), the time left on a win, and what the next star needs.
     stats: [
-      { label: 'Led out', value: `${Math.max(0, ledNet(s))} / ${NEEDED}` },
-      s.won ? { label: 'Time left', value: `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')}` } : { label: 'Came back', value: String(s.returns) },
+      { label: 'Led out', value: s.returns > 0 ? `${s.exits} (${s.returns} came back)` : String(s.exits) },
+      ...(s.won ? [{ label: 'Time left', value: `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')}` }] : []),
       ...(next ? [{ label: 'Next star', value: next }] : []),
     ],
     moments: [...s.moments],

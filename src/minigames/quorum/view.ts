@@ -20,8 +20,17 @@ import {
   step, worldTex, rect, type Character,
 } from '../../view/render';
 import {
-  DOOR_PT, FOLLOW_R, PEEL_TICKS, ROOM, STEWARD_COOL, STEWARD_R, followers, nearestFree, nextTarget, showDemo, stewardWarn, type Delegate, type QuorumInput, type QuorumState,
+  CATCH_SHOW, DOOR_PT, FOLLOW_R, NEEDED, PEEL_TICKS, ROOM, STEWARD_COOL, STEWARD_R, followers, ledNet, nearestFree, nextTarget, showDemo, stewardWarn, type Delegate, type QuorumInput,
+  type QuorumState,
 } from './sim';
+import { STICK_RADIUS } from '../../view/kit/input';
+
+/** The kit's stick reaches 1 at its full radius (22 UI px, about 44 css px); here this share of that is full speed (about 35 css px). */
+const STICK_FULL = 0.78;
+/** Where the Chair stands, against the back wall right of the doors (behind the walkable floor). */
+const CHAIR_AT = { x: 146, y: 102 };
+/** Bubbles keep this far inside the stage edges. */
+const EDGE = 8;
 
 // ---------------------------------------------------------------- camera and mapping
 
@@ -319,6 +328,30 @@ export function createQuorumView(host: ViewHost): MinigameView<QuorumState, Quor
   });
   const meShadow = blobShadow(0.6);
   scene.add(meShadow);
+  // A solid disc in your colour under your feet: you are never mistaken for a delegate.
+  const discTex = own(
+    decalTex(32, 32, (g) => {
+      for (let y = 0; y < 32; y++) {
+        for (let x = 0; x < 32; x++) {
+          const d = Math.hypot(x - 15.5, y - 15.5);
+          if (d < 15.6) px(g, x, y, d > 13.6 ? INK : d > 11.5 ? PAL.you[2] : PAL.you[1]);
+        }
+      }
+    }),
+  );
+  const meDisc = new THREE.Mesh(ringGeo, own(new THREE.MeshBasicMaterial({ map: discTex, alphaTest: 0.5, fog: false, depthWrite: false })));
+  meDisc.rotation.x = -Math.PI / 2;
+  meDisc.renderOrder = 4;
+  meDisc.userData.noMask = true;
+  scene.add(meDisc);
+  // The Chair, against the back wall beside the doors: reacts when the room loses quorum.
+  const chair = makeCharacter({ kind: 'guard', seed: host.seed * 17 + 3, tag: { text: 'CHAIR', bg: INK, fg: PAL.paper }, pose: 'papers', mouth: 'flat' });
+  {
+    const c = toWorld(CHAIR_AT.x, CHAIR_AT.y, new THREE.Vector3());
+    chair.root.position.set(c.x, 0, c.z);
+  }
+  scene.add(chair.root);
+  let chairMood: 'calm' | 'shock' = 'calm';
 
   interface DelView {
     ch: Character;
@@ -341,6 +374,8 @@ export function createQuorumView(host: ViewHost): MinigameView<QuorumState, Quor
   const seatIcon = sprite(['.#######.', '.#ooooo#.', '.#ooooo#.', '.#ooooo#.', '#########', '#ooooooo#', '#########', '.#.....#.', '.#.....#.'], { '#': INK, o: PAL.paper });
   const arrowDown = sprite(ARROW_DOWN, { '#': INK, o: PAL.marker[2] });
   const arrowUp = sprite(ARROW_UP, { '#': INK, o: PAL.marker[2] });
+  /** The arrow over you (your colour, not the doors' yellow). */
+  const arrowYou = sprite(ARROW_DOWN, { '#': INK, o: PAL.you[2] });
   const whistle = sprite(WHISTLE, { '#': INK, o: PAL.vest[1] });
   const anchorV = new THREE.Vector3();
   let now = 0;
@@ -355,10 +390,19 @@ export function createQuorumView(host: ViewHost): MinigameView<QuorumState, Quor
   function bubble(ctx: Ctx, text: string, cx: number, y: number, o: { fill?: string; fg?: string; avoid?: { x: number; y: number; w: number; h: number }; icon?: HTMLCanvasElement } = {}): void {
     const iw = o.icon ? o.icon.width + 3 : 0;
     const w = textWidth(text) + 8 + iw;
-    const x = Math.max(2, Math.min(STAGE_W - w - 2, Math.round(cx - w / 2)));
-    let by = Math.max(22, Math.min(STAGE_H - 16, y));
-    const a = o.avoid;
-    if (a && x < a.x + a.w + 2 && x + w > a.x - 2 && by < a.y + a.h + 2 && by + 13 > a.y - 2) by = a.y - 16 >= 22 ? a.y - 16 : a.y + a.h + 3;
+    // Inside the stage with a margin, below the guide line (and so clear of the HUD row above it).
+    const x = Math.max(EDGE, Math.min(STAGE_W - w - EDGE, Math.round(cx - w / 2)));
+    const top = 24;
+    let by = Math.max(top, Math.min(STAGE_H - 16, y));
+    const clash = (r: { x: number; y: number; w: number; h: number } | null, yy: number): boolean => !!r && x < r.x + r.w + 2 && x + w > r.x - 2 && yy < r.y + r.h + 2 && yy + 13 > r.y - 2;
+    const a = o.avoid ?? null;
+    if (clash(a, by) && a) by = a.y - 16 >= top ? a.y - 16 : a.y + a.h + 3;
+    // Off the joystick under your thumb: above it, else below it.
+    const st = stickBox();
+    if (clash(st, by) && st) {
+      const up = st.y - 16;
+      by = up >= top && !clash(a, up) ? up : Math.min(STAGE_H - 14, st.y + st.h + 3);
+    }
     const fillC = o.fill ?? PAL.paper;
     panel(ctx, { x, y: by, w, h: 13 }, fillC, { border: INK });
     if (o.icon) drawSprite(ctx, o.icon, x + 4, by + 3);
@@ -375,27 +419,52 @@ export function createQuorumView(host: ViewHost): MinigameView<QuorumState, Quor
       ctx.fillRect(tx + 2, by + 13, 1, 1);
     }
   }
+  /** The active joystick's ring in stage px (null when no finger is down). */
+  let stickRect: { x: number; y: number; w: number; h: number } | null = null;
+  const stickBox = (): typeof stickRect => stickRect;
   /** A hint line in a dark band low on the stage. */
-  function hintLine(ctx: Ctx, text: string, y: number): void {
+  function hintLine(ctx: Ctx, text: string, y0: number): void {
     const w = textWidth(text) + 10;
     const x = Math.floor((STAGE_W - w) / 2);
+    // Never under the thumb: above the active joystick, else below it.
+    let y = y0;
+    const st = stickRect;
+    if (st && x < st.x + st.w && x + w > st.x && y < st.y + st.h && y + 14 > st.y) y = st.y - 16 >= 24 ? st.y - 16 : Math.min(STAGE_H - 15, st.y + st.h + 2);
     panel(ctx, { x, y, w, h: 14 }, PAL.ui.chip, { border: INK });
     drawText(ctx, text, x + 5, y + 4, PAL.paper);
   }
 
   /** The pinned guide line (the one counter, "n more to go", is the HUD status chip). */
-  function drawGauge(ctx: Ctx): void {
+  function drawGauge(ctx: Ctx, s: Readonly<QuorumState>, t: number): void {
     panel(ctx, { x: 2, y: 2, w: STAGE_W - 4, h: 16 }, PAL.ui.chip, { border: INK });
-    const guide = 'Lead people out the doors';
-    const gw = textWidth(guide) + 12;
+    const guide = `Get ${NEEDED} out the doors`;
+    // Eight pips: one per person who must leave (filled as they go; all flash on the win).
+    const PIP = 7;
+    const gw = 12 + textWidth(guide) + 6 + NEEDED * PIP;
     const gx = Math.floor((STAGE_W - gw) / 2);
     drawSprite(ctx, arrowUp, gx, 6);
     drawText(ctx, guide, gx + 12, 6, PAL.paper);
+    const out = Math.max(0, Math.min(NEEDED, ledNet(s)));
+    const flash = s.phase === 'won' && Math.floor(t * 6) % 2 === 0;
+    const px0 = gx + 12 + textWidth(guide) + 6;
+    for (let i = 0; i < NEEDED; i++) {
+      const x = px0 + i * PIP;
+      // Filled: a yellow block; still to go: a hollow pale box.
+      ctx.fillStyle = i < out ? INK : PAL.metal[2];
+      ctx.fillRect(x, 5, 6, 9);
+      ctx.fillStyle = i < out ? (flash ? PAL.paper : PAL.marker[1]) : PAL.ui.chip;
+      ctx.fillRect(x + 1, 6, 4, 7);
+    }
   }
 
   return {
     input(e): QuorumInput | null {
-      if (e.type === 'stick') return { t: 'stick', x: e.x, y: e.y, on: e.active };
+      if (e.type === 'stick') {
+        // Full speed at a short drag (about 35 css px), so small thumb moves still walk briskly.
+        const m = Math.hypot(e.x, e.y);
+        const k = m > 0 ? Math.min(1, m / STICK_FULL) / m : 0;
+        return { t: 'stick', x: e.x * k, y: e.y * k, on: e.active };
+      }
       if (e.type === 'up') return { t: 'stick', x: 0, y: 0, on: false };
       return null;
     },
@@ -431,9 +500,20 @@ export function createQuorumView(host: ViewHost): MinigameView<QuorumState, Quor
       ringCool.visible = !leading;
       ring.position.set(tmp.x, 0.05, tmp.z);
       meShadow.position.set(tmp.x, 0.035, tmp.z);
+      meDisc.position.set(tmp.x, 0.04, tmp.z);
       const rx = toWorld(s.me.x + FOLLOW_R, s.me.y, new THREE.Vector3()).x - tmp.x;
       const rz = toWorld(s.me.x, s.me.y + FOLLOW_R, new THREE.Vector3()).z - tmp.z;
       ring.scale.set(rx, rz, 1);
+      meDisc.scale.set(rx * 0.56, rz * 0.56, 1);
+      // The Chair: papers in hand; on the win, both arms up and mouth open.
+      const mood = s.won ? 'shock' : 'calm';
+      if (mood !== chairMood) {
+        chairMood = mood;
+        chair.pose = mood === 'shock' ? 'cheer' : 'papers';
+        chair.setMouth(mood === 'shock' ? 'o' : 'flat');
+      }
+      chair.root.rotation.y = 0;
+      chair.update(mood === 'shock' ? t * 3 : t * 0.5, 0);
 
       // Delegates: seated ones sit still; followers walk behind you, facing where they go.
       s.dels.forEach((d: Delegate, i) => {
@@ -491,13 +571,29 @@ export function createQuorumView(host: ViewHost): MinigameView<QuorumState, Quor
         v.zone.scale.set(zx, zz, 1);
       });
       // The doors glow while someone is about to walk back in (the telegraph).
-      marker.update(t, (s.phase === 'done' && s.won) || s.returnAt >= 0 ? 1 : 0);
+      marker.update(t, s.won || s.returnAt >= 0 ? 1 : 0);
       host.gl().render(scene, cam);
 
       // ---------------------------------------------------------------- 2D layer
       const ctx = host.ctx;
-      if (s.phase !== 'play') return;
-      drawGauge(ctx);
+      if (s.phase === 'done') return;
+      drawGauge(ctx, s, t);
+      if (s.phase === 'won') {
+        // The beat: the counter is full, a banner says it, and the Chair reacts.
+        const label = 'QUORUM BROKEN';
+        const bw = textWidth(label) * 2 + 16;
+        const bx = Math.floor((STAGE_W - bw) / 2);
+        panel(ctx, { x: bx, y: 150, w: bw, h: 26 }, PAL.marker[1], { border: INK });
+        drawText(ctx, label, bx + 8, 156, INK, { scale: 2 });
+        chair.anchor.getWorldPosition(anchorV);
+        const cp = toStage(anchorV);
+        bubble(ctx, 'Inquorate! Adjourned.', cp.x, cp.y - 30);
+        return;
+      }
+      // The active joystick (UI px -> stage px), so bubbles keep off it.
+      stickRect = host.stick.active ? { x: host.stick.cx - f.stage.x - STICK_RADIUS - 6, y: host.stick.cy - f.stage.y - STICK_RADIUS - 6, w: (STICK_RADIUS + 6) * 2, h: (STICK_RADIUS + 6) * 2 } : null;
+      // The 3-2-1: nothing to read yet, just who you are (a bobbing arrow and YOU over your head).
+      const countdown = s.tick === 0;
 
       // Where the YOU tag goes (drawn last, on top); other small marks keep clear of it.
       me.anchor.getWorldPosition(anchorV);
@@ -547,8 +643,8 @@ export function createQuorumView(host: ViewHost): MinigameView<QuorumState, Quor
       // Someone is about to walk back in (the doors glow): an arrow pointing in through the doorway.
       const walkingIn = s.dels.some((d) => d.st === 'back' && d.pause === 0);
       const everCollected = s.exits > 0 || leading || s.stewardLost + s.drifted > 0;
-      const teach = !s.started ? 'walk' : !everCollected ? 'collect' : null;
-      const hint = teach !== null || showDemo(s);
+      const teach = countdown ? null : !s.started ? 'walk' : !everCollected ? 'collect' : null;
+      const hint = !countdown && (teach !== null || showDemo(s));
       // The doors are always marked while you lead a line, when stuck, and while someone walks back
       // in (drawn first, so the bubbles sit on top of it).
       if (s.returnAt >= 0 || walkingIn || leading || (hint && teach === null)) drawSprite(ctx, arrowDown, ROOM.doorX - 9, ROOM.wallY - 15 + bob * 2, { scale: 2 });
@@ -629,8 +725,25 @@ export function createQuorumView(host: ViewHost): MinigameView<QuorumState, Quor
       // Above the thumb (a finger is down by now, and its stick would cover a lower line).
       else if (teach === 'collect') hintLine(ctx, 'Walk into delegates to collect them', 232);
 
+      // A steward just sent the tail of your line back: "-2" by your tag, and on the first catch
+      // a line that says the rule.
+      const sinceCatch = s.tick - s.lastCatch;
+      if (sinceCatch >= 0 && sinceCatch < CATCH_SHOW && s.lastCatchN > 0) {
+        const lost = `-${s.lastCatchN}`;
+        const ly = you.y - 2 - Math.min(8, Math.floor(sinceCatch / 8));
+        const lx = you.x + you.w + 3 + textWidth(lost) <= STAGE_W - 2 ? you.x + you.w + 3 : you.x - textWidth(lost) - 3;
+        drawText(ctx, lost, lx, ly, PAL.ui.bad, { outline: INK });
+        // Low on the stage, or high (under the guide line) when you are down there.
+        if (s.caught === 1) hintLine(ctx, 'Stewards send your tail back', you.y > 170 ? 26 : 232);
+      }
+
       // You: the YOU tag (with your line's size) is always shown, drawn last so it is on top,
-      // kept below the doors' sign.
+      // kept below the doors' sign. Through the 3-2-1 and until you first move, a bobbing arrow
+      // points down at you as well.
+      if (countdown || (!s.started && s.tick < 2 * 60)) {
+        const b = Math.floor(t * 4) % 2;
+        drawSprite(ctx, arrowYou, you.x + (you.w >> 1) - 9, Math.max(22, you.y - 15 - b * 3), { scale: 2 });
+      }
       chip(ctx, you.x, you.y, youLabel, { fill: PAL.you[1], hi: PAL.you[2], fg: INK });
     },
 
@@ -657,6 +770,7 @@ export function createQuorumView(host: ViewHost): MinigameView<QuorumState, Quor
 
     dispose() {
       me.dispose();
+      chair.dispose();
       for (const v of stewards) v.ch.dispose();
       for (const d of dels) d.ch.dispose();
       dels = [];
