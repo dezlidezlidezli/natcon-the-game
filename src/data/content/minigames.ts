@@ -634,7 +634,7 @@ export const MINIGAMES = {
     title: 'Chant-off',
     doorSign: 'THE PADDOCK',
     tutorial: [
-      'Tap as each word of your chant hits the ring.',
+      'They chant; you answer. Tap each syllable in time as it hits the ring.',
       "When the chair reads motion 4.67, the floor says 'Six seven!'",
     ],
     win: [

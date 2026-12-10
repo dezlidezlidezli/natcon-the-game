@@ -8,7 +8,7 @@ export const meta: MinigameMeta = {
   location: 'L6',
   seconds: 49,
   tutorial: {
-    body: 'Tap as each word meets the ring. They chant, then you answer.',
+    body: 'They chant; you answer. Tap each syllable in time as it hits the ring.',
     controls: ['tap'],
   },
   moments: {

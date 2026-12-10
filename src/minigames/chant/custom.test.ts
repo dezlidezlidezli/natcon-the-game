@@ -38,6 +38,17 @@ describe('custom chant codes (NCC1)', () => {
     expect(c!.chunks[0]).toBe('Abcdefghijkl');
   });
 
+  it("accepts the owner's real 'Student Unity Forever' code", () => {
+    const code =
+      'NCC1.eyJ2IjoxLCJ0Ijoic3R1ZGVudCB1bml0eSBmb3JldmVyIiwiYyI6WyJzdHUtIiwiLWRlbnQiLCJ1LSIsIi1uaS0iLCItdHkiLCJmb3ItIiwiLWV2LSIsIi1lciJdLCJzIjpbMCw0LDUsNyw4LDEwLDExLDE2XSwiYiI6MTY0fQ';
+    expect(parseCustomChant(code)).toEqual({
+      text: 'student unity forever',
+      chunks: ['stu-', '-dent', 'u-', '-ni-', '-ty', 'for-', '-ev-', '-er'],
+      steps: [0, 4, 5, 7, 8, 10, 11, 16],
+      bpm: 164,
+    });
+  });
+
   it('fits long rhythms into two bars', () => {
     expect(fitSteps([0, 2, 3, 4])).toEqual({ offsets: [0, 2, 3, 4], bars: 1 });
     expect(fitSteps([0, 8, 12]).bars).toBe(2);

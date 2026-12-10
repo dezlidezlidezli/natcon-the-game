@@ -33,8 +33,8 @@ describe('quorum sim', () => {
   });
 
   it('the tutorial says how people join and where to take them', () => {
-    expect(meta.tutorial.body).toBe('Walk past delegates to collect them. Lead them out the doors.\nGet 8 out to break quorum.\nStewards send your tail back.');
-    expect(meta.tutorial.body).toContain(`Get ${NEEDED} out`);
+    expect(meta.tutorial.body).toBe('Walk into delegates to collect them.\nLead 8 out the doors to break quorum.\nStewards send your tail back.');
+    expect(meta.tutorial.body).toContain(`Lead ${NEEDED} out`);
   });
 
   it('meets the minigame contract', () => {

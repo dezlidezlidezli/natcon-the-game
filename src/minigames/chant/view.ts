@@ -16,7 +16,7 @@ import {
 } from '../../view/render';
 import { noise, tone } from '../../audio/index';
 import {
-  CHANTS, DEMO_TICK, LEAD_IN, LEAD_TICKS, TILE_EXIT, COUNT_IN, CHUNKS, chantAt, factionTag, share,
+  CHANTS, DEMO_TICK, FREE_STRAYS, LEAD_IN, LEAD_TICKS, TILE_EXIT, COUNT_IN, CHUNKS, chantAt, factionTag, share,
   type Chant, type ChantInput, type ChantState, type Note,
 } from './sim';
 
@@ -32,7 +32,7 @@ const SPEED = (STAGE_W - RING_IN) / LEAD_TICKS; // px per tick
 const APPROACH = 16;
 /** Height of the pinned one-line guide at the top of the stage. */
 const GUIDE_H = 14;
-const GUIDE_TEXT = 'Tap as each word meets the ring.';
+const GUIDE_TEXT = 'Tap each syllable on the ring.';
 const PIPS_Y = 17;
 const CALL_Y = 29;
 /** Your bloc's depth (m): near the camera, under the lane. */
@@ -146,6 +146,24 @@ function buildScene(faction: FactionId, rivalF: FactionId, look: ViewHost['look'
   camera.position.set(0, 12.5, 19.5);
   camera.lookAt(0, 0.6, -1.2);
   return { scene, camera, me, mates, rivals, chair, trees };
+}
+
+/**
+ * Frame the 3D paddock to the STAGE, not the screen, so the 2D lane, tug bar and call bubbles sit
+ * over the same crowd at every size: the scene is laid out for a 390 x 844 screen whose stage is
+ * 360 x 576 css px at (14, 156); elsewhere the same view is scaled to the stage and centred on it.
+ */
+const REF = { w: 390, h: 844, sx: 14, sy: 156, sw: 360, sh: 576 };
+function frameCamera(cam: THREE.PerspectiveCamera, f: ReturnType<ViewHost['frame']>): void {
+  const k = (f.stage.h * f.ui.css) / REF.sh; // css px per reference px
+  const stX = f.stage.x * f.ui.css;
+  const stY = f.stage.y * f.ui.css;
+  const fh = REF.h * k;
+  const fw = (fh * f.cssW) / f.cssH; // square pixels: the pipeline sets aspect = screen aspect
+  const cx = stX + (REF.w / 2 - REF.sx) * k; // where the reference screen's centre falls
+  cam.aspect = f.cssW / f.cssH;
+  cam.setViewOffset(fw, fh, fw / 2 - cx, REF.sy * k - stY, f.cssW, f.cssH);
+  cam.updateProjectionMatrix();
 }
 
 function tri(ctx: Ctx, x: number, y: number, dir: number, c: string): void {
@@ -272,15 +290,17 @@ export function createChantView(host: ViewHost): MinigameView<ChantState, ChantI
     const ch = s.chants[chantAt(s, now)] as Chant;
     if (now < ch.tick) return;
     if (now >= ch.hand) {
-      // your turn: their line stays up, dimmed, so you can see what you are answering
-      const chunks = ch.bonus ? ['Motion', '4.67.'] : CHUNKS[ch.rival as keyof typeof CHUNKS];
+      // your turn: YOUR line, in your colour, big if it fits, so you know what you are chanting
+      const chunks = CHUNKS[ch.mine];
       const line = chunks.map((c, i) => c.replace(/-/g, '') + (c.endsWith('-') || chunks[i + 1]?.startsWith('-') ? '' : ' ')).join('').trim();
-      const who = ch.bonus ? 'CHAIR' : factionTag(s.rivalFaction);
-      const w = textWidth(who) + textWidth(line) + 16;
+      const who = 'YOU';
+      const k = textWidth(who) + 18 + textWidth(line) * 2 <= STAGE_W - 6 ? 2 : 1;
+      const w = textWidth(who) + 18 + textWidth(line) * k;
+      const h = k === 2 ? 19 : 13;
       const x = Math.round((STAGE_W - w) / 2);
-      panel(ctx, { x, y: CALL_Y + 4, w, h: 13 }, PAL.metal[0]);
-      drawText(ctx, who, x + 4, CALL_Y + 7, PAL.metal[2]);
-      drawText(ctx, line, x + 10 + textWidth(who), CALL_Y + 7, PAL.metal[2]);
+      panel(ctx, { x, y: CALL_Y, w, h }, LOOKS[s.faction].tag?.bg ?? PAL.you[1], { hi: PAL.ui.chipHi });
+      drawText(ctx, who, x + 5, CALL_Y + ((h - 7) >> 1), PAL.paper);
+      drawText(ctx, line, x + 12 + textWidth(who), CALL_Y + ((h - 7 * k) >> 1), PAL.paper, { outline: INK, scale: k });
       return;
     }
     let k = -1;
@@ -288,16 +308,23 @@ export function createChantView(host: ViewHost): MinigameView<ChantState, ChantI
       if (now >= c.tick) k = i;
     });
     if (k < 0) return;
-    const text = (ch.calls[k] as { text: string }).text.replace(/-/g, '');
+    // A fast call (own-tempo lines, syllables ~0.18 s apart) builds each word up syllable by
+    // syllable ("U" "Uni" "Unity") instead of flashing lone fragments.
+    let text = (ch.calls[k] as { text: string }).text.replace(/-/g, '');
+    const fast = ch.calls.some((c, j) => j > 0 && c.tick - (ch.calls[j - 1] as { tick: number }).tick <= 20);
+    for (let j = k; fast && j > 0 && (ch.calls[j] as { text: string }).text.startsWith('-'); j--) {
+      text = (ch.calls[j - 1] as { text: string }).text.replace(/-/g, '') + text;
+    }
     const who = ch.bonus ? 'CHAIR' : factionTag(s.rivalFaction);
     const age = now - (ch.calls[k] as { tick: number }).tick;
     const lift = host.settings.reduceMotion ? 0 : Math.max(0, 2 - Math.floor(age / 3));
-    const w = Math.max(textWidth(text) * 2, textWidth(who)) + 12;
-    const x = Math.round((STAGE_W - w) / 2) + (ch.bonus ? 40 : 0);
-    const y = CALL_Y + lift;
-    panel(ctx, { x, y, w, h: 30 }, rivalColour(s, ch.bonus), { hi: PAL.ui.chipHi });
-    drawText(ctx, who, x + 6, y + 3, PAL.paper);
-    drawText(ctx, text, x + Math.round((w - textWidth(text) * 2) / 2), y + 13, PAL.paper, { outline: INK, scale: 2 });
+    // one low row (who, then the word), so the bubble stays above the crowd's heads
+    const w = textWidth(who) + textWidth(text) * 2 + 18;
+    const x = Math.max(2, Math.min(STAGE_W - 2 - w, Math.round((STAGE_W - w) / 2) + (ch.bonus ? 30 : 0)));
+    const y = CALL_Y - 2 + lift;
+    panel(ctx, { x, y, w, h: 19 }, rivalColour(s, ch.bonus), { hi: PAL.ui.chipHi });
+    drawText(ctx, who, x + 6, y + 6, PAL.paper);
+    drawText(ctx, text, x + 12 + textWidth(who), y + 3, PAL.paper, { outline: INK, scale: 2 });
   }
 
   function rivalColour(s: ChantState, chair = false): string {
@@ -329,10 +356,15 @@ export function createChantView(host: ViewHost): MinigameView<ChantState, ChantI
       const len = cur ? CHUNKS[cur.mine].length : 1;
       const reps = cur ? Math.round(cur.count / len) : 1;
       if (cur && !theirs && reps > 1) {
-        drawText(ctx, `x${reps}`, bx - 6 - reps * 7 - textWidth(`x${reps}`), LANE_Y - 9, PAL.paper, { outline: INK });
+        // "Chant it TWICE": a labelled chip, a box per time through, ticked as each one ends
+        const t = reps === 2 ? 'TWICE' : `${reps} TIMES`;
+        const cw = textWidth(t) + 8 + reps * 8;
+        const cx = dir > 0 ? bx - 3 - cw : bx + bw + 3;
+        panel(ctx, { x: cx, y: LANE_Y - 12, w: cw, h: 12 }, PAL.ui.shade, { hi: PAL.ui.chipHi });
+        drawText(ctx, t, cx + 4, LANE_Y - 9, PAL.paper, { outline: INK });
         for (let r = 0; r < reps; r++) {
           const done = (s.notes[cur.first + (r + 1) * len - 1] as Note).res !== 0;
-          const px = bx - 4 - (reps - r) * 7;
+          const px = cx + 6 + textWidth(t) + r * 8;
           fill(ctx, px, LANE_Y - 9, 6, 6, INK);
           fill(ctx, px + 1, LANE_Y - 8, 4, 4, done ? PAL.marker[1] : PAL.metal[0]);
         }
@@ -385,35 +417,38 @@ export function createChantView(host: ViewHost): MinigameView<ChantState, ChantI
     ctx.clip();
     const lo = Math.max(0, s.next - 4);
     const hi = Math.min(s.notes.length, s.next + 5);
-    const drawn: { n: Note; label: string; x: number; look: 'idle' | 'next' | 'hit' | 'missed'; dy: number }[] = [];
+    const drawn: { n: Note; label: string; x: number; look: 'idle' | 'next' | 'hit' | 'missed'; dy: number; row: number }[] = [];
     for (let i = lo; i < hi; i++) {
       const n = s.notes[i] as Note;
       if (now < (s.chants[n.chant] as Chant).hand) continue; // nothing travels during their call
       const a = now - n.at;
+      const row = rowOf(s, i);
       if (n.res === 1 || n.res === 2) {
-        if (a < 14) drawn.push({ n, label: n.text, x: ringX, look: 'hit', dy: -Math.min(3, Math.round(a / 3)) });
+        if (a < 14) drawn.push({ n, label: n.text, x: ringX, look: 'hit', dy: -Math.min(3, Math.round(a / 3)), row });
         continue;
       }
       if (n.res === 3 && a > TILE_EXIT) continue;
       const x = n.res === 3 ? xAt(Math.min(n.tick, n.at)) : xAt(n.tick);
       if (Math.abs(x - ringX) > STAGE_W + 30) continue;
-      const prev = s.notes[i - 1];
-      const nxt = s.notes[i + 1];
+      // staggered tiles only crowd their own row (every other word)
+      const step = row ? 2 : 1;
+      const prev = s.notes[i - step];
+      const nxt = s.notes[i + step];
       const gap = Math.min(prev ? n.tick - prev.tick : 999, nxt ? nxt.tick - n.tick : 999);
       const label = fitText(n.text, Math.max(14, Math.floor(gap * SPEED) - 8));
-      drawn.push({ n, label, x, look: n.res === 3 ? 'missed' : i === s.next ? 'next' : 'idle', dy: n.res === 3 ? Math.round(a * 0.8) : 0 });
+      drawn.push({ n, label, x, look: n.res === 3 ? 'missed' : i === s.next ? 'next' : 'idle', dy: n.res === 3 ? Math.round(a * 0.8) : 0, row });
     }
     // far ones first, so the next word is always on top
     for (let k = drawn.length - 1; k >= 0; k--) {
       const d = drawn[k]!;
-      bubble(ctx, d.n, d.label, d.x, d.look, d.dy);
+      bubble(ctx, d.n, d.label, d.x, d.look, d.dy, d.row);
     }
     // Ghost demo word (before the first chant): slides in and is tapped by the ghost hand.
     if (now < LEAD_IN) {
       const first = s.notes[0];
       const text = first?.text ?? 'SHAME!';
-      if (now <= DEMO_TICK) bubble(ctx, { tick: DEMO_TICK, chant: 0, text, bonus: false, res: 0, at: 0 }, text, xAt(DEMO_TICK), 'next', 0);
-      else if (now - DEMO_TICK < 14) bubble(ctx, { tick: DEMO_TICK, chant: 0, text, bonus: false, res: 1, at: DEMO_TICK }, text, ringX, 'hit', -1);
+      if (now <= DEMO_TICK) bubble(ctx, { tick: DEMO_TICK, chant: 0, text, bonus: false, res: 0, at: 0, early: 0, late: 0 }, text, xAt(DEMO_TICK), 'next', 0);
+      else if (now - DEMO_TICK < 14) bubble(ctx, { tick: DEMO_TICK, chant: 0, text, bonus: false, res: 1, at: DEMO_TICK, early: 0, late: 0 }, text, ringX, 'hit', -1);
     }
     ctx.restore();
 
@@ -429,19 +464,39 @@ export function createChantView(host: ViewHost): MinigameView<ChantState, ChantI
     }
   }
 
-  function bubble(ctx: Ctx, n: Note, label: string, x: number, look: 'idle' | 'next' | 'hit' | 'missed', dy: number): void {
+  /** Stagger fast chants (words under 20 ticks apart) into two rows: -1 up, +1 down, 0 centred. */
+  const fastChant = new Map<Chant, boolean>();
+  function rowOf(s: ChantState, i: number): number {
+    const n = s.notes[i] as Note;
+    const ch = s.chants[n.chant] as Chant;
+    let fast = fastChant.get(ch);
+    if (fast === undefined) {
+      fast = false;
+      for (let j = ch.first + 1; j < ch.first + ch.count; j++) if ((s.notes[j] as Note).tick - (s.notes[j - 1] as Note).tick < 20) fast = true;
+      if (fastChant.size > 16) fastChant.clear();
+      fastChant.set(ch, fast);
+    }
+    return fast ? ((i - ch.first) % 2 === 0 ? -1 : 1) : 0;
+  }
+
+  function bubble(ctx: Ctx, n: Note, label: string, x: number, look: 'idle' | 'next' | 'hit' | 'missed', dy: number, row = 0): void {
     const missed = look === 'missed';
     const next = look === 'next';
-    const w = Math.max(20, textWidth(label) + 8);
-    const h = 22;
+    const w = Math.max(row ? 16 : 20, textWidth(label) + (row ? 6 : 8));
+    const h = row ? 15 : 22;
     const x0 = Math.round(x - w / 2);
-    const y0 = LANE_MID - (h >> 1) + dy;
+    const y0 = (row < 0 ? LANE_Y + 1 : row > 0 ? LANE_Y + LANE_H - 1 - h : LANE_MID - (h >> 1)) + dy;
     const bg = missed ? PAL.metal[1] : look === 'hit' ? PAL.marker[1] : n.bonus ? PAL.marker[2] ?? PAL.paper : PAL.paper;
     if (next) panel(ctx, { x: x0 - 2, y: y0 - 2, w: w + 4, h: h + 4 }, PAL.marker[1]);
     panel(ctx, { x: x0, y: y0, w, h }, bg, { hi: missed ? PAL.metal[2] : PAL.path[3], lo: missed ? PAL.metal[0] : PAL.path[1] });
-    drawText(ctx, label, x0 + Math.round((w - textWidth(label)) / 2), y0 + 6, missed ? PAL.metal[0] : INK);
-    // the tile's notch: lines up with the ring's notches on the beat
-    if (!missed && look !== 'hit') {
+    drawText(ctx, label, x0 + Math.round((w - textWidth(label)) / 2), y0 + (row ? 4 : 6), missed ? PAL.metal[0] : INK);
+    if (row && !missed && look !== 'hit') {
+      // staggered (fast) words: the hit-mark is a bright notch on the tile's outer edge
+      const ny = row < 0 ? y0 : y0 + h - 2;
+      fill(ctx, Math.round(x) - 2, ny, 4, 2, INK);
+      fill(ctx, Math.round(x) - 1, ny, 2, 2, PAL.marker[1]);
+    } else if (!missed && look !== 'hit') {
+      // the tile's notch: lines up with the ring's notches on the beat
       // the word's one hit-mark: a bright bar under its centre that meets the ring's centre
       fill(ctx, Math.round(x) - 2, y0 + h, 4, LANE_Y + LANE_H - y0 - h, INK);
       fill(ctx, Math.round(x) - 1, y0 + h, 2, LANE_Y + LANE_H - y0 - h - 1, PAL.marker[1]);
@@ -455,20 +510,34 @@ export function createChantView(host: ViewHost): MinigameView<ChantState, ChantI
     const age = now - s.judgeTick;
     if (age >= 40) return;
     if (s.judge === 'stray') {
-      drawText(ctx, '-1', ringX + RING_R + 4, LANE_Y - 10, PAL.flyer[0], { outline: INK });
+      // a charged stray: a clear red "-1" chip by the ring
+      const t = '-1';
+      const w = textWidth(t) * 2 + 8;
+      const x = dir > 0 ? ringX + RING_R + 4 : ringX - RING_R - 4 - w;
+      panel(ctx, { x, y: LANE_Y - 22, w, h: 19 }, PAL.flyer[0], { hi: PAL.ui.chipHi });
+      drawText(ctx, t, x + 4, LANE_Y - 19, PAL.paper, { outline: INK, scale: 2 });
       return;
     }
     if (s.judge === 'free') {
-      const t = 'Wait for the word';
-      const x = Math.max(2, Math.min(STAGE_W - 2 - textWidth(t), ringX - 8));
-      drawText(ctx, t, x, LANE_Y - 12, PAL.paper, { outline: INK });
+      // the last free stray warns that the next one costs
+      const last = s.strays >= FREE_STRAYS;
+      const t = last ? 'Next stray tap costs!' : 'Wait for the word';
+      const w = textWidth(t) + 8;
+      const x = Math.max(2, Math.min(STAGE_W - 2 - w, ringX - 8));
+      // above the lane's chip row (count-in pips, TWICE, YOU)
+      panel(ctx, { x, y: LANE_Y - 29, w, h: 13 }, last ? PAL.flyer[0] : PAL.ui.shade, { hi: PAL.ui.chipHi });
+      drawText(ctx, t, x + 4, LANE_Y - 26, PAL.paper, { outline: INK });
       return;
     }
     const text = s.judge === 'perfect' ? 'Perfect' : s.judge === 'good' ? 'Good' : s.judge === 'early' ? 'Too early' : s.judge === 'late' ? 'Too late' : 'Miss';
     const c = s.judge === 'perfect' ? PAL.marker[1] : s.judge === 'good' ? PAL.paper : PAL.metal[2];
     const w = textWidth(text) * 2;
-    const x = Math.max(2, Math.min(STAGE_W - 2 - w - 10, ringX - 10));
+    const sub0 = s.judgeDir !== 0 && s.judge === 'good' ? textWidth(s.judgeDir < 0 ? 'early' : 'late') + 4 : 0;
+    const back = w + (s.judgeDir !== 0 ? sub0 + 12 : 0) + 8;
+    const x = Math.max(6, Math.min(STAGE_W - 2 - back, ringX - 10));
     const y = LANE_Y - 22;
+    // on its own dark chip, so it reads over the crowd behind the lane
+    panel(ctx, { x: x - 4, y: y - 3, w: back, h: 20 }, PAL.ui.shade);
     drawText(ctx, text, x, y, c, { outline: INK, scale: 2 });
     if (s.judgeDir !== 0) {
       // early: the word had not arrived yet, so the arrow points back up the track ("wait");
@@ -524,9 +593,7 @@ export function createChantView(host: ViewHost): MinigameView<ChantState, ChantI
     render(s, alpha, t) {
       const sc = scene3d(s);
       const now = s.finished ? s.tick : s.tick + alpha - 1;
-      const f = host.frame();
-      sc.camera.aspect = f.world.W / f.world.H;
-      sc.camera.updateProjectionMatrix();
+      frameCamera(sc.camera, host.frame());
       animate(sc, s, now, t);
       host.gl().render(sc.scene, sc.camera);
       const ctx = host.ctx;

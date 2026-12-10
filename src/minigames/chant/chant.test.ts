@@ -3,14 +3,18 @@ import { contractProblems, runHeadless } from '../../sim/headless';
 import { FACTION_IDS } from '../../sim/ids';
 import { CHANT_LINES } from '../../data/content/minigames';
 import {
-  CHANTS, CHUNKS, COUNT_IN, TILE_EXIT, listening, FREE_STRAYS, GOOD_MS, LEAD_TICKS, QUARTER_CHANTS, STEPS, chantSim, chantsFor, net, share, stars,
+  CHANTS, CHUNKS, COUNT_IN, TILE_EXIT, listening, FREE_STRAYS, GOOD_MS, LEAD_TICKS, OWN_TEMPO, QUARTER_CHANTS, STEPS, chantSim, chantsFor, net, share, stars,
   type ChantId, type ChantState,
 } from './sim';
+import { parseCustomChant } from './custom';
 import { bots } from './bots';
 import { meta } from './meta';
 
 const TAP = [{ t: 'tap' as const }];
 const ms = (ticks: number): number => (ticks * 1000) / 60;
+/** Own-tempo chants ("Student Unity Forever") keep the owner's real rhythm: exempt from the
+ * quarter-note, >= 0.45 s gap, falling-tempo and two-tiles-at-once rules (see their own test). */
+const own = (s: ChantState, c: number): boolean => !!OWN_TEMPO[s.chants[c]!.mine];
 const starsOf = (bot: keyof typeof bots, seeds: number) => {
   const out: number[] = [];
   for (const faction of FACTION_IDS) for (let seed = 1; seed <= seeds; seed++) out.push(stars(runHeadless(chantSim, { seed, faction, bot: bots[bot] }).state));
@@ -35,10 +39,15 @@ describe('chant sim', () => {
         for (const seed of [1, 8, 15]) {
           const { state } = runHeadless(chantSim, { seed, faction, extraTime, bot: bots.idle });
           expect(state.chants.length).toBe(CHANTS);
-          for (let c = 1; c < CHANTS; c++) expect(state.chants[c]!.tpb).toBeLessThan(state.chants[c - 1]!.tpb);
+          const round = state.chants.filter((_, c) => !own(state, c));
+          for (let c = 1; c < round.length; c++) expect(round[c]!.tpb).toBeLessThan(round[c - 1]!.tpb);
           for (let i = 0; i < state.notes.length; i++) {
             const n = state.notes[i]!;
             const ch = state.chants[n.chant]!;
+            const nx0 = state.notes[i + 1];
+            // windows never overlap, for any chart
+            if (nx0) expect(n.late + nx0.early).toBeLessThanOrEqual(nx0.tick - n.tick);
+            if (own(state, n.chant) || (nx0 && own(state, nx0.chant))) continue;
             const quarter = n.chant < QUARTER_CHANTS;
             const grid = quarter ? ch.tpb : ch.tpb / 2;
             expect(Math.abs(((n.tick - ch.resp) / grid) % 1 - 0) < 0.05 || Math.abs((((n.tick - ch.resp) / grid) % 1) - 1) < 0.05).toBe(true);
@@ -66,7 +75,8 @@ describe('chant sim', () => {
         // a tile is on the track from LEAD_TICKS before its beat until it has dropped out after
         const exit = TILE_EXIT + Math.ceil((GOOD_MS * 60) / 1000);
         for (let t = 0; t < state.end / 2; t++) {
-          const on = state.notes.filter((n) => t >= n.tick - LEAD_TICKS && t <= n.tick + exit).length;
+          // (own-tempo chants are staggered into two rows on the track: exempt)
+          const on = state.notes.filter((n) => !own(state, n.chant) && t >= n.tick - LEAD_TICKS && t <= n.tick + exit).length;
           expect(on, `${faction} ${seed} t=${t}`).toBeLessThanOrEqual(2);
         }
       }
@@ -91,10 +101,11 @@ describe('chant sim', () => {
       const run = runHeadless(chantSim, {
         seed: 3,
         faction,
-        bot: (s) => (s.notes.some((n) => s.tick === n.tick + 11) ? TAP : []), // 183 ms late, every word
+        // 183 ms late, every word (except own-tempo chants: 183 ms late there IS the next word)
+        bot: (s) => (s.notes.some((n) => s.tick === n.tick + 11 && !own(s, n.chant)) ? TAP : []),
       });
       expect(run.state.strays).toBe(0);
-      expect(run.state.absorbed).toBe(run.state.notes.length);
+      expect(run.state.absorbed).toBe(run.state.notes.filter((n) => !own(run.state, n.chant)).length);
       expect(run.result.stats?.find((x) => x.label === 'Stray taps')?.value).toBe('0');
     }
   });
@@ -141,12 +152,12 @@ describe('chant sim', () => {
           for (let i = 1; i < pops.length; i++) expect(ms(pops[i]! - pops[i - 1]!)).toBeLessThanOrEqual(2000);
         }
         // half-beat chunks only in the last chant
-        for (const n of state.notes) if (n.chant < CHANTS - 1) expect((n.tick - state.chants[n.chant]!.resp) % state.chants[n.chant]!.tpb).toBe(0);
+        for (const n of state.notes) if (n.chant < CHANTS - 1 && !own(state, n.chant)) expect((n.tick - state.chants[n.chant]!.resp) % state.chants[n.chant]!.tpb).toBe(0);
         // chants 1-3: words evenly spaced, one per beat inside each time through the line
         for (let i = 1; i < state.notes.length; i++) {
           const a = state.notes[i - 1]!;
           const b = state.notes[i]!;
-          if (a.chant === b.chant && a.chant < CHANTS - 1) expect([1, 2, 3, 4]).toContain((b.tick - a.tick) / state.chants[a.chant]!.tpb);
+          if (a.chant === b.chant && a.chant < CHANTS - 1 && !own(state, a.chant)) expect([1, 2, 3, 4]).toContain((b.tick - a.tick) / state.chants[a.chant]!.tpb);
         }
       }
     }
@@ -267,10 +278,84 @@ describe('chant sim', () => {
     expect([...seen].sort()).toEqual([...declared].sort());
   });
 
+  it('"Student Unity Forever" plays the owner\'s tapped rhythm in real time, call and answer', () => {
+    // The owner's Chant Tapper code: half-beat offsets at 164 bpm (one unit 182.9 ms).
+    const code = parseCustomChant(UNITY_CODE)!;
+    expect(code.steps).toEqual([0, 4, 5, 7, 8, 10, 11, 16]);
+    expect(STEPS['unity-forever'].map((x) => x * 2)).toEqual(code.steps);
+    expect(CHUNKS['unity-forever'].join('').replace(/-/g, '')).toBe('StudentUnityForever!');
+    expect(CHUNKS['unity-forever'].length).toBe(8);
+    let seenMine = 0;
+    let seenCall = 0;
+    for (const faction of FACTION_IDS) {
+      for (const extraTime of [false, true]) {
+        for (let seed = 1; seed <= 30; seed++) {
+          const { state } = runHeadless(chantSim, { seed, faction, extraTime, bot: bots.idle });
+          const unit = extraTime ? 12 : 11; // ticks: 200 ms (+9%) / 183.3 ms (+0.2%)
+          // never the first chant a player meets (neither as their line nor as the call)
+          expect(state.chants[0]!.mine).not.toBe('unity-forever');
+          expect(state.chants[0]!.rival).not.toBe('unity-forever');
+          state.chants.forEach((ch) => {
+            if (ch.mine === 'unity-forever') {
+              seenMine++;
+              expect(ch.tpb).toBe(unit * 4);
+              const offs = state.notes.slice(ch.first, ch.first + ch.count).map((n) => n.tick - ch.resp);
+              expect(offs).toEqual(code.steps.map((x) => x * unit));
+              expect(ch.endTick - ch.resp).toBe(5 * ch.tpb);
+            }
+            if (ch.rival === 'unity-forever') {
+              seenCall++;
+              expect(ch.callTpb).toBe(unit * 4);
+              expect(ch.calls.map((c) => c.tick - ch.tick)).toEqual(code.steps.map((x) => x * unit));
+              expect(ch.hand - ch.tick).toBe(5 * ch.callTpb);
+            }
+          });
+        }
+      }
+    }
+    expect(seenMine).toBeGreaterThan(20);
+    expect(seenCall).toBeGreaterThan(20);
+  });
+
+  it('fast pairs: each tap goes to the nearest unjudged word; a late tap that took the next word does not cascade', () => {
+    const find = (): { seed: number; state: ChantState; c: number } => {
+      for (let seed = 1; ; seed++) {
+        const { state } = runHeadless(chantSim, { seed, faction: 'unity', bot: bots.idle });
+        const c = state.chants.findIndex((ch) => ch.mine === 'unity-forever');
+        if (c >= 0) return { seed, state, c };
+      }
+    };
+    const { seed, state, c } = find();
+    const ch = state.chants[c]!;
+    const t = (k: number): number => state.notes[ch.first + k]!.tick;
+    // windows on the 183 ms pairs are capped at half the gap (91.7 ms)
+    expect(ms(state.notes[ch.first + 1]!.late)).toBeCloseTo(91.7, 0);
+    expect(ms(state.notes[ch.first + 2]!.early)).toBeCloseTo(91.7, 0);
+    // perfect play but "-dent" 100 ms late (6 ticks): that tap takes "U-" (early Good); then
+    // "U-"'s own tap, dead on, is absorbed (no stray, "-ni-" not spent); "-dent" is the only miss.
+    const taps = new Set(state.notes.map((n) => n.tick));
+    taps.delete(t(1));
+    taps.add(t(1) + 6);
+    const run = runHeadless(chantSim, { seed, faction: 'unity', bot: (s) => (taps.has(s.tick) ? TAP : []) });
+    const r = run.state.notes.slice(ch.first, ch.first + ch.count).map((n) => n.res);
+    expect(r).toEqual([1, 3, 2, 1, 1, 1, 1, 1]);
+    expect(run.state.strays).toBe(0);
+    expect(run.state.absorbed).toBe(1);
+    // a tap exactly between two fast words goes to the earlier one; one tick later, the later one
+    for (const [dt, want] of [[5, [1, 2, 3]], [6, [1, 3, 2]]] as const) {
+      const tp = new Set([t(0), t(1) + dt]);
+      const r2 = runHeadless(chantSim, { seed, faction: 'unity', bot: (s) => (tp.has(s.tick) ? TAP : []) });
+      expect(r2.state.notes.slice(ch.first, ch.first + 3).map((n) => n.res)).toEqual(want);
+    }
+  });
+
   it('the intro is short', () => {
     expect(meta.tutorial.body.split(/(?<=\.)\s+/).length).toBeLessThanOrEqual(2);
     expect(meta.tutorial.body.split(/\s+/).length).toBeLessThanOrEqual(14);
   });
 });
+
+const UNITY_CODE =
+  'NCC1.eyJ2IjoxLCJ0Ijoic3R1ZGVudCB1bml0eSBmb3JldmVyIiwiYyI6WyJzdHUtIiwiLWRlbnQiLCJ1LSIsIi1uaS0iLCItdHkiLCJmb3ItIiwiLWV2LSIsIi1lciJdLCJzIjpbMCw0LDUsNyw4LDEwLDExLDE2XSwiYiI6MTY0fQ';
 
 export type { ChantState };

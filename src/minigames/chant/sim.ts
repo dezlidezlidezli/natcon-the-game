@@ -7,11 +7,17 @@
  * and taps do nothing), then the lane hands over to YOU and your line arrives as one word tile per
  * syllable chunk, always ON the beat grid, after its full approach. The first three chants are
  * quarter notes only; the last uses each chant's half-beat rhythm (never under 0.45 s).
+ * Exception: a chant with its OWN tempo (OWN_TEMPO: "Student Unity Forever", as the owner tapped
+ * it) always plays its own real rhythm at its own pulse, call and answer, wherever it falls, and is
+ * never the first chant of a round. Its fast pairs are 183 ms apart.
  *
- * Fairness: the first tap within CLAIM_MS before a pending word claims it (a hit inside GOOD_MS,
- * else "Too early" and that word is spent: one tap never serves two words, so mashing cannot pay).
- * A tap just after a missed word is absorbed ("Too late", no extra cost). Only a tap with nothing
- * near it is a stray, and the first FREE_STRAYS of a round only earn a gentle hint.
+ * Fairness: each tap is judged against the nearest unjudged word. A word's Good window is GOOD_MS,
+ * capped at half the gap to each neighbour (so windows never overlap); the first tap within
+ * CLAIM_MS before a pending word claims it (a hit inside its window, else "Too early" and that word
+ * is spent: one tap never serves two words, so mashing cannot pay). A tap just after a missed word
+ * is absorbed ("Too late", no extra cost), and so is a re-tap better timed than the tap that took
+ * the word before it (fast pairs: a late tap took the next word, then its own tap comes). Only a
+ * tap with nothing near it is a stray, and the first FREE_STRAYS of a round only earn a gentle hint.
  *
  * net = clean hits - charged strays; score = 40 x max(0, net); stars from net / words; the tug bar
  * is drawn from net. So bar, score and stars always agree, and doing nothing scores 0.
@@ -43,6 +49,16 @@ export const COUNT_IN = 3;
 export const TEMPO = [68, 62, 56, 54] as const;
 /** Chants before this index are quarter notes only; the last uses half-beat chunks (>= 0.45 s). */
 export const QUARTER_CHANTS = 3;
+/**
+ * Chants that keep their own real rhythm and pulse (ticks per beat; with extra time). Never
+ * simplified to quarter notes, never slowed to pad the round, and never the round's first chant.
+ * "Student Unity Forever" as the owner tapped it: half-beat units of 60/164/2 = 182.9 ms; here a
+ * beat is 44 ticks (81.8 bpm, half the tapped 164), so one unit (a quarter beat) is 11 ticks =
+ * 183.3 ms (+0.2%). Extra time: 48 ticks, a unit of 200 ms (+9%).
+ */
+export const OWN_TEMPO: Partial<Record<string, { tpb: number; extra: number }>> = {
+  'unity-forever': { tpb: 44, extra: 48 },
+};
 /** The round is at least this long (the shared contract). */
 export const MIN_SECONDS = 45;
 /** Lead time a word is visible on the track before it meets the ring. */
@@ -72,7 +88,7 @@ const msToTicks = (ms: number): number => (ms * STEP_HZ) / 1000;
 export const LEAD_TICKS = Math.round(msToTicks(LEAD_MS));
 /** Ticks a missed tile stays on the track (greyed, dropping) after it expires (view). */
 export const TILE_EXIT = 12;
-const GOOD_T = msToTicks(GOOD_MS);
+export const GOOD_T = msToTicks(GOOD_MS);
 const PERFECT_T = msToTicks(PERFECT_MS);
 const CLAIM_T = msToTicks(CLAIM_MS);
 const ABSORB_T = msToTicks(ABSORB_MS);
@@ -84,7 +100,7 @@ export type ChantId = (typeof CHANT_LINES)[number]['id'];
  * increasing, first 0). Joined without hyphens the chunks spell the chant.
  */
 export const CHUNKS: Record<ChantId, readonly string[]> = {
-  'unity-forever': ['Stu-', '-dent', 'U-ni-ty', 'For-', '-ever!'],
+  'unity-forever': ['Stu-', '-dent', 'U-', '-ni-', '-ty', 'For-', '-ev-', '-er!'],
   'hecs-best': ['HECS', 'is', 'best!'],
   'unity-up': ['U-ni-ty', 'up!'],
   shame: ['SHAME!'],
@@ -98,8 +114,10 @@ export const CHUNKS: Record<ChantId, readonly string[]> = {
   'libs-up': ['Libs', 'up!'],
 };
 
+/** Half-beats at the chant's pulse. "Student Unity Forever" is at its OWN_TEMPO: the tapped code's
+ * offsets [0,4,5,7,8,10,11,16] in quarter beats (STU on beat 1, U 2, TY 3, a rest on 4, ER on 5). */
 export const STEPS: Record<ChantId, readonly number[]> = {
-  'unity-forever': [0, 1, 2, 4, 5],
+  'unity-forever': [0, 2, 2.5, 3.5, 4, 5, 5.5, 8],
   'hecs-best': [0, 1, 2],
   'unity-up': [0, 3],
   shame: [0],
@@ -147,8 +165,10 @@ export interface Call {
 export interface Chant {
   /** First beat of the call. */
   tick: number;
-  /** Ticks per beat. */
+  /** Ticks per beat (your answer and its count-in). */
   tpb: number;
+  /** Ticks per beat of the call (the rival's line's own pulse if it has one, else tpb). */
+  callTpb: number;
   /** End of the call: the lane is yours from here (the hand-over). */
   hand: number;
   /** Beat of your first word. */
@@ -175,6 +195,9 @@ export interface Note {
   res: 0 | 1 | 2 | 3;
   /** Tick it was judged. */
   at: number;
+  /** Good window before / after the beat (ticks): GOOD_MS, capped at half the gap to a neighbour. */
+  early: number;
+  late: number;
 }
 
 /**
@@ -269,12 +292,12 @@ export function placements(id: ChantId, quarter: boolean): number[] {
   return out;
 }
 
-/** Pick `n` lines from a pool, never the same line twice running. */
+/** Pick `n` lines from a pool, never the same line twice running, never an own-tempo line first. */
 function pickLines(rng: Rng, pool: readonly ChantId[], n: number): ChantId[] {
   const out: ChantId[] = [];
   for (let i = 0; i < n; i++) {
     const prev = out[out.length - 1];
-    const options = pool.filter((x) => x !== prev);
+    const options = pool.filter((x) => x !== prev && (i > 0 || !OWN_TEMPO[x]));
     out.push(rng.pick(options.length ? options : pool));
   }
   return out;
@@ -287,38 +310,57 @@ export function callBeats(rv: ChantId | null): number {
   return Math.max(1, Math.ceil(((st[st.length - 1] as number) + 1) / 2));
 }
 
-function layout(s: ChantState, picks: { id: ChantId; rv: ChantId | null; bonus: boolean }[], slow: number): void {
+/** A line's own pulse (ticks per beat), or null if it follows the round's tempo. */
+export function ownTpb(id: ChantId | null, extraTime: boolean): number | null {
+  const o = id ? OWN_TEMPO[id] : undefined;
+  return o ? (extraTime ? o.extra : o.tpb) : null;
+}
+
+function layout(s: ChantState, picks: { id: ChantId; rv: ChantId | null; bonus: boolean }[], slow: number, extraTime: boolean): void {
   s.chants = [];
   s.notes = [];
   s.beats = [];
   let t = LEAD_IN;
   picks.forEach(({ id, rv, bonus }, c) => {
-    const tpb = Math.round((TEMPO[c] as number) * slow);
-    const hand = t + callBeats(rv) * tpb;
+    const own = ownTpb(id, extraTime);
+    const tpb = own ?? Math.round((TEMPO[c] as number) * slow);
+    const callTpb = ownTpb(rv, extraTime) ?? tpb;
+    const hand = t + callBeats(rv) * callTpb;
     // The hand-over: the lane turns YOURS and the ring counts in three beats; your first word lands
     // on the next beat, after sliding the whole visible track (3 beats >= LEAD_TICKS).
     const resp = hand + COUNT_IN * tpb;
-    const quarter = c < QUARTER_CHANTS;
+    const quarter = c < QUARTER_CHANTS && own === null;
     const places = placements(id, quarter);
     const respBeats = Math.floor((places[places.length - 1] as number) / 2) + 1;
     const ch: Chant = {
-      tick: t, tpb, hand, resp, endTick: resp + respBeats * tpb, mine: id, rival: rv, bonus, calls: [],
+      tick: t, tpb, callTpb, hand, resp, endTick: resp + respBeats * tpb, mine: id, rival: rv, bonus, calls: [],
       first: s.notes.length, count: 0, hits: 0,
     };
     if (rv) {
       const st = STEPS[rv];
-      CHUNKS[rv].forEach((text, j) => ch.calls.push({ tick: t + Math.round(((st[j] as number) * tpb) / 2), text }));
+      CHUNKS[rv].forEach((text, j) => ch.calls.push({ tick: t + Math.round(((st[j] as number) * callTpb) / 2), text }));
     } else {
       CHAIR_CALL.forEach((text, j) => ch.calls.push({ tick: t + j * tpb, text }));
     }
     const chunks = CHUNKS[id];
     places.forEach((p, i) => {
-      s.notes.push({ tick: resp + Math.round((p * tpb) / 2), chant: c, text: chunks[i % chunks.length] as string, bonus, res: 0, at: 0 });
+      s.notes.push({
+        tick: resp + Math.round((p * tpb) / 2), chant: c, text: chunks[i % chunks.length] as string, bonus, res: 0, at: 0,
+        early: GOOD_T, late: GOOD_T,
+      });
       ch.count++;
     });
-    for (let bt = t; bt < ch.endTick; bt += tpb) s.beats.push(bt);
+    for (let bt = t; bt < hand; bt += callTpb) s.beats.push(bt);
+    for (let bt = hand; bt < ch.endTick; bt += tpb) s.beats.push(bt);
     s.chants.push(ch);
     t = ch.endTick;
+  });
+  // Windows never overlap: each side is capped at half the gap to that neighbour.
+  s.notes.forEach((n, i) => {
+    const a = s.notes[i - 1];
+    const b = s.notes[i + 1];
+    if (a) n.early = Math.min(GOOD_T, (n.tick - a.tick) / 2);
+    if (b) n.late = Math.min(GOOD_T, (b.tick - n.tick) / 2);
   });
   s.end = t + TAIL;
 }
@@ -336,8 +378,8 @@ function build(s: ChantState, rng: Rng, extraTime: boolean): void {
   }
   // Short lines make a short round: ease the tempo a touch until it is at least MIN_SECONDS.
   let slow = extraTime ? 1.25 : 1;
-  layout(s, picks, slow);
-  while (s.end < MIN_SECONDS * STEP_HZ * (extraTime ? 1.25 : 1)) layout(s, picks, (slow += 0.02));
+  layout(s, picks, slow, extraTime);
+  while (s.end < MIN_SECONDS * STEP_HZ * (extraTime ? 1.25 : 1)) layout(s, picks, (slow += 0.02), extraTime);
 }
 
 /** The chant whose call (rival's turn) covers tick t, or -1: taps then do nothing. */
@@ -373,7 +415,7 @@ function verdict(s: ChantState, j: Judge, dir: -1 | 0 | 1): void {
 
 /** Words whose Good window has fully passed are missed. */
 function expire(s: ChantState, ctx: MinigameContext): void {
-  for (let n = s.notes[s.next]; n && n.tick + GOOD_T < s.tick; n = s.notes[s.next]) {
+  for (let n = s.notes[s.next]; n && n.tick + n.late < s.tick; n = s.notes[s.next]) {
     n.res = 3;
     n.at = s.tick;
     s.next++;
@@ -398,16 +440,23 @@ function tap(s: ChantState, ctx: MinigameContext): void {
   const ahead = n ? n.tick - s.tick : Infinity;
   const behind = prev ? s.tick - prev.tick : Infinity;
   // Just after a missed word (and nearer to it than to the next one): absorbed, no cost.
-  if (prev && prev.res === 3 && behind <= GOOD_T + ABSORB_T && behind < ahead) {
+  if (prev && prev.res === 3 && behind <= prev.late + ABSORB_T && behind < ahead) {
     s.absorbed++;
     verdict(s, 'late', 1);
     return;
   }
+  // A re-tap nearer the word just taken, and better timed than the tap that took it: that earlier
+  // tap was late for the word before (fast pairs), so this is this word's own tap. No cost.
+  if (prev && prev.res !== 3 && prev.at < s.tick && behind < ahead && Math.abs(behind) < Math.abs(prev.at - prev.tick)) {
+    s.absorbed++;
+    return;
+  }
+  // (The pending word is always the nearest unjudged one: words expire at half the gap.)
   if (n && ahead <= CLAIM_T) {
     const off = s.tick - n.tick;
     n.at = s.tick;
     s.next++;
-    if (Math.abs(off) <= GOOD_T) {
+    if (off >= -n.early && off <= n.late) {
       const perfect = Math.abs(off) <= PERFECT_T;
       n.res = perfect ? 1 : 2;
       s.combo++;

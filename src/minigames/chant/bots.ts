@@ -25,8 +25,8 @@ function u(a: number, b: number, c: number): number {
 
 /**
  * A player whose tap for each word is off by a normal error of `sigmaMs` and who simply forgets a
- * word now and then (`lapse`). A late tap still happens after the word has expired (it is then
- * absorbed), exactly as a person would tap.
+ * word now and then (`lapse`). Every word gets its one tap whatever happened before (a late tap
+ * after the word expired is absorbed), exactly as a person would tap.
  */
 export function timing(sigmaMs: number, lapse: number, salt: number): B {
   const target = (s: Readonly<ChantState>, i: number): number | null => {
@@ -38,13 +38,13 @@ export function timing(sigmaMs: number, lapse: number, salt: number): B {
     return n.tick + Math.round((g * sigmaMs * STEP_HZ) / 1000);
   };
   return (s) => {
-    for (const i of [s.next - 1, s.next]) {
-      if (i < 0 || target(s, i) !== s.tick) continue;
-      const n = s.notes[i]!;
-      // the pending word, or a word that expired before this (late) tap came
-      if (i === s.next || (n.res === 3 && n.at > n.tick && n.at <= s.tick)) return TAP;
+    // Fast pairs (183 ms apart) can swap order with errors this size, so look a few words around
+    // the pending one. A person taps once per word whatever happened to it.
+    const out: ChantInput[] = [];
+    for (let i = Math.max(0, s.next - 3); i <= s.next + 3 && i < s.notes.length; i++) {
+      if (target(s, i) === s.tick) out.push({ t: 'tap' });
     }
-    return [];
+    return out;
   };
 }
 
