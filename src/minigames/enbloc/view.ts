@@ -1,8 +1,9 @@
 /**
  * X15 En Bloc Rush view. 3D: the Secretariat at Student HQ (the Chair with the gavel behind the
- * top table, two volunteers holding paper, piles of paper everywhere) through the shared low-res
- * pipeline. 2D on top: the big chunky things you act on (two chapter trays, the MERGE tray and the
- * motion card), the goal counter and the ghost-hand demo. Reads state; never mutates it.
+ * top table, two volunteers holding paper, piles of paper) through the shared low-res pipeline.
+ * 2D on top: the things you act on (the motion sheets on the desk, the Chair's drop zone and the
+ * Debate tray), the pinned instruction line, one wave counter and the first-drag ghost hand.
+ * Reads state; never mutates it.
  */
 import * as THREE from 'three';
 import { STAGE_H, STAGE_W, STEP_HZ } from '../../sim/minigame';
@@ -15,28 +16,25 @@ import {
   noticeboard, type Character,
 } from '../../view/render';
 import {
-  LAYOUT, TRAY_CAP, GOAL, EASY_TICKS, centre, correctTarget, releaseTarget, targetRect, trayLabel,
-  type Card, type EnblocInput, type EnblocState, type Target,
+  FIRST_SEND, LAYOUT, SHEET_H, SHEET_W, TABS, WAVES, bestMove, centre, debateOpen, pileById, releaseTarget, slotRect, targetRect,
+  type EnblocInput, type EnblocState, type Pile, type Sheet,
 } from './sim';
 
-// ------------------------------------------------------------------ palette for chapters
+// ------------------------------------------------------------------ tab colours (red is CONTESTED only)
 
 interface Swatch {
   fill: string;
   dark: string;
   fg: string;
 }
-const SWATCHES: readonly Swatch[] = [
+export const SWATCHES: readonly Swatch[] = [
   { fill: PAL.flyer[2], dark: PAL.unity[0], fg: PAL.paper },
-  { fill: PAL.flyer[0], dark: PAL.ui.badDark, fg: PAL.paper },
-  { fill: PAL.flyer[4], dark: PAL.grassroots[0], fg: INK },
   { fill: PAL.flyer[1], dark: PAL.marker[0], fg: INK },
-  { fill: PAL.flyer[3], dark: PAL.ui.accentDark, fg: INK },
+  { fill: PAL.flyer[4], dark: PAL.grassroots[0], fg: INK },
+  { fill: PAL.flyer[3], dark: PAL.regional[1], fg: INK },
   { fill: PAL.media[1], dark: PAL.media[0], fg: PAL.paper },
 ];
-const sw = (i: number): Swatch => SWATCHES[((i % SWATCHES.length) + SWATCHES.length) % SWATCHES.length] as Swatch;
-
-// ------------------------------------------------------------------ sprites
+const sw = (i: number): Swatch => SWATCHES[i] as Swatch;
 
 const HAND = sprite(
   [
@@ -57,7 +55,6 @@ const HAND = sprite(
 
 // ------------------------------------------------------------------ 2D painters
 
-
 function outline(ctx: Ctx, r: Rect, c: string, th = 2): void {
   fill(ctx, r.x - th, r.y - th, r.w + th * 2, th, c);
   fill(ctx, r.x - th, r.y + r.h, r.w + th * 2, th, c);
@@ -65,48 +62,74 @@ function outline(ctx: Ctx, r: Rect, c: string, th = 2): void {
   fill(ctx, r.x + r.w, r.y, th, r.h, c);
 }
 
-function centred(ctx: Ctx, s: string, cx: number, y: number, c: string, scale = 1, out?: string): void {
-  drawText(ctx, s, Math.round(cx - (textWidth(s) * scale) / 2), y, c, { scale, outline: out ?? null });
+function dashed(ctx: Ctx, r: Rect, c: string): void {
+  for (let x = r.x; x < r.x + r.w; x += 6) {
+    fill(ctx, x, r.y, Math.min(3, r.x + r.w - x), 2, c);
+    fill(ctx, x, r.y + r.h - 2, Math.min(3, r.x + r.w - x), 2, c);
+  }
+  for (let y = r.y; y < r.y + r.h; y += 6) {
+    fill(ctx, r.x, y, 2, Math.min(3, r.y + r.h - y), c);
+    fill(ctx, r.x + r.w - 2, y, 2, Math.min(3, r.y + r.h - y), c);
+  }
 }
 
-/** A motion card: paper, chapter band, motion number, ruled lines. */
-function drawCard(ctx: Ctx, s: Readonly<EnblocState>, c: Card, x: number, y: number, lift: number): void {
-  const w = LAYOUT.card.w;
-  const h = LAYOUT.card.h;
+function centred(ctx: Ctx, s: string, cx: number, y: number, c: string, scale = 1): void {
+  drawText(ctx, s, Math.round(cx - (textWidth(s) * scale) / 2), y, c, { scale });
+}
+
+/** Title lines for a sheet: wrapped, at most 3 lines, each fitted (never overflows at any width). */
+export function titleLines(title: string): string[] {
+  const max = SHEET_W - 6;
+  return wrapText(title, max).slice(0, 3).map((l) => fitText(l, max));
+}
+
+/** One motion sheet: paper, coloured area tab with its label, the title, CONTESTED band. */
+function drawSheet(ctx: Ctx, sh: Sheet, x: number, y: number): void {
+  const w = SHEET_W;
+  const h = SHEET_H;
+  panel(ctx, { x, y, w, h }, PAL.paper, { border: INK, lo: PAL.path[1] });
+  const c = sw(sh.tab);
+  fill(ctx, x + 1, y + 1, w - 2, 12, c.fill);
+  fill(ctx, x + 1, y + 13, w - 2, 1, c.dark);
+  centred(ctx, TABS[sh.tab], x + w / 2, y + 3, c.fg);
+  const lines = titleLines(sh.title);
+  const ty = y + (sh.contested ? 17 : 20) + (3 - lines.length) * 4;
+  lines.forEach((l, i) => centred(ctx, l, x + w / 2, ty + i * 9, INK));
+  if (sh.contested) {
+    fill(ctx, x + 1, y + h - 14, w - 2, 13, PAL.ui.bad);
+    fill(ctx, x + 1, y + h - 15, w - 2, 1, PAL.ui.badDark);
+    centred(ctx, fitText('CONTESTED', w - 2), x + w / 2, y + h - 11, PAL.paper);
+  }
+  if (sh.weight > 1) {
+    // merged: a staple and a small x2
+    fill(ctx, x + 4, y + 16, 7, 2, PAL.metal[0]);
+    const t = `x${sh.weight}`;
+    fill(ctx, x + w - textWidth(t) - 7, y + h - 12, textWidth(t) + 4, 10, INK);
+    drawText(ctx, t, x + w - textWidth(t) - 5, y + h - 11, PAL.paper);
+  }
+}
+
+/** A pile: the sheets beneath peek out above the top one, so a stranger's tab colour shows. */
+function drawPile(ctx: Ctx, sheets: readonly Sheet[], x: number, y: number, lift: number): void {
   x = Math.round(x);
   y = Math.round(y);
-  fill(ctx, x + 2 + lift, y + 3 + lift, w, h, 'rgba(23,18,14,.45)');
-  if (c.kind === 'bundle') {
-    // a thick wad: offset sheets underneath
-    for (let k = 4; k >= 1; k--) panel(ctx, { x: x + k * 2, y: y + k * 2, w, h }, PAL.path[3 - (k % 2)], { border: INK });
+  fill(ctx, x + 2 + lift, y + 3 + lift, SHEET_W, SHEET_H, 'rgba(23,18,14,.4)');
+  const n = sheets.length;
+  const under = sheets.slice(0, -1).slice(-3);
+  under.forEach((sh, i) => {
+    const off = (under.length - i) * 5;
+    const c = sw(sh.tab);
+    panel(ctx, { x, y: y - off, w: SHEET_W, h: 8 }, sh.contested ? PAL.ui.bad : c.fill, { border: INK });
+  });
+  const top = sheets[n - 1];
+  if (top) drawSheet(ctx, top, x, y);
+  if (n > 1) {
+    const t = String(n);
+    const bw = textWidth(t) * 2 + 6;
+    // the count sits in the empty bottom-right corner, clear of the title
+    panel(ctx, { x: x + SHEET_W - bw + 2, y: y + SHEET_H - 16, w: bw, h: 18 }, PAL.ui.chip, { border: INK });
+    drawText(ctx, t, x + SHEET_W - bw + 5, y + SHEET_H - 14, PAL.paper, { scale: 2 });
   }
-  panel(ctx, { x, y, w, h }, PAL.paper, { border: INK, lo: PAL.path[1] });
-  if (c.kind === 'dup') {
-    // two copies of the same sheet, stapled: red DUPLICATE band, the Conference Business title
-    panel(ctx, { x: x + 4, y: y - 4, w, h }, PAL.path[2], { border: INK });
-    panel(ctx, { x, y, w, h }, PAL.paper, { border: INK, lo: PAL.path[1] });
-    fill(ctx, x + 1, y + 1, w - 2, 14, PAL.ui.bad);
-    fill(ctx, x + 1, y + 15, w - 2, 1, PAL.ui.badDark);
-    centred(ctx, 'DUPLICATE', x + w / 2, y + 4, PAL.paper);
-    const t = wrapText(c.title, w - 10);
-    t.slice(0, 2).forEach((l, i) => centred(ctx, l, x + w / 2, y + 21 + i * 10, INK));
-    fill(ctx, x + 4, y + 3, 6, 2, PAL.metal[2]);
-    return;
-  }
-  const tray = s.trays.find((t) => t.chapter === c.chapter);
-  const swc = sw(tray ? tray.colour : 0);
-  fill(ctx, x + 1, y + 1, w - 2, 14, swc.fill);
-  fill(ctx, x + 1, y + 15, w - 2, 1, swc.dark);
-  const label = trayLabel(c.chapter);
-  drawText(ctx, label, x + Math.round((w - textWidth(label)) / 2), y + 4, swc.fg);
-  if (c.kind === 'bundle') {
-    centred(ctx, 'WHOLE', x + w / 2, y + 19, INK);
-    centred(ctx, 'CHAPTER', x + w / 2, y + 29, INK);
-    fill(ctx, x + 6, y + h - 8, w - 12, 3, swc.fill);
-    return;
-  }
-  drawText(ctx, `No. ${c.num}`, x + 6, y + 20, INK);
-  for (let i = 0; i < 3; i++) fill(ctx, x + 6, y + 32 + i * 5, w - 12 - ((c.num * (i + 3)) % 23), 1, PAL.metal[2]);
 }
 
 // ------------------------------------------------------------------ 3D scene
@@ -225,6 +248,7 @@ function buildScene(host: ViewHost): Scene3D {
   return { scene, camera, chair, vols, stacks, own };
 }
 
+
 // ------------------------------------------------------------------ the view
 
 export function createEnblocView(host: ViewHost): MinigameView<EnblocState, EnblocInput> {
@@ -233,13 +257,13 @@ export function createEnblocView(host: ViewHost): MinigameView<EnblocState, Enbl
   let lastT = 0;
 
   /** Fit the camera so the design view maps exactly onto the stage on any screen. */
-  function fitCamera(): { r: number; f: ReturnType<ViewHost['frame']> } {
+  function fitCamera(): void {
     const f = host.frame();
     const r = f.ui.s / f.world.s;
     const SW = f.world.W;
     const SH = f.world.H;
     const sw0 = STAGE_W * r;
-    const sh0 = STAGE_H * r;
+    const sh0 = 288 * r;
     const sx = f.stage.x * r;
     const sy = f.stage.y * r;
     const cam = g3.camera;
@@ -247,120 +271,77 @@ export function createEnblocView(host: ViewHost): MinigameView<EnblocState, Enbl
     cam.aspect = SW / SH;
     cam.setViewOffset(SW, SH, SW / 2 - (sx + sw0 / 2), SH / 2 - (sy + sh0 / 2), SW, SH);
     cam.updateProjectionMatrix();
-    return { r, f };
   }
 
   function draw3D(s: Readonly<EnblocState>, t: number): void {
     fitCamera();
     const { chair, vols, stacks } = g3;
-    // still by default: slow breathing only
     chair.update(t * 0.4, 0);
     vols.forEach((v) => v.update(t * 0.4, 0));
-    // gavel: raised, then down on the block
     const age = t - gavelT;
     if (age < 0.12) chair.armR.rotation.x = -2.5;
     else if (age < 0.45) chair.armR.rotation.x = -1.15;
     else chair.armR.rotation.x = -0.9 + Math.sin(t * 1.3) * 0.05;
     chair.head.rotation.x = age > 0 && age < 0.6 ? 0.08 : 0;
-    const shown = Math.min(stacks.length, s.enblocs * 2);
+    const shown = Math.min(stacks.length, s.bundlesPassed * 2);
     stacks.forEach((m, i) => (m.visible = i < shown));
     host.gl().render(g3.scene, g3.camera);
   }
 
-  function drawTray(ctx: Ctx, s: Readonly<EnblocState>, i: 0 | 1, _t: number, hover: Target | null): void {
-    const r = LAYOUT.trays[i] as Rect;
-    const tray = s.trays[i];
-    if (!tray) return;
-    const age = tray.enblocTick >= 0 ? s.tick - tray.enblocTick : 999;
-    const swc = sw(tray.colour);
-    fill(ctx, r.x + 3, r.y + 4, r.w, r.h, 'rgba(23,18,14,.45)');
+  /** The Chair's drop zone: a dashed frame round the top table and one label. */
+  function drawChair(ctx: Ctx, hover: boolean, want: boolean): void {
+    const r = LAYOUT.chair;
+    dashed(ctx, r, hover ? PAL.marker[2] : want ? PAL.marker[1] : PAL.paper);
+    const label = 'TO THE CHAIR';
+    const lw = textWidth(label) + 8;
+    const lx = Math.round(r.x + (r.w - lw) / 2);
+    panel(ctx, { x: lx, y: r.y + 3, w: lw, h: 12 }, hover ? PAL.marker[1] : PAL.ui.chip, { border: INK });
+    drawText(ctx, label, lx + 4, r.y + 5, hover ? INK : PAL.paper);
+  }
+
+  function drawDebate(ctx: Ctx, s: Readonly<EnblocState>, hover: boolean): void {
+    if (!debateOpen(s)) return;
+    const r = LAYOUT.debate;
+    fill(ctx, r.x + 3, r.y + 4, r.w, r.h, 'rgba(23,18,14,.4)');
     panel(ctx, r, PAL.metal[1], { border: INK, hi: PAL.metal[2], lo: PAL.metal[0] });
-    // the well
-    fill(ctx, r.x + 5, r.y + 18, r.w - 10, r.h - 30, PAL.metal[0]);
-    fill(ctx, r.x + 5, r.y + 18, r.w - 10, 1, INK);
-    // paper stacked in the tray
-    for (let k = 0; k < tray.count; k++) {
-      const py = r.y + r.h - 18 - k * 5;
-      panel(ctx, { x: r.x + 9 + (k % 2), y: py, w: r.w - 18, h: 7 }, PAL.paper, { border: INK });
-      fill(ctx, r.x + 10 + (k % 2), py + 1, r.w - 20, 2, swc.fill);
-    }
-    // label plate (drops in after an en bloc)
-    const drop = age < 10 ? (10 - age) * -3 : 0;
-    fill(ctx, r.x + 1, r.y + 1 + drop, r.w - 2, 15, swc.fill);
-    fill(ctx, r.x + 1, r.y + 16 + drop, r.w - 2, 1, swc.dark);
-    const label = trayLabel(tray.chapter);
-    drawText(ctx, label, r.x + Math.round((r.w - textWidth(label)) / 2), r.y + 5 + drop, swc.fg);
-    // fill pips
-    const pw = 10;
-    const px0 = r.x + Math.round((r.w - (TRAY_CAP * (pw + 3) - 3)) / 2);
-    for (let k = 0; k < TRAY_CAP; k++) {
-      const on = k < tray.count;
-      fill(ctx, px0 + k * (pw + 3), r.y + r.h - 9, pw, 5, INK);
-      fill(ctx, px0 + k * (pw + 3) + 1, r.y + r.h - 8, pw - 2, 3, on ? swc.fill : PAL.metal[2]);
-    }
-    // en bloc: the old stack goes up to the Chair, a stamp lands
-    if (age < 40) {
-      const old = sw(tray.prevColour);
-      const up = age * 5;
-      for (let k = 0; k < TRAY_CAP; k++) {
-        const py = r.y + r.h - 18 - k * 5 - up;
-        if (py < -40) continue;
-        panel(ctx, { x: r.x + 9, y: py, w: r.w - 18, h: 7 }, PAL.paper, { border: INK });
-        fill(ctx, r.x + 10, py + 1, r.w - 20, 2, old.fill);
-      }
-      if (age < 40) {
-        // a small EN BLOC slip
-        const sy = r.y + 26;
-        panel(ctx, { x: r.x + 14, y: sy, w: r.w - 28, h: 13 }, PAL.paper, { border: INK });
-        centred(ctx, 'EN BLOC', r.x + r.w / 2, sy + 3, INK);
-      }
-    }
-    if (hover === i) outline(ctx, r, PAL.marker[2], 2);
+    fill(ctx, r.x + 1, r.y + 1, r.w - 2, 17, PAL.ui.bad);
+    fill(ctx, r.x + 1, r.y + 18, r.w - 2, 1, PAL.ui.badDark);
+    centred(ctx, 'DEBATE', r.x + r.w / 2, r.y + 3, PAL.paper, 2);
+    fill(ctx, r.x + 6, r.y + 23, r.w - 12, r.h - 29, PAL.metal[0]);
+    // sheets waiting for debate
+    centred(ctx, 'on its own', r.x + r.w / 2, r.y + 25, PAL.paper);
+    for (let k = 0; k < s.debated; k++) panel(ctx, { x: r.x + 10 + k * 3, y: r.y + r.h - 13 + k * 2, w: r.w - 26, h: 7 }, PAL.paper, { border: INK });
+    if (hover) outline(ctx, r, PAL.marker[2], 2);
   }
 
-  function drawMerge(ctx: Ctx, s: Readonly<EnblocState>, t: number, hover: Target | null): void {
-    const r = LAYOUT.merge;
-    if (s.tick < EASY_TICKS) return; // slow start: three touchable things only
-    const dupNow = s.card?.kind === 'dup';
-    fill(ctx, r.x + 3, r.y + 4, r.w, r.h, 'rgba(23,18,14,.45)');
-    panel(ctx, r, PAL.concrete[2], { border: INK, hi: PAL.concrete[3], lo: PAL.concrete[0] });
-    fill(ctx, r.x + 5, r.y + 24, r.w - 10, r.h - 29, PAL.concrete[0]);
-    // a stapler, merging
-    fill(ctx, r.x + r.w - 26, r.y + 28, 18, 5, INK);
-    fill(ctx, r.x + r.w - 25, r.y + 29, 16, 3, PAL.metal[1]);
-    fill(ctx, r.x + 8, r.y + 29, 20, 7, PAL.paper);
-    fill(ctx, r.x + 8, r.y + 29, 20, 1, INK);
-    centred(ctx, 'MERGE', r.x + r.w / 2, r.y + 5, INK, 2);
-    void dupNow;
-    void t;
-    if (hover === 2) outline(ctx, r, PAL.marker[2], 2);
+  /** The stack the sheets come down from, and the one progress counter (the wave). */
+  function drawStack(ctx: Ctx, s: Readonly<EnblocState>): void {
+    const r = LAYOUT.stack;
+    const label = `WAVE ${s.wave + 1}/${WAVES.length}`;
+    const lw = textWidth(label) + 8;
+    panel(ctx, { x: r.x + r.w - lw, y: r.y + r.h - 13, w: lw, h: 13 }, PAL.ui.chip, { border: INK, hi: PAL.ui.chipHi });
+    drawText(ctx, label, r.x + r.w - lw + 4, r.y + r.h - 10, PAL.paper);
+    const n = Math.min(4, s.stack.length);
+    for (let k = 0; k < n; k++) panel(ctx, { x: r.x + 6 + k, y: r.y + 14 - k * 3, w: 40, h: 9 }, PAL.paper, { border: INK });
   }
 
-  function drawCounter(ctx: Ctx, s: Readonly<EnblocState>): void {
-    const big = `${s.passed}/${GOAL}`;
-    const w = Math.max(56, textWidth(big) * 2 + 10);
-    panel(ctx, { x: 3, y: 19, w, h: 28 }, PAL.ui.chip, { border: INK, hi: PAL.ui.chipHi });
-    drawText(ctx, big, 8, 22, PAL.paper, { scale: 2 });
-    drawText(ctx, 'PASSED', 8, 37, PAL.paper);
-  }
-
-  /** Rule 8a: the one-line instruction, pinned at the top of the stage all round, with a mini target. */
-  const y4 = 4;
+  /** The one pinned instruction line, per wave. */
   function guideLine(ctx: Ctx, s: Readonly<EnblocState>): void {
-    const c = s.card;
-    const dup = c?.kind === 'dup';
-    const text = fitText(dup ? 'Duplicate: drag to MERGE' : c?.kind === 'bundle' ? 'Drag the bundle to its tray' : 'Drag each card to its tray', STAGE_W - 26);
-    const tw = textWidth(text);
-    const w = tw + 22;
+    // wave 1 has two steps: bundle, then send up (once a bundle is on the desk)
+    const bundled = s.wave === 0 && s.piles.some((p) => p.sheets.length > 1);
+    const text = fitText(bundled ? FIRST_SEND : (WAVES[s.wave] as (typeof WAVES)[number]).line, STAGE_W - 12);
+    const w = textWidth(text) + 10;
     const x = Math.round((STAGE_W - w) / 2);
     panel(ctx, { x, y: 1, w, h: 15 }, PAL.ui.chip, { border: INK, hi: PAL.ui.chipHi });
-    // the mini target: a tiny tray in the right colour (or the MERGE grey)
-    const tray = c && !dup ? s.trays.find((t) => t.chapter === c.chapter) : undefined;
-    const mc = dup ? PAL.ui.bad : sw(tray ? tray.colour : 0).fill;
-    fill(ctx, x + 4, y4, 12, 9, INK);
-    fill(ctx, x + 5, y4 + 1, 10, 3, mc);
-    fill(ctx, x + 5, y4 + 4, 10, 4, dup ? PAL.concrete[2] : PAL.metal[1]);
-    drawText(ctx, text, x + 18, 5, PAL.paper);
+    drawText(ctx, text, x + 5, 5, PAL.paper);
+  }
+
+  /** Where a pile is drawn this frame (sliding into its place after a deal or a send-back). */
+  function pilePos(p: Readonly<Pile>, tk: number): { x: number; y: number } {
+    const r = slotRect(p.slot);
+    const k = Math.min(1, (tk - p.landTick) / 10);
+    const e = 1 - (1 - k) * (1 - k);
+    return { x: p.fromX + (r.x - p.fromX) * e, y: p.fromY + (r.y - p.fromY) * e };
   }
 
   return {
@@ -375,54 +356,51 @@ export function createEnblocView(host: ViewHost): MinigameView<EnblocState, Enbl
       lastT = t;
       draw3D(s, t);
       const ctx = host.ctx;
-      const card = s.card;
-      const hover = s.held && card ? releaseTarget({ x: s.cx, y: s.cy }, s.ptr) : null;
-      drawCounter(ctx, s);
-      guideLine(ctx, s);
-      drawTray(ctx, s, 0, t, hover);
-      drawTray(ctx, s, 1, t, hover);
-      drawMerge(ctx, s, t, hover);
       const tk = s.tick + alpha;
-      // a card just dropped correctly flies into its target
-      const d = s.drop;
-      if (d && d.ok && tk - d.tick < 8) {
-        const k = (tk - d.tick) / 8;
-        const c = centre(targetRect(d.target as Target));
-        const x = d.x + (c.x - LAYOUT.card.w / 2 - d.x) * k;
-        const y = d.y + (c.y - LAYOUT.card.h / 2 - d.y) * k;
-        drawCard(ctx, s, d.card, x, y, 0);
+      const held = pileById(s, s.held);
+      const hover = held ? releaseTarget(s, { x: s.hx, y: s.hy }, s.ptr) : null;
+      const reduce = host.settings.reduceMotion;
+      // Calm: one cue at most. The ghost hand plays the first move until the first useful drop;
+      // after 6 s with no useful drop, a slow outline marks the pile to move next (static under
+      // reduce motion).
+      const move = !held && !s.finished && s.piles.length ? bestMove(s) : null;
+      const settled = s.piles.every((p) => tk - p.landTick >= 10);
+      const stuck = s.firstDone && tk - s.lastGoodTick > 6 * STEP_HZ;
+      guideLine(ctx, s);
+      drawChair(ctx, hover?.kind === 'chair', !!held);
+      drawDebate(ctx, s, hover?.kind === 'debate');
+      drawStack(ctx, s);
+      for (const p of s.piles) {
+        if (p.id === s.held) continue;
+        const at = pilePos(p, tk);
+        drawPile(ctx, p.sheets, at.x, at.y, 0);
+        if (hover?.kind === 'pile' && hover.id === p.id) outline(ctx, slotRect(p.slot), PAL.marker[2], 2);
       }
-      if (card) {
-        let x = s.cx;
-        let y = s.cy;
-        const born = tk - card.spawnTick;
-        if (!s.held) {
-          if (d && !d.ok && d.card.id === card.id && tk - d.tick < 10) {
-            const k = (tk - d.tick) / 10;
-            x = d.x + (LAYOUT.card.x - d.x) * k;
-            y = d.y + (LAYOUT.card.y - d.y) * k;
-          } else if (born < 8 && card.spawnTick > 0) x += Math.round((8 - born) * 14);
-          else if (tk - Math.max(s.strayTick, s.mistakeTick) >= 10 && tk - Math.max(s.strayTick, s.mistakeTick) < 22) x += Math.floor(tk / 3) % 2 ? 2 : -2; // short wiggle
-        }
-        drawCard(ctx, s, card, x, y, s.held ? 3 : 0);
-        // Calm: the only attention cue is the ghost hand, at the start (until the first touch)
-        // and again after 5 s stuck on one card. Static under reduce motion.
-        const stuck = tk - Math.max(s.lastGoodTick, card.spawnTick) > 5 * STEP_HZ;
-        if (!s.held && born >= 8 && ((!s.touched && !s.firstCorrect) || stuck)) {
-          const from = centre(LAYOUT.card);
-          const to = centre(targetRect(correctTarget(s, card)));
-          const p = host.settings.reduceMotion ? 0.5 : (t % 2.4) / 2.4;
-          const m = p < 0.25 ? 0 : p > 0.75 ? 1 : (p - 0.25) / 0.5;
-          dottedPath(ctx, [from, to], PAL.marker[2], 3);
-          // a ghost card outline makes the trip; the hand holds its lower-right corner, clear of text
-          const gx = Math.round(LAYOUT.card.x + (to.x - from.x) * m);
-          const gy = Math.round(LAYOUT.card.y + (to.y - from.y) * m);
-          if (m > 0) outline(ctx, { x: gx, y: gy, w: LAYOUT.card.w, h: LAYOUT.card.h }, PAL.marker[2], 1);
-          // the hand leads on the far side of the ghost, so it never covers the card's text
-          const tg = correctTarget(s, card);
-          const hx = tg === 0 ? gx - 18 : tg === 1 ? gx + LAYOUT.card.w + 2 : gx + LAYOUT.card.w / 2 - 7;
-          const hy = tg === 2 ? gy + LAYOUT.card.h + 1 : gy + 12;
-          drawSprite(ctx, HAND, Math.round(Math.max(1, Math.min(STAGE_W - 21, hx))), Math.round(Math.min(STAGE_H - 23, hy)), { scale: 2 });
+      // a passed bundle flies up to the Chair (a debated sheet simply joins the tray's pile)
+      const ev = s.last;
+      if (ev && ev.kind === 'pass' && tk - ev.tick < 12) {
+        const k = (tk - ev.tick) / 12;
+        const to = centre(LAYOUT.chair);
+        drawPile(ctx, ev.sheets, ev.x + (to.x - SHEET_W / 2 - ev.x) * k, ev.y + (to.y - SHEET_H / 2 - ev.y) * k, 0);
+      }
+      if (held) drawPile(ctx, held.sheets, s.hx, s.hy, 3);
+      if (move && settled && (!s.firstDone || stuck)) {
+        const from = pileById(s, move.from);
+        if (from) {
+          const fr = slotRect(from.slot);
+          const tr = targetRect(s, move.to);
+          if (!s.firstDone) {
+            // ghost hand: a dotted path and a hand that slides a ghost outline from one to the other
+            const a = centre(fr);
+            const b = centre(tr);
+            const p = reduce ? 0.5 : (t % 2.4) / 2.4;
+            const m = p < 0.25 ? 0 : p > 0.75 ? 1 : (p - 0.25) / 0.5;
+            dottedPath(ctx, [a, b], PAL.marker[2], 3);
+            const gx = Math.round(fr.x + (b.x - a.x) * m);
+            const gy = Math.round(fr.y + (b.y - a.y) * m);
+            if (m > 0) outline(ctx, { x: gx, y: gy, w: SHEET_W, h: SHEET_H }, PAL.marker[2], 1);
+            drawSprite(ctx, HAND, Math.min(STAGE_W - 21, gx + SHEET_W - 14), gy + SHEET_H - 16, { scale: 2 });
+          } else if (reduce || Math.floor(t) % 2 === 0) outline(ctx, fr, PAL.marker[1], 2);
         }
       }
     },
@@ -434,11 +412,8 @@ export function createEnblocView(host: ViewHost): MinigameView<EnblocState, Enbl
       if (name === 'good' && text) {
         host.kit.popup(x, y, text, 'good');
         host.kit.haptic('light');
-      } else if (name === 'bad' && text) {
-        host.kit.popup(x, y, text, 'bad');
-      } else if (name === 'gavel') {
-        gavelT = lastT;
-      }
+      } else if (name === 'bad' && text) host.kit.popup(x, y, text, 'bad');
+      else if (name === 'gavel') gavelT = lastT;
     },
 
     dispose() {

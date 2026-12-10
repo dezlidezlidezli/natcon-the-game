@@ -8,12 +8,12 @@ export const meta: MinigameMeta = {
   location: 'L13',
   seconds: 60,
   tutorial: {
-    body: 'Drag each motion to its matching tray.',
+    body: 'Stack same colours, drag them to the Chair.',
     controls: ['drag'],
   },
   moments: {
-    'moved-en-bloc': 'Moved a full tray en bloc',
-    'whole-chapter': 'Moved a whole chapter in one bloc',
+    'moved-en-bloc': 'Passed a bundle en bloc',
+    'whole-chapter': 'Passed three motions in one bloc',
     'merged-duplicate': 'Merged a duplicate motion',
   },
 };

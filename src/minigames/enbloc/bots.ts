@@ -1,47 +1,92 @@
 /**
- * Scripted players for headless tests and the `&autoplay=<name>` harness flag. Human-paced: one
- * drag every PACE steps, spread over a few ticks so autoplay looks like a finger on screen.
+ * Scripted players for headless tests and the `&autoplay=<name>` harness flag. Each drag is a
+ * press on a pile, a slide over DRAG_TICKS ticks and a release, like a finger on screen.
+ * Bots keep a little memory (the drag under way); it resets at tick 0 of every run.
  */
 import type { Bot } from '../../sim/minigame';
 import type { Pt } from '../../sim/geom';
-import { LAYOUT, centre, correctTarget, targetRect, type EnblocInput, type EnblocState, type Target } from './sim';
+import type { Rng } from '../../sim/rng';
+import { bestMove, centre, debateOpen, pileById, slotRect, targetRect, type EnblocInput, type EnblocState, type Move, type Target } from './sim';
 
 type B = Bot<EnblocState, EnblocInput>;
-const PACE = 54; // steps between drags (~0.9 s)
-const DRAG_TICKS = 12;
+const DRAG_TICKS = 14;
 
-/** Drag the card from its home to the chosen target over DRAG_TICKS ticks (pure in state + tick). */
-function play(pick: (s: Readonly<EnblocState>) => Target): B {
-  return (s, _rng, tick) => {
-    const phase = tick % PACE;
-    const from = centre(LAYOUT.card);
-    if (phase === 0) return s.card && !s.held ? [{ t: 'down', x: from.x, y: from.y }] : [];
-    if (!s.card || !s.held || phase >= DRAG_TICKS) return [];
-    const to: Pt = centre(targetRect(pick(s)));
-    const k = phase / (DRAG_TICKS - 1);
-    const p = { x: Math.round(from.x + (to.x - from.x) * k), y: Math.round(from.y + (to.y - from.y) * k) };
-    return phase === DRAG_TICKS - 1 ? [{ t: 'move', ...p }, { t: 'up', ...p }] : [{ t: 'move', ...p }];
+/**
+ * A bot that, every `gap(rng)` ticks, picks a move with `choose` and drags it out. The drag
+ * targets the target's centre (or a point inside the target, for the sloppy ones).
+ */
+function player(choose: (s: Readonly<EnblocState>, rng: Rng) => Move | null, gap: (rng: Rng) => number): B {
+  let nextAt = 0;
+  let drag: { from: Pt; to: Pt; start: number } | null = null;
+  return (s, rng, tick) => {
+    if (tick === 0) {
+      nextAt = gap(rng);
+      drag = null;
+    }
+    if (drag) {
+      const k = Math.min(1, (tick - drag.start) / DRAG_TICKS);
+      const p = { x: Math.round(drag.from.x + (drag.to.x - drag.from.x) * k), y: Math.round(drag.from.y + (drag.to.y - drag.from.y) * k) };
+      if (k >= 1) {
+        drag = null;
+        nextAt = tick + gap(rng);
+        return [{ t: 'move', ...p }, { t: 'up', ...p }];
+      }
+      return [{ t: 'move', ...p }];
+    }
+    if (tick < nextAt || s.held >= 0) return [];
+    const m = choose(s, rng);
+    if (!m) return [];
+    const p = pileById(s, m.from);
+    if (!p) return [];
+    const from = centre(slotRect(p.slot));
+    drag = { from, to: centre(targetRect(s, m.to)), start: tick };
+    return [{ t: 'down', ...from }];
   };
 }
 
-/** Plays well: every card into its own tray, duplicates into MERGE. */
-export const win: B = play((s) => correctTarget(s, s.card!));
+/** Plays perfectly at a brisk human pace (a drag about every 0.9 s). */
+export const win: B = player((s) => bestMove(s), () => 40);
 
-/** Plays badly: always the wrong place. Scores nothing, lapses. */
-export const fail: B = play((s) => {
-  const want = correctTarget(s, s.card!);
-  return want === 0 ? 1 : 0;
-});
+/** A wrong move: drop the pile somewhere it does not belong. */
+function wrongMove(s: Readonly<EnblocState>, rng: Rng): Move | null {
+  const right = bestMove(s);
+  if (!right) return null;
+  const options: Target[] = [{ kind: 'chair' }];
+  if (debateOpen(s)) options.push({ kind: 'debate' });
+  for (const q of s.piles) if (q.id !== right.from) options.push({ kind: 'pile', id: q.id });
+  const wrong = options.filter((t) => JSON.stringify(t) !== JSON.stringify(right.to));
+  return { from: right.from, to: rng.pick(wrong.length ? wrong : options) };
+}
+
+/** A careful first-timer: 2-3 s per action, and one move in ten goes to the wrong place. */
+export const careful: B = player((s, rng) => (rng.chance(0.1) ? wrongMove(s, rng) : bestMove(s)), (rng) => rng.int(120, 180) - DRAG_TICKS);
+
+/** Random play: any pile to any target, about once a second. */
+export const random: B = player((s, rng) => {
+  if (s.piles.length === 0) return null;
+  const from = rng.pick(s.piles).id;
+  const options: Target[] = [{ kind: 'chair' }, { kind: 'debate' }];
+  for (const q of s.piles) if (q.id !== from) options.push({ kind: 'pile', id: q.id });
+  return { from, to: rng.pick(options) };
+}, () => 60);
+
+/** Always drops in the wrong place. Passes almost nothing; lapses. */
+export const fail: B = player((s, rng) => {
+  const m = wrongMove(s, rng);
+  // never the Chair with a clean pile
+  if (m && m.to.kind === 'chair') return { from: m.from, to: { kind: 'debate' } };
+  return m;
+}, () => 50);
 
 /** Does nothing at all. */
 export const idle: B = () => [];
 
-/** Random flailing: drags anywhere. Checks the sim never throws or hangs. */
+/** Random flailing anywhere on the stage. Checks the sim never throws or hangs. */
 export const chaos: B = (_s, rng, tick) => {
   if (tick % 7 !== 0) return [];
-  const a = { x: rng.range(0, 180), y: rng.range(0, 288) };
-  const b = { x: rng.range(0, 180), y: rng.range(0, 288) };
+  const a = { x: rng.range(-10, 190), y: rng.range(-10, 298) };
+  const b = { x: rng.range(-10, 190), y: rng.range(-10, 298) };
   return [{ t: 'down', ...a }, { t: 'move', ...b }, { t: 'up', ...b }];
 };
 
-export const bots = { win, fail, idle, chaos };
+export const bots = { win, careful, random, fail, idle, chaos };
