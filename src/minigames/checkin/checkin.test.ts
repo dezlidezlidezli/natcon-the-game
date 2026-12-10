@@ -3,7 +3,7 @@ import { contractProblems, createContext, runHeadless } from '../../sim/headless
 import { createRng } from '../../sim/rng';
 import { FACTION_IDS } from '../../sim/ids';
 import type { Bot } from '../../sim/minigame';
-import { BEAT_TICKS, OUTRO_TICKS, COVERS, GOAL, LATE_FROM, LAYOUT, MAX_IN_BAG, MAX_IN_DEEP_BAG, THREE_STAR_LEFT, centre, featureRect, timeLeftTicks, liveScore, pileStats, checkinSim, isClutter, itemAt, coversOf, target, visibleItems, type CheckinInput, type CheckinState } from './sim';
+import { BEAT_TICKS, ROUND_SECONDS, SET_ASIDE_TICKS, TABLE, setAsidePos, COVERS, GOAL, LATE_FROM, LAYOUT, MAX_IN_BAG, MAX_IN_DEEP_BAG, THREE_STAR_LEFT, centre, featureRect, timeLeftTicks, liveScore, pileStats, checkinSim, isClutter, itemAt, coversOf, target, visibleItems, type CheckinInput, type CheckinState } from './sim';
 import { bots, makeCareful } from './bots';
 import { meta } from './meta';
 
@@ -121,6 +121,38 @@ describe('checkin sim', () => {
     }
   });
 
+  it('pile depth does not predict the target (digging the deepest pile is no better than chance)', () => {
+    let bags = 0;
+    let hits = 0;
+    let chance = 0;
+    for (let seed = 1; bags < 200; seed++) {
+      runHeadless(checkinSim, {
+        seed,
+        bot: (s, rng, tick) => {
+          if (s.reqTick === 0 && s.beat === 0 && s.phase === 'dig' && s.reqIdx >= 1) {
+            // a pile = the things lying over a note's middle
+            const pileOf = (n: { x: number; y: number; w: number; h: number; z: number }): number =>
+              s.items.filter((c) => c.z > n.z && isClutter(c.kind) && c.state === 'ready' && c.x <= n.x + n.w / 2 && c.x + c.w >= n.x + n.w / 2 && c.y <= n.y + n.h / 2 && c.y + c.h >= n.y + n.h / 2).length;
+            const notes = s.items.filter((i) => !isClutter(i.kind) && pileOf(i) > 0);
+            expect(notes.length).toBeGreaterThanOrEqual(2);
+            expect(notes).toContain(target(s));
+            const depth = notes.map(pileOf);
+            for (const d of depth) expect(d).toBeGreaterThanOrEqual(1);
+            expect(Math.max(...depth) - Math.min(...depth)).toBeLessThanOrEqual(1);
+            const max = Math.max(...depth);
+            const deepest = notes.filter((_, i) => depth[i] === max);
+            // a player who digs a random one of the deepest piles
+            if (deepest.some((n) => n === target(s))) hits += 1 / deepest.length;
+            chance += 1 / notes.length;
+            bags++;
+          }
+          return bots.win(s, rng, tick);
+        },
+      });
+    }
+    expect(Math.abs(hits - chance) / bags).toBeLessThanOrEqual(0.12);
+  });
+
   it('the telling mark of every note and card is fully hidden or fully in view in later bags', () => {
     const inside = (a: { x: number; y: number; w: number; h: number }, b: typeof a): boolean =>
       a.x <= b.x && a.y <= b.y && a.x + a.w >= b.x + b.w && a.y + a.h >= b.y + b.h;
@@ -198,21 +230,67 @@ describe('checkin sim', () => {
     expect(popups[0]).toBeLessThan(150); // the floor lifted the score from below zero to 100
   });
 
-  it('three stars need all six, at most one wrong offer and a little time; a careful first-timer gets one or two', () => {
-    let careful12 = 0;
-    for (let seed = 1; seed <= 20; seed++) {
-      const fast = runHeadless(checkinSim, { seed, bot: bots.win });
-      expect(fast.result.grade).toBe('unanimous');
+  it('the clock binds: a human-paced first-timer gets one or two stars, a clean fast round three', () => {
+    let oneTwo = 0;
+    let three = 0;
+    for (let seed = 1; seed <= 40; seed++) {
+      expect(runHeadless(checkinSim, { seed, bot: bots.win }).result.grade).toBe('unanimous');
       const run = runHeadless(checkinSim, { seed, bot: makeCareful() });
       const g = run.result.grade;
-      if (g === 'carried' || g === 'amended') careful12++;
+      if (g === 'carried' || g === 'amended') oneTwo++;
       if (g === 'unanimous') {
+        three++;
         expect(run.state.progress).toBe(GOAL);
-        expect(run.state.mistakes).toBeLessThanOrEqual(1);
+        expect(run.state.mistakes).toBe(0);
         expect(timeLeftTicks(run.state)).toBeGreaterThanOrEqual(THREE_STAR_LEFT * 60);
       }
     }
-    expect(careful12).toBeGreaterThanOrEqual(16);
+    expect(oneTwo).toBeGreaterThanOrEqual(32);
+    expect(three).toBeLessThanOrEqual(4);
+  });
+
+  it('stars: 3 = all six, no wrong offer, 6 s left; 2 = all six; 1 = four or more', () => {
+    expect(ROUND_SECONDS).toBe(42);
+    expect(runHeadless(checkinSim, { seed: 4, bot: bots.sleeve }).result.grade).toBe('carried');
+    const four: B = (s, rng, tick) => (s.progress >= 4 ? [] : bots.win(s, rng, tick));
+    const r4 = runHeadless(checkinSim, { seed: 4, bot: four });
+    expect([r4.state.progress, r4.result.grade]).toEqual([4, 'amended']);
+    const three: B = (s, rng, tick) => (s.progress >= 3 ? [] : bots.win(s, rng, tick));
+    expect(runHeadless(checkinSim, { seed: 4, bot: three }).result.grade).toBe('lapsed');
+  });
+
+  it('the round ends the moment the sixth thing is accepted (no closing hand-back)', () => {
+    let lastProgressTick = -1;
+    const run = runHeadless(checkinSim, {
+      seed: 6,
+      bot: (s, rng, tick) => {
+        if (s.progress < GOAL) lastProgressTick = tick;
+        return bots.win(s, rng, tick);
+      },
+    });
+    expect(run.state.finished).toBe(true);
+    expect(run.state.tick - (lastProgressTick + 1)).toBeLessThanOrEqual(1);
+  });
+
+  it('moving clutter scores nothing; set-aside things stay on the table, clear of the bar', () => {
+    const run = runHeadless(checkinSim, { seed: 3, bot: bots.win });
+    expect(run.state.flung).toBeGreaterThan(0);
+    const offers = run.state.progress;
+    expect(run.state.points).toBe(offers * 150);
+    for (let seed = 1; seed <= 15; seed++) {
+      const r = runHeadless(checkinSim, { seed, bot: bots.chaos });
+      for (const it of r.state.items.filter((i) => i.state === 'flung')) {
+        for (let age = 0; age <= SET_ASIDE_TICKS; age++) {
+          const p = setAsidePos(it, age);
+          expect(p.x).toBeGreaterThanOrEqual(TABLE.x);
+          expect(p.y).toBeGreaterThanOrEqual(TABLE.y);
+          expect(p.x + it.w).toBeLessThanOrEqual(TABLE.x + TABLE.w);
+          expect(p.y + it.h).toBeLessThanOrEqual(TABLE.y + TABLE.h);
+        }
+      }
+    }
+    // the table starts below the instruction bar
+    expect(TABLE.y).toBeGreaterThanOrEqual(LAYOUT.banner.y + LAYOUT.banner.h);
   });
 
   it('hand-back beats are short and the next bag takes input as soon as it appears', () => {
@@ -233,7 +311,6 @@ describe('checkin sim', () => {
     });
     expect(pressed).toBe(opened);
     expect(BEAT_TICKS).toBeLessThanOrEqual(36);
-    expect(OUTRO_TICKS / 3).toBeLessThanOrEqual(36);
   });
 
   it('never names a different amount than the $50 asked for', () => {
@@ -244,7 +321,7 @@ describe('checkin sim', () => {
   it('idling lapses after the full round', () => {
     const run = runHeadless(checkinSim, { seed: 4 });
     expect(run.result.grade).toBe('lapsed');
-    expect(Math.round(run.seconds)).toBe(50);
+    expect(Math.round(run.seconds)).toBe(ROUND_SECONDS + 10); // the clock waits 10 s for a first touch
     expect(run.result.moments).toContain('checkin:late');
   });
 
@@ -346,12 +423,12 @@ describe('checkin sim', () => {
   it('three twenties are a joke, not progress points', () => {
     const run = runHeadless(checkinSim, { seed: 11, bot: bots.twenties });
     const win = runHeadless(checkinSim, { seed: 11, bot: bots.win });
-    expect(run.result.score).toBeLessThanOrEqual(win.result.score - 150);
+    expect(run.state.points).toBeLessThanOrEqual(win.state.points - 150);
   });
 
   it('extra time stretches the clock by half', () => {
     const run = runHeadless(checkinSim, { seed: 5, extraTime: true });
-    expect(run.seconds).toBeCloseTo(75, 0);
+    expect(run.seconds).toBeCloseTo(ROUND_SECONDS * 1.5 + 10, 0);
   });
 
   it('survives random input on many seeds', () => {
@@ -383,9 +460,10 @@ describe('checkin sim', () => {
   it('grades span all four outcomes', () => {
     const grades = new Set<string>();
     for (const bot of [bots.win, bots.twenties, bots.fail]) grades.add(runHeadless(checkinSim, { seed: 1, bot }).result.grade);
-    // A careful first-timer, and a dawdler who starts digging 30 s in (runs out at 3-4 of 6).
+    grades.add(runHeadless(checkinSim, { seed: 1, bot: bots.sleeve }).result.grade);
+    // A careful first-timer, and a dawdler who starts digging 36 s in (runs out at 3-4 of 6).
     grades.add(runHeadless(checkinSim, { seed: 1, bot: makeCareful() }).result.grade);
-    const slower: B = (s, rng, tick) => (tick < 30 * 60 ? [] : bots.win(s, rng, tick));
+    const slower: B = (s, rng, tick) => (tick < 36 * 60 ? [] : bots.win(s, rng, tick));
     const late = runHeadless(checkinSim, { seed: 1, bot: slower });
     expect(late.state.finished).toBe(false);
     grades.add(late.result.grade);

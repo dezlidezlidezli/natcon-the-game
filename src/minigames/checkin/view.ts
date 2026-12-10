@@ -12,7 +12,7 @@ import {
 } from '../../view/render';
 import { mergeStatic } from '../../view/render/props';
 import {
-  GOAL, INSTRUCTION, LAYOUT, OUTRO_TICKS, centre, currentRequest, isClutter, target, isCorrect, nextTouch, showDemo, showHint, timeLeftTicks,
+  GOAL, INSTRUCTION, LAYOUT, SET_ASIDE_TICKS, centre, setAsidePos, currentRequest, isClutter, target, isCorrect, nextTouch, showDemo, showHint, timeLeftTicks,
   type CheckinInput, type CheckinState, type Item, type ItemKind,
 } from './sim';
 
@@ -292,13 +292,6 @@ function arrowDown(ctx: Ctx, x: number, y: number): void {
 
 // ------------------------------------------------------------------ the view
 
-const OUTRO_ITEMS = ['lanyard', 'key', 'towel'] as const;
-
-/** Which of the three outro things is on show. */
-function outroIndex(s: Readonly<CheckinState>): number {
-  return s.phase === 'done' ? 2 : Math.min(2, Math.floor((s.phaseTick * 3) / OUTRO_TICKS));
-}
-
 export function createCheckinView(host: ViewHost): MinigameView<CheckinState, CheckinInput> {
   const scene = new THREE.Scene();
   scene.background = new THREE.Color(hex(PAL.sky));
@@ -475,13 +468,8 @@ export function createCheckinView(host: ViewHost): MinigameView<CheckinState, Ch
     drawText(ctx, cnt, 181 - cw, 4, PAL.paper, { scale: 2 });
     const room = 178 - cw - 4 - 5;
     const req = currentRequest(s);
-    let lead: string;
-    let big: string;
-    if (req) ({ lead, big } = INSTRUCTION[req]);
-    else {
-      lead = 'Here is your';
-      big = OUTRO_ITEMS[outroIndex(s)]!.toUpperCase();
-    }
+    if (!req) return;
+    const { lead, big } = INSTRUCTION[req];
     drawText(ctx, fitText(`${lead} ${big}`, room), 5, 7, INK);
   }
 
@@ -595,29 +583,19 @@ export function createCheckinView(host: ViewHost): MinigameView<CheckinState, Ch
   function drawFlying(ctx: Ctx, s: Readonly<CheckinState>): void {
     for (const it of s.items) {
       const age = s.tick - it.t;
-      if (it.state === 'flung' && age < 36) {
-        drawItem(ctx, it.kind, Math.round(it.x + it.vx * age), Math.round(it.y + it.vy * age - age * 2 + (age * age) / 14), it.w, it.h, { faction: factionShirt });
+      if (it.state === 'flung' && age < SET_ASIDE_TICKS) {
+        // set aside: a short slide that stays on the table, fading out (never over the bar)
+        const p = setAsidePos(it, host.settings.reduceMotion ? SET_ASIDE_TICKS : age);
+        ctx.save();
+        ctx.globalAlpha = 1 - age / SET_ASIDE_TICKS;
+        drawItem(ctx, it.kind, p.x, p.y, it.w, it.h, { faction: factionShirt });
+        ctx.restore();
       }
       if (it.state === 'given' && s.phase === 'dig') {
         const pop = host.settings.reduceMotion ? 0 : [0, 4, 6, 4, 2, 0][Math.floor(age / 3)] ?? 0;
         drawItem(ctx, it.kind, it.x, it.y - pop, it.w, it.h, { faction: factionShirt });
       }
     }
-  }
-
-  /** Outro: the lanyard, then the key, then the towel, one at a time on the desk. */
-  function drawOutro(ctx: Ctx, s: Readonly<CheckinState>): void {
-    if (s.phase !== 'outro') return;
-    const d = LAYOUT.desk;
-    const i = outroIndex(s);
-    const age = s.phaseTick - (i * OUTRO_TICKS) / 3;
-    const drop = host.settings.reduceMotion ? 0 : Math.max(0, 8 - age);
-    const w = 60;
-    const h = 40;
-    const x = Math.round(d.x + (d.w - w) / 2);
-    const y = Math.round(d.y + (d.h - h) / 2 - drop);
-    panel(ctx, { x, y, w, h }, PAL.path[3], { border: INK });
-    drawItem(ctx, OUTRO_ITEMS[i]!, x + 10, y + 5, w - 20, h - 10);
   }
 
   function drawSpeech(ctx: Ctx, s: Readonly<CheckinState>): void {
@@ -691,7 +669,6 @@ export function createCheckinView(host: ViewHost): MinigameView<CheckinState, Ch
       for (const it of bag) drawBagItem(ctx, s, it);
       drawGuide(ctx, s, t);
       drawFlying(ctx, s);
-      drawOutro(ctx, s);
       if (held) drawBagItem(ctx, s, held);
       drawGhost(ctx, s, t);
       drawSpeech(ctx, s);

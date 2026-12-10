@@ -2,9 +2,11 @@ import { describe, expect, it } from 'vitest';
 import { contractProblems, createContext, runHeadless } from '../../sim/headless';
 import { FACTION_IDS } from '../../sim/ids';
 import { STEP_HZ } from '../../sim/minigame';
-import { mediaSim, walkable, canSee, GRADES, SPOT_POINTS, LAKE, KNOCKBACK, PAUSE_SECONDS, SPOT_GRACE, CONE_HALF, CONE_RANGE, ROUND_SECONDS, QUIPS, quipOutcome, ticksLeft, type MediaState } from './sim';
+import { mediaSim, walkable, canSee, GRADES, SPOT_POINTS, LAKE, KNOCKBACK, PAUSE_SECONDS, SPOT_GRACE, CONE_HALF, CONE_RANGE, ROUND_SECONDS, QUIPS, fillHeadline, quipOutcome, ticksLeft, type MediaState } from './sim';
 import { HEADLINES } from '../../data/content/minigames';
 import { NAME_SYLLABLES } from '../../data/content/ui';
+import { FACTIONS } from '../../data/content/factions';
+import { wrapText } from '../../view/render/font';
 import { bots } from './bots';
 import { meta } from './meta';
 
@@ -179,6 +181,14 @@ describe('media sim', () => {
         expect(typeof (r.headline ?? '')).toBe('string');
       }
     }
+  });
+
+  it('a headline is one line on the result card, so the stats and points rows keep their spacing', () => {
+    // card text width at the narrowest card (172 px) minus padding, as the result card wraps it
+    for (const h of HEADLINES) {
+      for (const f of FACTIONS) expect(wrapText(fillHeadline(h, 'DELEGATE', f.short.toUpperCase()), 156).length, h).toBe(1);
+    }
+    for (const pool of Object.values(QUIPS)) for (const q of pool) expect(wrapText(q, 156).length, q).toBeLessThanOrEqual(2);
   });
 
   it('the result line matches the outcome: reached the doors vs ran out of time', () => {

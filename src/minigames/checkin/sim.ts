@@ -6,7 +6,6 @@
  * dig, then drag the asked-for thing onto the check-in desk. Six digs, each in a re-shuffled bag:
  * the first is gentle (it teaches), later ones are buried under 2-5 things with close look-alikes
  * ($5 in the $50's colour, unsigned Codes, last year's ticket) told apart by one named mark.
- * Then the volunteer hands over lanyard, key AND towel.
  *
  * Coordinates are stage pixels (STAGE_W x STAGE_H, origin top-left).
  */
@@ -33,21 +32,27 @@ export type CheckinInput =
 
 // ---------------------------------------------------------------- tuning
 
-export const ROUND_SECONDS = 50;
-/** Three stars: all six handed over, at most one wrong offer, and this much clock left. */
-export const THREE_STAR_LEFT = 8;
+export const ROUND_SECONDS = 42;
+/** Three stars: all six handed over, no wrong offer, and this much clock left. */
+export const THREE_STAR_LEFT = 6;
 export const PENALTY_SECONDS = 3;
 /** No time penalties in the first seconds (the guide: the first 10 seconds are easy). */
 export const GRACE_SECONDS = 10;
 /** Pause after a correct hand-over before the next dig. */
 export const BEAT_TICKS = 30;
-/** Lanyard, key, towel: one beat each (0.5 s), no input needed. */
-export const OUTRO_TICKS = 90;
+/** Where things set aside slide to and fade: the stage below the instruction bar (the HUD sits
+ * above the stage on every screen, so this is clear of it at any width). */
+export const TABLE: Rect = { x: 0, y: 22, w: 180, h: 266 };
+/** Ticks a set-aside thing takes to slide to the table edge and fade. */
+export const SET_ASIDE_TICKS = 24;
 /** Seconds into a dig before the buried target gets a hint outline. */
 export const HINT_SECONDS = 6;
 export const GOAL = 6;
 /** How many things lie on top of the wanted one when each bag opens (the first bag teaches). */
-export const COVERS = [1, 2, 3, 3, 4, 5] as const;
+export const COVERS = [1, 1, 1, 2, 2, 2] as const;
+/** From bag 2 on the wanted note and a look-alike (in the last bag every note) have own piles, each COVERS[i]
+ * or COVERS[i] + 1 deep, drawn independently: pile depth says nothing about where the thing is. */
+export const PILE_SPREAD = 1;
 /** From this bag on, the decoys are close look-alikes and one decoy is buried too. */
 export const LATE_FROM = 3;
 /** Release speed (stage px/s) that flicks clutter out of the bag. */
@@ -145,6 +150,8 @@ export interface CheckinState {
   actions: number;
   /** Finger presses so far: the ghost hand shows only before the first one. */
   touches: number;
+  /** Tick of the first press (-1 = none yet). */
+  firstTouch: number;
   /** Tick of the last useful move: the hint returns 5 s after it. */
   lastProgress: number;
   /** What lay on top of the $50 when the bag opened (for the result line). */
@@ -225,8 +232,8 @@ function makeItem(s: CheckinState, kind: ItemKind, x: number, y: number): Item {
 /** Bag rules (play-test on a small phone): at most 5 things, piles two deep, each one at least
  * 40% visible. Checked on a 3 px grid. */
 export const MAX_IN_BAG = 5;
-/** Later bags: three notes, up to five things on the pile and one on a decoy. */
-export const MAX_IN_DEEP_BAG = 9;
+/** Later bags: three notes, each under a pile of up to three. */
+export const MAX_IN_DEEP_BAG = 12;
 export const MIN_VISIBLE = 0.4;
 
 /** Visible share of each item and the deepest pile (items stacked at one point). */
@@ -316,17 +323,18 @@ function loadDeep(s: CheckinState, ctx: MinigameContext): void {
   s.nextZ = 10;
   const pool = rng.shuffle([...CLUTTER_KINDS, 'flavour'] as ItemKind[]);
   let p = 0;
-  const t = notes[0] as Item;
-  const n = COVERS[Math.min(idx, COVERS.length - 1)] as number;
-  for (let k = 0; k < n; k++) {
-    const at = coverPos(rng, t);
-    s.items.push(makeItem(s, pool[p++ % pool.length] as ItemKind, at.x, at.y));
+  const base = COVERS[Math.min(idx, COVERS.length - 1)] as number;
+  // one pile per note, in slot order (not target first), so the z order gives nothing away
+  // two piles (the wanted thing and one look-alike); the last bag buries every note
+  const piled = idx >= GOAL - 1 ? notes : [notes[0] as Item, notes[1 + rng.int(0, notes.length - 2)] as Item];
+  for (const n of [...piled].sort((a, b) => a.y - b.y || a.x - b.x)) {
+    const depth = base + rng.int(0, PILE_SPREAD);
+    for (let k = 0; k < depth; k++) {
+      const at = coverPos(rng, n);
+      s.items.push(makeItem(s, pool[p++ % pool.length] as ItemKind, at.x, at.y));
+    }
   }
-  if (late) {
-    const d = notes[1 + rng.int(0, notes.length - 2)] as Item;
-    const at = coverPos(rng, d);
-    s.items.push(makeItem(s, pool[p++ % pool.length] as ItemKind, at.x, at.y));
-  }
+  void late;
 }
 
 /** The first bag (the tutorial): a few things, piles two deep, the $50 peeking out. */
@@ -412,6 +420,7 @@ export function initCheckin(ctx: MinigameContext): CheckinState {
     flung: 0,
     actions: 0,
     touches: 0,
+    firstTouch: -1,
     lastProgress: 0,
     fiftyUnder: null,
     paid: 'none',
@@ -431,8 +440,16 @@ export function initCheckin(ctx: MinigameContext): CheckinState {
 
 // ---------------------------------------------------------------- helpers
 
+/** The clock starts at the first touch (or after CLOCK_WAIT_SECONDS untouched): a first-timer
+ * can read the bag before it runs. */
+export const CLOCK_WAIT_SECONDS = 10;
+
+export function clockStart(s: Readonly<CheckinState>): number {
+  return s.firstTouch >= 0 ? Math.min(s.firstTouch, CLOCK_WAIT_SECONDS * STEP_HZ) : CLOCK_WAIT_SECONDS * STEP_HZ;
+}
+
 export function timeLeftTicks(s: Readonly<CheckinState>): number {
-  return Math.max(0, s.limitTicks - s.tick - s.penaltyTicks);
+  return Math.max(0, s.limitTicks - Math.max(0, s.tick - clockStart(s)) - s.penaltyTicks);
 }
 
 export const centre = (r: Rect): Pt => ({ x: r.x + r.w / 2, y: r.y + r.h / 2 });
@@ -549,7 +566,8 @@ function offer(s: CheckinState, it: Item, ctx: MinigameContext): void {
     it.x = Math.round(d.x + (d.w - it.w) / 2);
     it.y = Math.round(d.y + (d.h - it.h) / 2);
     s.progress++;
-    s.beat = BEAT_TICKS;
+    // The sixth hand-over ends the round there and then (no closing hand-back).
+    s.beat = s.progress >= GOAL ? 0 : BEAT_TICKS;
     s.actions++;
     s.lastProgress = s.tick;
   };
@@ -564,9 +582,14 @@ function offer(s: CheckinState, it: Item, ctx: MinigameContext): void {
     } else if (req === 'code') {
       moment(s, ctx, 'signed-code');
       say(s, 'Signed. Thank you.', 'good');
-    } else say(s, 'ID checked. Sealed.', 'good');
+    } else if (req === 'ticket') say(s, 'This year. Thanks.', 'good');
+    else say(s, 'ID checked. Sealed.', 'good');
     s.react = { kind: 'good', tick: s.tick };
     accept();
+    if (s.progress >= GOAL) {
+      s.phase = 'outro';
+      finish(s, ctx);
+    }
     // The popup shows what the score really rose by (the 100-per-hand-over floor included).
     ctx.fx('good', { points: liveScore(s) - before });
     return;
@@ -580,6 +603,10 @@ function offer(s: CheckinState, it: Item, ctx: MinigameContext): void {
     s.react = { kind: 'joke', tick: s.tick };
     ctx.fx('gavel', { joke: true });
     accept();
+    if (s.progress >= GOAL) {
+      s.phase = 'outro';
+      finish(s, ctx);
+    }
     return;
   }
   // Refused: it bounces back into the bag with a reason.
@@ -638,11 +665,25 @@ function fling(s: CheckinState, it: Item, ctx: MinigameContext): void {
   s.flung++;
   s.actions++;
   s.lastProgress = s.tick;
-  s.points += 5;
+  // moving clutter scores nothing (only hand-overs score)
   ctx.fx('whoosh');
 }
 
 // ---------------------------------------------------------------- pointer
+
+/** Where a set-aside thing is drawn `age` ticks after release: it slides a little way along the
+ * throw and stops, always wholly inside TABLE (never over the instruction bar or off the
+ * screen). */
+export function setAsidePos(it: Readonly<Item>, age: number): Pt {
+  const f = Math.min(1, age / SET_ASIDE_TICKS);
+  const k = (1 - (1 - f) * (1 - f)) * 6;
+  const x = it.x + it.vx * k;
+  const y = it.y + it.vy * k;
+  return {
+    x: Math.round(Math.max(TABLE.x, Math.min(TABLE.x + TABLE.w - it.w, x))),
+    y: Math.round(Math.max(TABLE.y, Math.min(TABLE.y + TABLE.h - it.h, y))),
+  };
+}
 
 function heldItem(s: CheckinState): Item | undefined {
   return s.held >= 0 ? s.items.find((i) => i.id === s.held) : undefined;
@@ -730,6 +771,7 @@ export function stepCheckin(s: CheckinState, inputs: readonly CheckinInput[], ct
     if (inp.t === 'down') {
       s.ptr = { down: true, x: p.x, y: p.y, x0: p.x, y0: p.y, t0: s.tick, moved: 0 };
       s.touches++;
+      if (s.firstTouch < 0) s.firstTouch = s.tick;
       s.trail = [[s.tick, p.x, p.y]];
       onDown(s, p, ctx);
     } else if (inp.t === 'move') {
@@ -758,24 +800,13 @@ export function stepCheckin(s: CheckinState, inputs: readonly CheckinInput[], ct
   if (s.beat > 0) {
     s.beat--;
     if (s.beat === 0 && s.phase === 'dig') {
-      if (s.reqIdx + 1 < s.requests.length) {
-        s.reqIdx++;
-        loadDig(s, ctx);
-        ctx.fx('whoosh');
-      } else {
-        s.phase = 'outro';
-        s.phaseTick = 0;
-        s.held = -1;
-        s.msgTicks = 0;
-        ctx.fx('score');
-      }
+      s.reqIdx++;
+      loadDig(s, ctx);
+      ctx.fx('whoosh');
     }
   }
 
-  if (s.phase === 'outro') {
-    if (s.phaseTick >= OUTRO_TICKS) finish(s, ctx);
-    return;
-  }
+  if ((s.phase as Phase) === 'done') return; // the sixth hand-over may have ended it
   const left = timeLeftTicks(s);
   if (left <= 0) {
     moment(s, ctx, 'late');
@@ -824,12 +855,12 @@ function winQuip(s: Readonly<CheckinState>): string {
   return name ? `Found the fifty under the ${name}. Classic hiding spot.` : 'Handed over the fifty. It was even a real one.';
 }
 
-/** Stars: three need all six, at most one wrong offer and THREE_STAR_LEFT seconds to spare. Out
- * of time with five handed over is two stars, with three or four one. */
+/** Stars: three need all six, no wrong offer and THREE_STAR_LEFT seconds to spare; two, all six;
+ * one, at least four before the clock runs out. */
 export function gradeCheckin(s: Readonly<CheckinState>): 'unanimous' | 'carried' | 'amended' | 'lapsed' {
-  if (!s.finished) return s.progress >= 5 ? 'carried' : s.progress >= 3 ? 'amended' : 'lapsed';
-  if (s.mistakes <= 1 && timeLeftTicks(s) >= THREE_STAR_LEFT * STEP_HZ) return 'unanimous';
-  return s.mistakes >= 4 ? 'amended' : 'carried';
+  if (!s.finished) return s.progress >= 4 ? 'amended' : 'lapsed';
+  if (s.mistakes === 0 && timeLeftTicks(s) >= THREE_STAR_LEFT * STEP_HZ) return 'unanimous';
+  return 'carried';
 }
 
 export function resultCheckin(s: Readonly<CheckinState>): MinigameResult {

@@ -5,7 +5,7 @@
  */
 import type { Bot } from '../../sim/minigame';
 import type { Pt } from '../../sim/geom';
-import { LATE_FROM, LAYOUT, centre, isClutter, isCorrect, itemAt, target, type CheckinInput, type CheckinState, type Item } from './sim';
+import { LAYOUT, centre, isClutter, isCorrect, itemAt, target, type CheckinInput, type CheckinState, type Item } from './sim';
 
 type B = Bot<CheckinState, CheckinInput>;
 
@@ -67,40 +67,36 @@ export const chaos: B = (_s, rng, tick) => {
 };
 
 /**
- * A careful first-timer: looks over each new bag (1.2-1.8 s), thinks 0.6-1.1 s before every
- * move, drags at an ordinary pace (0.6 s), cannot see which pile hides the thing (digs a random
- * covered note's pile), and in look-alike bags offers the wrong one first with chance `slip`.
+ * A human-paced first-timer: thinks `think` ticks (0.5 s) before every move (one per uncovered
+ * layer), each drag takes 0.9-1.3 s including travel, cannot see which pile hides the thing (digs a
+ * random covered note's pile), and when the wanted thing and a look-alike are both in view picks
+ * the look-alike with chance `wrong` (once per look-alike).
  */
-export function makeCareful(slip = 0.35, look: readonly [number, number] = [72, 108], think: readonly [number, number] = [36, 66]): B {
-  let bag = -1;
+export function makeCareful(wrong = 0.08, think = 30, drag: readonly [number, number] = [54, 78]): B {
   let wait = 0;
   let k = -1;
-  let slipped = true;
+  let len = 60;
   let pile = -1;
   let a: Pt = { x: 0, y: 0 };
   let b: Pt = { x: 0, y: 0 };
-  const DRAG = 36;
+  const judged = new Set<number>();
   return (s, rng, tick) => {
     if (tick === 0) {
-      bag = -1;
       k = -1;
+      wait = think;
+      pile = -1;
+      judged.clear();
     }
     if (k >= 0) {
       k++;
-      const f = Math.min(1, k / DRAG);
+      const f = Math.min(1, k / len);
       const p = { x: a.x + (b.x - a.x) * f, y: a.y + (b.y - a.y) * f };
-      if (k < DRAG) return [{ t: 'move', ...p }];
+      if (k < len) return [{ t: 'move', ...p }];
       k = -1;
-      wait = rng.int(think[0], think[1]);
+      wait = think;
       return [{ t: 'up', ...p }];
     }
     if (s.phase !== 'dig' || s.beat > 0) return [];
-    if (s.reqIdx !== bag) {
-      bag = s.reqIdx;
-      wait = rng.int(look[0], look[1]);
-      slipped = !(bag >= LATE_FROM && rng.chance(slip));
-      pile = -1;
-    }
     if (wait > 0) {
       wait--;
       return [];
@@ -110,14 +106,17 @@ export function makeCareful(slip = 0.35, look: readonly [number, number] = [72, 
     const open = (i: Item): boolean => i.state === 'ready' && itemAt(s, centre(i), 0) === i;
     let it: Item | undefined;
     let toDesk = false;
-    if (!slipped) {
-      it = s.items.find((i) => open(i) && !isClutter(i.kind) && !isCorrect(s, i) && !i.rejected && i.kind !== 'n20x3');
-      if (it) toDesk = true;
-      slipped = true;
-    }
-    if (!it && open(t)) {
-      it = t;
+    if (open(t)) {
       toDesk = true;
+      it = t;
+      for (const d of s.items) {
+        if (!open(d) || isClutter(d.kind) || isCorrect(s, d) || d.rejected || d.kind === 'n20x3' || judged.has(d.id)) continue;
+        judged.add(d.id);
+        if (rng.chance(wrong)) {
+          it = d;
+          break;
+        }
+      }
     }
     let press: Pt | undefined = it && centre(it);
     if (!it) {
@@ -129,6 +128,7 @@ export function makeCareful(slip = 0.35, look: readonly [number, number] = [72, 
     }
     if (!it || !press) return [];
     a = press;
+    len = rng.int(drag[0], drag[1]);
     const dc = centre(LAYOUT.desk);
     b = toDesk ? { x: dc.x - it.w / 2 + (press.x - it.x), y: dc.y - it.h / 2 + (press.y - it.y) } : { x: press.x < 90 ? -12 : 192, y: press.y };
     k = 0;
