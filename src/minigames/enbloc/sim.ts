@@ -7,8 +7,11 @@
  * mismatched tab or a CONTESTED sheet (costs time): a contested sheet goes to the DEBATE tray on
  * its own. Two word-for-word duplicates dropped together merge into one.
  *
- * Three waves: two tabs; then two tabs and a contested sheet; then four tabs, a contested sheet
- * and a duplicate pair. Clearing wave 3 ends the round. The clock (60 s) is only a backstop.
+ * Four waves of 5, 7, 8 and 9 sheets. From wave 2 a wave comes down in two drops (the second
+ * lands while you work) and the desk holds only 6 piles, so bundles must go up to make room.
+ * Wave 2 brings a contested sheet with a big CONTESTED band; from wave 3 contested sheets carry
+ * only a small red C stamp, two tabs share a similar colour (told apart by their letter and
+ * word) and a twin pair turns up. Clearing wave 4 ends the round; the 60 s clock binds.
  *
  * Content: every title is conference business (logistics, paper, catering, the floor), never the
  * substance of a policy chapter. Coordinates are stage pixels (STAGE_W x STAGE_H, origin top-left).
@@ -33,26 +36,36 @@ export const SENDBACK_SECONDS = 3;
 /** Most piles on the desk at once (the desk has this many places). */
 export const DESK_SLOTS = 6;
 /** Ticks between sheets coming down from the stack. */
-export const DEAL_GAP = 9;
+export const DEAL_GAP = 6;
+/** The second drop of a wave lands this long after the first (or at once if the desk empties). */
+export const DROP2_TICKS = 150;
 /** Pause between waves (the instruction line changes). */
-export const WAVE_GAP = 54;
-/** Stars for a finished round: seconds left for 3 (with at most one send-back), and for 2. */
-export const STAR3_LEFT = 26;
+export const WAVE_GAP = 24;
+/** 3 stars: finished with at most one send-back and this many seconds left. 2: finished. */
+export const STAR3_LEFT = 17;
 export const STAR3_MAX_SENDBACKS = 1;
-export const STAR2_LEFT = 8;
-/** Out of time: one star if at least this many motions were passed, else lapsed. */
-export const MIN_PASSED = 8;
+/** Out of time: one star with at least this share of the round's motions passed, else lapsed. */
+export const MIN_SHARE = 0.7;
+/** The send-back cost shows by the clock for this long. */
+export const PENALTY_SHOW_TICKS = 70;
 
-/** Area tabs. Labels are at most 6 characters so they fit a sheet's tab at 320 wide. */
-export const TABS = ['AGENDA', 'TRAVEL', 'FOOD', 'FLOOR', 'VENUE'] as const;
-export type TabId = 0 | 1 | 2 | 3 | 4;
+/**
+ * Area tabs: a word (at most 6 characters) and a unique letter, so a tab never relies on colour
+ * alone. AGENDA and PRINT share a similar blue (from wave 3 they meet on the desk).
+ */
+export const TABS = ['AGENDA', 'PRINT', 'TRAVEL', 'FOOD', 'ORDER', 'VENUE'] as const;
+export const TAB_LETTERS = ['A', 'P', 'T', 'F', 'O', 'V'] as const;
+export type TabId = 0 | 1 | 2 | 3 | 4 | 5;
+/** The similar-coloured pair. */
+export const SIMILAR: readonly [TabId, TabId] = [0, 1];
 
 /**
  * Conference business only: procedural or light conference-life items, two short words.
  * Never the political substance of a cause, never a policy chapter, never a person.
  */
 export const TITLES: readonly (readonly string[])[] = [
-  ['More agendas', 'Double sided', 'Proxy forms', 'Page numbers', 'Bigger font', 'Fewer pages'],
+  ['Proxy forms', 'Late items', 'Shorter agenda', 'Order paper', 'Fix the minutes', 'Agenda online'],
+  ['More agendas', 'Double sided', 'Page numbers', 'Bigger font', 'Fewer pages', 'Colour copies'],
   ['Later buses', 'More buses', 'Bus map', 'Bike racks', 'Late shuttle', 'Bus stop sign'],
   ['Longer lunch', 'Shorter queue', 'More kettles', 'Water jugs', 'Fruit bowl', 'Veggie option'],
   ['Fix the mic', 'Second mic', 'Bigger clock', 'Speakers list', 'Timer lights', 'Seat map'],
@@ -68,17 +81,32 @@ export const CONTESTED_TITLES: readonly string[] = ['Rename BizComm', 'The duck'
 export interface WaveRecipe {
   groups: readonly number[];
   contested: boolean;
+  /** Contested sheets show only a small red C stamp (not the big band). */
+  stamp: boolean;
   dupGroup: number;
-  line: string;
+  /** Both similar-coloured tabs are in this wave. */
+  similar: boolean;
+  /** Sheets in the first drop (the rest come down DROP2_TICKS later). */
+  first: number;
 }
 export const WAVES: readonly WaveRecipe[] = [
-  { groups: [2, 2], contested: false, dupGroup: -1, line: 'Drop same colours together' },
-  { groups: [3, 1], contested: true, dupGroup: -1, line: 'CONTESTED: drag to Debate' },
-  { groups: [2, 1, 1, 1], contested: true, dupGroup: 1, line: 'Twins: drop one on the other' },
+  { groups: [3, 2], contested: false, stamp: false, dupGroup: -1, similar: false, first: 5 },
+  { groups: [3, 2, 1], contested: true, stamp: false, dupGroup: -1, similar: false, first: 4 },
+  { groups: [2, 2, 1, 1], contested: true, stamp: true, dupGroup: 1, similar: true, first: 5 },
+  { groups: [3, 2, 1, 1], contested: true, stamp: true, dupGroup: 1, similar: true, first: 5 },
 ];
+/** Motions the round can pass (contested sheets are debated, not passed). */
+export const ROUND_MOTIONS = WAVES.reduce((n, w) => n + w.groups.reduce((a, b) => a + b, 0) + (w.dupGroup >= 0 ? 1 : 0), 0);
 
-/** Wave 1's second instruction, once a bundle is on the desk. */
-export const FIRST_SEND = 'Now drag bundles to the Chair';
+/** Instruction lines (one pinned line; a teaching line shows only while its thing is on the desk). */
+export const LINES = {
+  first: 'Drop same colours together',
+  send: 'Now drag bundles to the Chair',
+  play: 'Bundle colours, send them up',
+  contested: 'CONTESTED: drag to Debate',
+  stamp: 'Red C is contested: Debate',
+  twins: 'Twins: drop one on the other',
+} as const;
 
 /** Layout (stage px). Exported so the view draws exactly what the sim hit-tests. */
 export const LAYOUT = {
@@ -95,6 +123,13 @@ export const LAYOUT = {
     { x: 122, y: 142, w: 56, h: 58 },
   ] as readonly Rect[],
   pad: 3,
+  /** Fixed labels the popups must keep clear of (the guide line and the Chair's label). */
+  guideLabel: { x: 0, y: 1, w: 180, h: 15 } as Rect,
+  chairLabel: { x: 50, y: 23, w: 80, h: 12 } as Rect,
+  debateLabels: { x: 6, y: 214, w: 84, h: 40 } as Rect,
+  /** Popup anchor points (the host draws text up to 24 px above the point as it rises). */
+  chairPopup: { x: 90, y: 68 } as Pt,
+  debatePopup: { x: 48, y: 288 } as Pt,
 };
 export const SHEET_W = 56;
 export const SHEET_H = 58;
@@ -147,7 +182,14 @@ export interface EnblocState {
   /** Tick the next wave comes down, -1 while a wave is on the desk. */
   nextWaveTick: number;
   stack: Sheet[];
+  /** The wave's second drop, released at laterTick (or when the desk empties). */
+  later: Sheet[];
+  laterTick: number;
   nextDealTick: number;
+  /** Last send-back tick (the clock shows the cost briefly). */
+  sendbackTick: number;
+  /** A stamped (small C) contested sheet has been debated: its teaching line is done. */
+  stampDebated: boolean;
   piles: Pile[];
   nextId: number;
   /** Held pile id, -1 if none; its top-left while held. */
@@ -226,7 +268,16 @@ function draw(bag: string[], all: readonly string[], rng: Rng): string {
 /** Build a wave's sheets (shuffled) from its recipe. */
 export function makeWave(s: EnblocState, rng: Rng, w: number): Sheet[] {
   const r = WAVES[w] as WaveRecipe;
-  const tabs = rng.shuffle([0, 1, 2, 3, 4] as TabId[]).slice(0, r.groups.length);
+  const all = rng.shuffle([0, 1, 2, 3, 4, 5] as TabId[]);
+  let tabs: TabId[];
+  if (r.similar) {
+    // both similar blues, in random places among the groups
+    const rest = all.filter((t) => !SIMILAR.includes(t)).slice(0, r.groups.length - 2);
+    tabs = rng.shuffle([...SIMILAR, ...rest]);
+  } else {
+    const drop = SIMILAR[rng.int(0, 1)];
+    tabs = all.filter((t) => t !== drop).slice(0, r.groups.length);
+  }
   const out: Sheet[] = [];
   r.groups.forEach((n, g) => {
     const tab = tabs[g] as TabId;
@@ -248,12 +299,20 @@ export function makeWave(s: EnblocState, rng: Rng, w: number): Sheet[] {
 }
 
 function startWave(s: EnblocState, rng: Rng): void {
-  s.stack = makeWave(s, rng, s.wave);
+  const sheets = makeWave(s, rng, s.wave);
+  const first = (WAVES[s.wave] as WaveRecipe).first;
+  s.stack = sheets.slice(0, first);
+  s.later = sheets.slice(first);
+  s.laterTick = s.tick + DROP2_TICKS;
   s.waveTick = s.tick;
-  s.nextDealTick = s.tick + (s.wave === 0 ? 0 : 6);
+  s.nextDealTick = s.tick;
 }
 
 function deal(s: EnblocState): void {
+  if (s.later.length && (s.tick >= s.laterTick || (s.piles.length === 0 && s.stack.length === 0 && s.held < 0))) {
+    s.stack.push(...s.later);
+    s.later = [];
+  }
   if (s.stack.length === 0 || s.tick < s.nextDealTick) return;
   const slot = freeSlot(s);
   if (slot < 0) return;
@@ -280,6 +339,7 @@ function removePile(s: EnblocState, id: number): void {
  */
 function sendBack(s: EnblocState, p: Pile, x: number, y: number, why: string, ctx: MinigameContext, at: Pt): void {
   s.sendbacks++;
+  s.sendbackTick = s.tick;
   s.penaltyTicks += SENDBACK_SECONDS * STEP_HZ;
   s.last = { kind: 'sendback', tick: s.tick, x, y, sheets: p.sheets.slice(), text: why };
   const groups = new Map<number, Sheet[]>();
@@ -319,7 +379,7 @@ function release(s: EnblocState, finger: Pt, ctx: MinigameContext): void {
     settle(s, p, x, y);
     return;
   }
-  const chairAt = { x: LAYOUT.chair.x + LAYOUT.chair.w / 2, y: LAYOUT.chair.y + 26 };
+  const chairAt = LAYOUT.chairPopup;
   if (target.kind === 'chair') {
     if (!cleanPile(p)) {
       const contested = p.sheets.some((sh) => sh.contested);
@@ -333,7 +393,7 @@ function release(s: EnblocState, finger: Pt, ctx: MinigameContext): void {
     removePile(s, p.id);
     const text = n > 1 ? `+${n} en bloc` : 'Passed';
     s.last = { kind: 'pass', tick: s.tick, x, y, sheets: p.sheets.slice(), text };
-    ctx.fx('gavel', chairAt);
+    ctx.fx('gavel', { ...chairAt });
     ctx.fx('good', { ...chairAt, text });
     if (n >= 2) moment(s, ctx, 'moved-en-bloc');
     if (n >= 3) moment(s, ctx, 'whole-chapter');
@@ -341,12 +401,13 @@ function release(s: EnblocState, finger: Pt, ctx: MinigameContext): void {
     return;
   }
   if (target.kind === 'debate') {
-    const at = { x: LAYOUT.debate.x + LAYOUT.debate.w / 2, y: LAYOUT.debate.y + 36 };
+    const at = LAYOUT.debatePopup;
     if (!contestedSingle(p)) {
       sendBack(s, p, x, y, p.sheets.some((sh) => sh.contested) ? 'On its own' : 'Not contested', ctx, at);
       return;
     }
     s.debated++;
+    if ((WAVES[s.wave] as WaveRecipe).stamp) s.stampDebated = true;
     s.score += 30;
     removePile(s, p.id);
     s.last = { kind: 'debate', tick: s.tick, x, y, sheets: p.sheets.slice(), text: 'To debate' };
@@ -405,6 +466,23 @@ function handle(s: EnblocState, i: EnblocInput, ctx: MinigameContext): void {
   if (i.t === 'up') release(s, { x: i.x, y: i.y }, ctx);
 }
 
+/** True if two piles hold a word-for-word duplicate pair. */
+export function twinsOnDesk(s: Readonly<EnblocState>): boolean {
+  const keys = s.piles.flatMap((p) => [...new Set(p.sheets.map((x) => x.dup).filter((d): d is string => !!d))]);
+  return keys.some((k, i) => keys.indexOf(k) !== i);
+}
+
+/** The one pinned instruction line. Teaching lines show only while their thing is on the desk, once a round. */
+export function guideText(s: Readonly<EnblocState>): string {
+  const contested = s.piles.some((p) => p.sheets.some((x) => x.contested));
+  const stamp = (WAVES[s.wave] as WaveRecipe).stamp;
+  if (contested && !stamp && s.debated === 0) return LINES.contested;
+  if (contested && stamp && !s.stampDebated) return LINES.stamp;
+  if (twinsOnDesk(s) && s.merges === 0) return LINES.twins;
+  if (s.bundlesPassed === 0) return s.piles.some((p) => p.sheets.length > 1) ? LINES.send : LINES.first;
+  return LINES.play;
+}
+
 // ---------------------------------------------------------------- the planner (bots, hints, tests)
 
 export interface Move {
@@ -436,7 +514,7 @@ export function bestMove(s: Readonly<EnblocState>): Move | null {
     }
   }
   // pass a pile with nothing left in the stack to join it, the biggest first
-  const waiting = new Set(s.stack.filter((x) => !x.contested).map((x) => x.tab));
+  const waiting = new Set([...s.stack, ...s.later].filter((x) => !x.contested).map((x) => x.tab));
   const ready = clean.filter((p) => !waiting.has(p.sheets[0]!.tab));
   // nothing ready yet and more sheets on the way: wait for them (they come down on their own)
   if (!ready.length && s.stack.length && freeSlot(s) >= 0) return null;
@@ -458,11 +536,9 @@ export function targetRect(s: Readonly<EnblocState>, t: Target): Rect {
 export function starsFor(s: Readonly<EnblocState>): number {
   if (s.cleared) {
     const left = ticksLeft(s) / STEP_HZ;
-    if (left >= STAR3_LEFT && s.sendbacks <= STAR3_MAX_SENDBACKS) return 3;
-    if (left >= STAR2_LEFT) return 2;
-    return 1;
+    return left >= STAR3_LEFT && s.sendbacks <= STAR3_MAX_SENDBACKS ? 3 : 2;
   }
-  return s.passed >= MIN_PASSED ? 1 : 0;
+  return s.passed >= Math.round(MIN_SHARE * ROUND_MOTIONS) ? 1 : 0;
 }
 const GRADES: readonly Grade[] = ['lapsed', 'amended', 'carried', 'unanimous'];
 const QUIPS: readonly (readonly string[])[] = [
@@ -483,7 +559,11 @@ export const enblocSim: MinigameSim<EnblocState, EnblocInput> = {
       waveTick: 0,
       nextWaveTick: -1,
       stack: [],
+      later: [],
+      laterTick: 0,
       nextDealTick: 0,
+      sendbackTick: -999,
+      stampDebated: false,
       piles: [],
       nextId: 1,
       held: -1,
@@ -518,7 +598,7 @@ export const enblocSim: MinigameSim<EnblocState, EnblocInput> = {
     for (const i of inputs) handle(s, i, ctx);
     s.tick++;
     deal(s);
-    if (s.piles.length === 0 && s.stack.length === 0 && s.held < 0) {
+    if (s.piles.length === 0 && s.stack.length === 0 && s.later.length === 0 && s.held < 0) {
       if (s.wave >= WAVES.length - 1) {
         s.cleared = true;
         s.score += Math.floor(ticksLeft(s) / STEP_HZ) * 10;
@@ -538,7 +618,13 @@ export const enblocSim: MinigameSim<EnblocState, EnblocInput> = {
     }
   },
 
-  hud: (s) => ({ timeLeft: ticksLeft(s) / STEP_HZ, score: s.score }) satisfies HudState,
+  // a send-back's cost shows by the clock for a moment
+  hud: (s) =>
+    ({
+      timeLeft: ticksLeft(s) / STEP_HZ,
+      score: s.score,
+      ...(s.tick - s.sendbackTick < PENALTY_SHOW_TICKS ? { status: `-${SENDBACK_SECONDS} s` } : {}),
+    }) satisfies HudState,
 
   done: (s) => s.finished,
 

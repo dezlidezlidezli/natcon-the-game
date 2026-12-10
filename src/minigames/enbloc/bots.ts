@@ -58,8 +58,8 @@ function wrongMove(s: Readonly<EnblocState>, rng: Rng): Move | null {
   return { from: right.from, to: rng.pick(wrong.length ? wrong : options) };
 }
 
-/** A careful first-timer: 2-3 s per action, and one move in ten goes to the wrong place. */
-export const careful: B = player((s, rng) => (rng.chance(0.1) ? wrongMove(s, rng) : bestMove(s)), (rng) => rng.int(120, 180) - DRAG_TICKS);
+/** A careful first-timer: 1.1-1.9 s per action (a real first-timer in the stepped play-test moved about 1 s a drag), and one move in ten goes to the wrong place. */
+export const careful: B = player((s, rng) => (rng.chance(0.1) ? wrongMove(s, rng) : bestMove(s)), (rng) => rng.int(66, 114) - DRAG_TICKS);
 
 /** Random play: any pile to any target, about once a second. */
 export const random: B = player((s, rng) => {

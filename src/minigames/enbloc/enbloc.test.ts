@@ -6,7 +6,7 @@ import { createRng } from '../../sim/rng';
 import { CHAPTERS, POLICY_MOTIONS } from '../../data/content/minigames';
 import { textWidth, wrapText } from '../../view/render/font';
 import {
-  CONTESTED_TITLES, DESK_SLOTS, FIRST_SEND, LAYOUT, ROUND_SECONDS, SENDBACK_SECONDS, SHEET_W, TABS, TITLES, WAVES,
+  CONTESTED_TITLES, DESK_SLOTS, LINES, SIMILAR, TAB_LETTERS, guideText, LAYOUT, ROUND_SECONDS, SENDBACK_SECONDS, SHEET_W, TABS, TITLES, WAVES,
   bestMove, cleanPile, contestedSingle, enblocSim, makeWave, starsFor, type EnblocInput, type EnblocState,
 } from './sim';
 import { bots } from './bots';
@@ -42,14 +42,19 @@ describe('enbloc sim', () => {
         const tabs = new Set(sheets.filter((x) => !x.contested).map((x) => x.tab));
         const contested = sheets.filter((x) => x.contested);
         const dups = sheets.filter((x) => x.dup);
-        expect(sheets.length).toBeLessThanOrEqual(8);
+        expect(sheets.length).toBe([5, 7, 8, 9][w]);
+        const similar = SIMILAR.every((t) => tabs.has(t));
+        expect(similar).toBe(w >= 2);
         if (w === 0) {
           expect(tabs.size).toBe(2);
           expect(contested.length).toBe(0);
           expect(dups.length).toBe(0);
         }
-        if (w === 1) expect(contested.length).toBe(1);
-        if (w === 2) {
+        if (w === 1) {
+          expect(contested.length).toBe(1);
+          expect(dups.length).toBe(0);
+        }
+        if (w >= 2) {
           expect(tabs.size).toBe(4);
           expect(contested.length).toBe(1);
           expect(dups.length).toBe(2);
@@ -71,8 +76,8 @@ describe('enbloc sim', () => {
         const { stars, run } = starsOf(bots.win, seed, faction);
         expect(run.state.cleared).toBe(true);
         expect(run.state.sendbacks).toBe(0);
-        expect(run.state.debated).toBe(2);
-        expect(run.state.merges).toBe(1);
+        expect(run.state.debated).toBe(3);
+        expect(run.state.merges).toBe(2);
         expect(stars).toBe(3);
         expect(run.result.grade).toBe('unanimous');
         for (const m of ['enbloc:moved-en-bloc', 'enbloc:whole-chapter', 'enbloc:merged-duplicate']) expect(run.result.moments).toContain(m);
@@ -82,10 +87,23 @@ describe('enbloc sim', () => {
 
   it('a careful human (2-3 s an action, 1 in 10 wrong) earns 1-2 stars', () => {
     const counts = [0, 0, 0, 0];
-    for (const seed of SEEDS) for (const faction of ['unity', 'left'] as const) counts[starsOf(bots.careful, seed, faction).stars]!++;
-    expect(counts[0]).toBe(0);
-    expect(counts[3]).toBe(0);
-    expect(counts[1]! + counts[2]!).toBe(SEEDS.length * 2);
+    const left: number[] = [];
+    for (const seed of SEEDS) {
+      for (const faction of ['unity', 'left'] as const) {
+        const { stars, run } = starsOf(bots.careful, seed, faction);
+        counts[stars]!++;
+        expect(run.state.wave).toBe(WAVES.length - 1); // reaches the last wave
+        if (run.state.cleared) left.push(enblocSim.hud(run.state).timeLeft as number);
+      }
+    }
+    // 1-2 stars on at least 85% of seeds; a finished careful round has 5-15 s left
+    expect(counts[1]! + counts[2]!).toBeGreaterThanOrEqual(Math.ceil(SEEDS.length * 2 * 0.85));
+    // the clock binds: a finished careful round typically has 5-15 s left
+    left.sort((x, y) => x - y);
+    const median = left[Math.floor(left.length / 2)] as number;
+    expect(median).toBeGreaterThanOrEqual(5);
+    expect(median).toBeLessThanOrEqual(15);
+    for (const l of left) expect(l).toBeLessThanOrEqual(20);
   });
 
   it('random play earns 0-1 stars', () => {
@@ -110,7 +128,7 @@ describe('enbloc sim', () => {
     for (const seed of SEEDS) {
       const win = runHeadless(enblocSim, { seed, bot: bots.win }).seconds;
       expect(win).toBeGreaterThan(10);
-      expect(win).toBeLessThan(30);
+      expect(win).toBeLessThan(42);
       for (const bot of [bots.careful, bots.random, bots.chaos]) expect(runHeadless(enblocSim, { seed, bot }).seconds).toBeLessThanOrEqual(ROUND_SECONDS + 0.1);
     }
   });
@@ -128,7 +146,7 @@ describe('enbloc sim', () => {
     };
     const c = (r: { x: number; y: number; w: number; h: number }) => ({ x: r.x + r.w / 2, y: r.y + r.h / 2 });
     drag(c(LAYOUT.slots[a.slot]!), c(LAYOUT.slots[b.slot]!));
-    expect(s.piles.length).toBe(3);
+    const n = s.piles.length;
     const mixed = s.piles.find((p) => p.sheets.length === 2)!;
     expect(cleanPile(mixed)).toBe(false);
     const before = enblocSim.hud(s).timeLeft as number;
@@ -136,7 +154,7 @@ describe('enbloc sim', () => {
     expect(s.sendbacks).toBe(1);
     expect(s.passed).toBe(0);
     expect(before - (enblocSim.hud(s).timeLeft as number)).toBeCloseTo(SENDBACK_SECONDS + 1 / STEP_HZ, 2);
-    expect(s.piles.length).toBe(4);
+    expect(s.piles.length).toBe(n + 1);
     expect(s.piles.every(cleanPile)).toBe(true);
     expect(enblocSim.result(s).stats).toEqual([{ label: 'Motions passed', value: '0' }, { label: 'Sent back', value: '1' }]);
   });
@@ -175,7 +193,7 @@ describe('enbloc sim', () => {
           expect(s.piles.length).toBeLessThanOrEqual(DESK_SLOTS);
           expect(new Set(s.piles.map((p) => p.slot)).size).toBe(s.piles.length);
           const sheets = s.stack.length + s.piles.reduce((n, p) => n + p.sheets.length, 0);
-          expect(sheets).toBeLessThanOrEqual(8);
+          expect(sheets + s.later.length).toBeLessThanOrEqual(9);
           enblocSim.step(s, bot(s, rng, tick), ctx);
           tick++;
         }
@@ -189,7 +207,7 @@ describe('enbloc sim', () => {
       for (const m of runHeadless(enblocSim, { seed: 9, bot }).result.moments ?? []) expect(declared).toContain(m);
     }
     expect(words(meta.tutorial.body)).toBeLessThanOrEqual(8);
-    for (const line of [...WAVES.map((w) => w.line), FIRST_SEND]) expect(textWidth(line), line).toBeLessThanOrEqual(STAGE_W - 12);
+    for (const line of Object.values(LINES)) expect(textWidth(line), line).toBeLessThanOrEqual(STAGE_W - 12);
   });
 
   it('sheet titles are conference business: short, fit the sheet, never a policy motion or chapter', () => {
@@ -204,7 +222,8 @@ describe('enbloc sim', () => {
       expect(lines.length, t).toBeLessThanOrEqual(3);
       for (const l of lines) expect(textWidth(l), t).toBeLessThanOrEqual(SHEET_W - 6);
     }
-    for (const tab of TABS) expect(textWidth(tab)).toBeLessThanOrEqual(SHEET_W - 6);
+    for (const tab of TABS) expect(textWidth(tab)).toBeLessThanOrEqual(SHEET_W - 14);
+    expect(new Set(TAB_LETTERS).size).toBe(TABS.length);
     expect(textWidth('CONTESTED')).toBeLessThanOrEqual(SHEET_W - 2);
   });
 
@@ -213,5 +232,51 @@ describe('enbloc sim', () => {
       expect(r.w).toBeGreaterThanOrEqual(22);
       expect(r.h).toBeGreaterThanOrEqual(22);
     }
+  });
+  it('popups have their own lane, clear of every fixed label (stage px, same at 320/375/390)', () => {
+    // the host draws a popup's text from 24 px above its point (as it rises) down to 1 px above
+    const texts = ['+9 en bloc', 'Passed', 'Mixed colours', 'Contested inside', 'Debate it', 'On its own', 'Not contested', 'To debate'];
+    const labels = [LAYOUT.guideLabel, LAYOUT.chairLabel, LAYOUT.debateLabels];
+    const hit = (a: { x: number; y: number; w: number; h: number }, b: typeof a) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+    for (const pt of [LAYOUT.chairPopup, LAYOUT.debatePopup]) {
+      for (const t of texts) {
+        const w = textWidth(t);
+        const x = Math.max(2, Math.min(STAGE_W - w - 2, Math.round(pt.x - w / 2)));
+        const y0 = Math.max(2, pt.y - 24);
+        const y1 = Math.min(288 - 9 + 7, pt.y - 1);
+        const r = { x, y: y0, w, h: y1 - y0 };
+        for (const l of labels) expect(hit(r, l), `${t} @${pt.y}`).toBe(false);
+      }
+    }
+  });
+
+  it('teaching lines show only while their thing is on the desk, once a round', () => {
+    for (const seed of SEEDS.slice(0, 8)) {
+      const ctx = createContext(seed, 'unity');
+      const s = enblocSim.init(ctx);
+      const rng = createRng(seed + 1);
+      const seen = { twins: 0 };
+      for (let tick = 0; !enblocSim.done(s); tick++) {
+        const line = guideText(s);
+        const twins = s.piles.flatMap((p) => p.sheets.filter((x) => x.dup).map((x) => x.dup));
+        if (line === LINES.twins) expect(new Set(twins).size).toBeLessThan(twins.length);
+        if (line === LINES.contested || line === LINES.stamp) expect(s.piles.some((p) => p.sheets.some((x) => x.contested))).toBe(true);
+        // once a round: never again after the thing has been done once
+        if (line === LINES.twins) expect(s.merges).toBe(0);
+        if (line === LINES.contested) expect(s.debated).toBe(0);
+        if (line === LINES.stamp) expect(s.stampDebated).toBe(false);
+        if (line === LINES.twins) seen.twins++;
+        enblocSim.step(s, bots.win(s, rng, tick), ctx);
+      }
+      expect(seen.twins).toBeGreaterThan(0); // and it does teach
+    }
+  });
+
+  it('a send-back shows its cost by the clock', () => {
+    const run = runHeadless(enblocSim, { seed: 2, bot: bots.random });
+    expect(run.state.sendbacks).toBeGreaterThan(0);
+    const s = { ...run.state, tick: run.state.sendbackTick + 10 };
+    expect(enblocSim.hud(s).status).toBe('-3 s');
+    expect(enblocSim.hud({ ...s, tick: s.tick + 200 }).status).toBeUndefined();
   });
 });

@@ -16,7 +16,7 @@ import {
   noticeboard, type Character,
 } from '../../view/render';
 import {
-  FIRST_SEND, LAYOUT, SHEET_H, SHEET_W, TABS, WAVES, bestMove, centre, debateOpen, pileById, releaseTarget, slotRect, targetRect,
+  LAYOUT, SHEET_H, SHEET_W, TAB_LETTERS, TABS, WAVES, guideText, bestMove, centre, debateOpen, pileById, releaseTarget, slotRect, targetRect,
   type EnblocInput, type EnblocState, type Pile, type Sheet,
 } from './sim';
 
@@ -29,6 +29,8 @@ interface Swatch {
 }
 export const SWATCHES: readonly Swatch[] = [
   { fill: PAL.flyer[2], dark: PAL.unity[0], fg: PAL.paper },
+  // PRINT: a blue close to AGENDA's; the letter and word tell them apart
+  { fill: PAL.liberal[0], dark: PAL.unity[0], fg: PAL.paper },
   { fill: PAL.flyer[1], dark: PAL.marker[0], fg: INK },
   { fill: PAL.flyer[4], dark: PAL.grassroots[0], fg: INK },
   { fill: PAL.flyer[3], dark: PAL.regional[1], fg: INK },
@@ -83,19 +85,27 @@ export function titleLines(title: string): string[] {
   return wrapText(title, max).slice(0, 3).map((l) => fitText(l, max));
 }
 
-/** One motion sheet: paper, coloured area tab with its label, the title, CONTESTED band. */
-function drawSheet(ctx: Ctx, sh: Sheet, x: number, y: number): void {
+/** One motion sheet: paper, coloured area tab with letter and word, the title, contested mark. */
+function drawSheet(ctx: Ctx, sh: Sheet, x: number, y: number, stamp: boolean): void {
   const w = SHEET_W;
   const h = SHEET_H;
   panel(ctx, { x, y, w, h }, PAL.paper, { border: INK, lo: PAL.path[1] });
   const c = sw(sh.tab);
   fill(ctx, x + 1, y + 1, w - 2, 12, c.fill);
   fill(ctx, x + 1, y + 13, w - 2, 1, c.dark);
-  centred(ctx, TABS[sh.tab], x + w / 2, y + 3, c.fg);
+  // the letter box, then the word: never colour alone
+  fill(ctx, x + 1, y + 1, 10, 12, c.dark);
+  centred(ctx, TAB_LETTERS[sh.tab], x + 6, y + 3, PAL.paper);
+  centred(ctx, TABS[sh.tab], x + 11 + (w - 12) / 2, y + 3, c.fg);
+  const band = sh.contested && !stamp;
   const lines = titleLines(sh.title);
-  const ty = y + (sh.contested ? 17 : 20) + (3 - lines.length) * 4;
+  const ty = y + (band ? 17 : 20) + (3 - lines.length) * 4;
   lines.forEach((l, i) => centred(ctx, l, x + w / 2, ty + i * 9, INK));
-  if (sh.contested) {
+  if (sh.contested && stamp) {
+    // a small red C stamp in the bottom-left corner
+    panel(ctx, { x: x + 3, y: y + h - 14, w: 11, h: 11 }, PAL.ui.bad, { border: PAL.ui.badDark });
+    centred(ctx, 'C', x + 8.5, y + h - 12, PAL.paper);
+  } else if (sh.contested) {
     fill(ctx, x + 1, y + h - 14, w - 2, 13, PAL.ui.bad);
     fill(ctx, x + 1, y + h - 15, w - 2, 1, PAL.ui.badDark);
     centred(ctx, fitText('CONTESTED', w - 2), x + w / 2, y + h - 11, PAL.paper);
@@ -110,7 +120,7 @@ function drawSheet(ctx: Ctx, sh: Sheet, x: number, y: number): void {
 }
 
 /** A pile: the sheets beneath peek out above the top one, so a stranger's tab colour shows. */
-function drawPile(ctx: Ctx, sheets: readonly Sheet[], x: number, y: number, lift: number): void {
+function drawPile(ctx: Ctx, sheets: readonly Sheet[], x: number, y: number, lift: number, stamp: boolean): void {
   x = Math.round(x);
   y = Math.round(y);
   fill(ctx, x + 2 + lift, y + 3 + lift, SHEET_W, SHEET_H, 'rgba(23,18,14,.4)');
@@ -119,10 +129,10 @@ function drawPile(ctx: Ctx, sheets: readonly Sheet[], x: number, y: number, lift
   under.forEach((sh, i) => {
     const off = (under.length - i) * 5;
     const c = sw(sh.tab);
-    panel(ctx, { x, y: y - off, w: SHEET_W, h: 8 }, sh.contested ? PAL.ui.bad : c.fill, { border: INK });
+    panel(ctx, { x, y: y - off, w: SHEET_W, h: 8 }, sh.contested && !stamp ? PAL.ui.bad : c.fill, { border: INK });
   });
   const top = sheets[n - 1];
-  if (top) drawSheet(ctx, top, x, y);
+  if (top) drawSheet(ctx, top, x, y, stamp);
   if (n > 1) {
     const t = String(n);
     const bw = textWidth(t) * 2 + 6;
@@ -293,10 +303,9 @@ export function createEnblocView(host: ViewHost): MinigameView<EnblocState, Enbl
     const r = LAYOUT.chair;
     dashed(ctx, r, hover ? PAL.marker[2] : want ? PAL.marker[1] : PAL.paper);
     const label = 'TO THE CHAIR';
-    const lw = textWidth(label) + 8;
-    const lx = Math.round(r.x + (r.w - lw) / 2);
-    panel(ctx, { x: lx, y: r.y + 3, w: lw, h: 12 }, hover ? PAL.marker[1] : PAL.ui.chip, { border: INK });
-    drawText(ctx, label, lx + 4, r.y + 5, hover ? INK : PAL.paper);
+    const lr = LAYOUT.chairLabel;
+    panel(ctx, lr, hover ? PAL.marker[1] : PAL.ui.chip, { border: INK });
+    centred(ctx, label, lr.x + lr.w / 2, lr.y + 2, hover ? INK : PAL.paper);
   }
 
   function drawDebate(ctx: Ctx, s: Readonly<EnblocState>, hover: boolean): void {
@@ -321,15 +330,13 @@ export function createEnblocView(host: ViewHost): MinigameView<EnblocState, Enbl
     const lw = textWidth(label) + 8;
     panel(ctx, { x: r.x + r.w - lw, y: r.y + r.h - 13, w: lw, h: 13 }, PAL.ui.chip, { border: INK, hi: PAL.ui.chipHi });
     drawText(ctx, label, r.x + r.w - lw + 4, r.y + r.h - 10, PAL.paper);
-    const n = Math.min(4, s.stack.length);
+    const n = Math.min(4, s.stack.length + s.later.length);
     for (let k = 0; k < n; k++) panel(ctx, { x: r.x + 6 + k, y: r.y + 14 - k * 3, w: 40, h: 9 }, PAL.paper, { border: INK });
   }
 
   /** The one pinned instruction line, per wave. */
   function guideLine(ctx: Ctx, s: Readonly<EnblocState>): void {
-    // wave 1 has two steps: bundle, then send up (once a bundle is on the desk)
-    const bundled = s.wave === 0 && s.piles.some((p) => p.sheets.length > 1);
-    const text = fitText(bundled ? FIRST_SEND : (WAVES[s.wave] as (typeof WAVES)[number]).line, STAGE_W - 12);
+    const text = fitText(guideText(s), STAGE_W - 12);
     const w = textWidth(text) + 10;
     const x = Math.round((STAGE_W - w) / 2);
     panel(ctx, { x, y: 1, w, h: 15 }, PAL.ui.chip, { border: INK, hi: PAL.ui.chipHi });
@@ -360,6 +367,7 @@ export function createEnblocView(host: ViewHost): MinigameView<EnblocState, Enbl
       const held = pileById(s, s.held);
       const hover = held ? releaseTarget(s, { x: s.hx, y: s.hy }, s.ptr) : null;
       const reduce = host.settings.reduceMotion;
+      const stamp = (WAVES[s.wave] as (typeof WAVES)[number]).stamp;
       // Calm: one cue at most. The ghost hand plays the first move until the first useful drop;
       // after 6 s with no useful drop, a slow outline marks the pile to move next (static under
       // reduce motion).
@@ -373,7 +381,7 @@ export function createEnblocView(host: ViewHost): MinigameView<EnblocState, Enbl
       for (const p of s.piles) {
         if (p.id === s.held) continue;
         const at = pilePos(p, tk);
-        drawPile(ctx, p.sheets, at.x, at.y, 0);
+        drawPile(ctx, p.sheets, at.x, at.y, 0, stamp);
         if (hover?.kind === 'pile' && hover.id === p.id) outline(ctx, slotRect(p.slot), PAL.marker[2], 2);
       }
       // a passed bundle flies up to the Chair (a debated sheet simply joins the tray's pile)
@@ -381,9 +389,9 @@ export function createEnblocView(host: ViewHost): MinigameView<EnblocState, Enbl
       if (ev && ev.kind === 'pass' && tk - ev.tick < 12) {
         const k = (tk - ev.tick) / 12;
         const to = centre(LAYOUT.chair);
-        drawPile(ctx, ev.sheets, ev.x + (to.x - SHEET_W / 2 - ev.x) * k, ev.y + (to.y - SHEET_H / 2 - ev.y) * k, 0);
+        drawPile(ctx, ev.sheets, ev.x + (to.x - SHEET_W / 2 - ev.x) * k, ev.y + (to.y - SHEET_H / 2 - ev.y) * k, 0, stamp);
       }
-      if (held) drawPile(ctx, held.sheets, s.hx, s.hy, 3);
+      if (held) drawPile(ctx, held.sheets, s.hx, s.hy, 3, stamp);
       if (move && settled && (!s.firstDone || stuck)) {
         const from = pileById(s, move.from);
         if (from) {
