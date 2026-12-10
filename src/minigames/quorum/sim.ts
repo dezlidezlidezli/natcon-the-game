@@ -72,9 +72,13 @@ export const STEWARD_ROWS = [172, 226] as const;
 export const STEWARD_BEAT = { x0: 58, x1: 122 } as const;
 const STEWARD_SPEED = 9;
 export const STEWARD_R = 12;
-const STEWARD_COOL = 4 * STEP_HZ;
+export const STEWARD_COOL = 4 * STEP_HZ;
 /** Your line inside a steward's zone this long (the warning ring) sends the last two back. */
 export const STEWARD_WARN = 1 * STEP_HZ;
+/** The round's first catch is slower and plainer (2 s of warning), so the rule is seen before it bites. */
+export const STEWARD_WARN_FIRST = 2 * STEP_HZ;
+/** The warning a steward gives now (the first catch of a round is the slow one). */
+export const stewardWarn = (s: Readonly<QuorumState>): number => (s.caught === 0 ? STEWARD_WARN_FIRST : STEWARD_WARN);
 /** The doors glow this long before someone walks back in. */
 export const RETURN_TELL = Math.round(1.5 * STEP_HZ);
 /** Stick dead zone (a resting thumb must not creep you into a wall). */
@@ -143,6 +147,8 @@ export interface QuorumState {
   lastBack: number;
   /** Followers sent back by stewards / drifted off (the result names the cause). */
   stewardLost: number;
+  /** Steward catches this round (the first one warns longer). */
+  caught: number;
   drifted: number;
   /** Ticks you have stood about with a line. */
   still: number;
@@ -246,6 +252,7 @@ function init(ctx: MinigameContext): QuorumState {
     returnAt: -1,
     lastBack: -999,
     stewardLost: 0,
+    caught: 0,
     drifted: 0,
     still: 0,
     stick: { x: 0, y: 0, on: false },
@@ -314,8 +321,12 @@ export function confine(_ox: number, oy: number, nx: number, ny: number, maxY: n
   let x = clamp(nx, ROOM.left, ROOM.right);
   let y = clamp(ny, ROOM.wallY + 4, maxY);
   if (y < ROOM.wallY + WALL_PAD && Math.abs(x - ROOM.doorX) > DOOR_IN) {
-    if (oy < ROOM.wallY + WALL_PAD) x = clamp(x, ROOM.doorX - DOOR_IN, ROOM.doorX + DOOR_IN);
-    else y = ROOM.wallY + WALL_PAD;
+    if (oy < ROOM.wallY + WALL_PAD) {
+      // In the doorway nook, pushing sideways slides you back out into the room (never a dead stop).
+      const cx = clamp(x, ROOM.doorX - DOOR_IN, ROOM.doorX + DOOR_IN);
+      y = Math.min(ROOM.wallY + WALL_PAD, Math.max(y, oy + Math.abs(x - cx)));
+      x = cx;
+    } else y = ROOM.wallY + WALL_PAD;
   }
   return { x, y };
 }
@@ -388,9 +399,10 @@ function moveDelegates(s: QuorumState, ctx: MinigameContext): void {
       w.warn = 0;
       continue;
     }
-    if (++w.warn < STEWARD_WARN) continue;
+    if (++w.warn < stewardWarn(s)) continue;
     w.warn = 0;
     w.cool = s.tick + STEWARD_COOL;
+    s.caught++;
     for (const d of cur.slice(-2)) {
       sendBack(d);
       s.stewardLost++;
@@ -521,8 +533,9 @@ export function ledNet(s: Readonly<QuorumState>): number {
 export function toGoText(s: Readonly<QuorumState>): string {
   const n = toGo(s);
   if (n === 0) return 'Done!';
-  // For a moment after someone comes back, say why the number went up.
-  return s.tick - s.lastBack < 2 * STEP_HZ ? `${n} more to go, +1 back` : `${n} more to go`;
+  const out = `Out ${Math.max(0, ledNet(s))}/${NEEDED}`;
+  // For a moment after someone comes back, say why the number went down.
+  return s.tick - s.lastBack < 2 * STEP_HZ ? `${out} +1 back` : out;
 }
 
 function hud(s: Readonly<QuorumState>): HudState {

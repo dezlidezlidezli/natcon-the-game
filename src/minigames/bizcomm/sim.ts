@@ -161,6 +161,10 @@ export const EMPTY_GAP_SECONDS = 0.5;
 /** A sheet joining others on the belt follows the last one by about this long. */
 export const FOLLOW_GAP_SECONDS = 1.0;
 const BIN_POINTS = 20;
+/** On a starred finish the card's score also counts the clock and the slips, so a careful round and a
+ * slip-heavy dash differ visibly (stars still come from sheets binned, slips and time as below). */
+export const POINTS_PER_SECOND_LEFT = 3;
+export const POINTS_PER_SLIP = 40;
 /** [amended, carried, unanimous]: 6, 11 and all 14 red sheets binned. */
 export const GRADES: readonly [number, number, number] = [120, 220, 280];
 /** Most slips allowed for three stars. */
@@ -342,7 +346,7 @@ export const bizcommSim: MinigameSim<BizcommState, BizcommInput> = {
   done: (s) => s.finished,
 
   result(s) {
-    const score = Math.max(0, Math.round(s.score));
+    const score = finalScore(s);
     const outBySlips = s.over === 'slips';
     const grade = gradeOf(s);
     const copy = MINIGAMES.bizcomm;
@@ -350,19 +354,21 @@ export const bizcommSim: MinigameSim<BizcommState, BizcommInput> = {
     if (outBySlips) quip = endedBy(s);
     else if (grade === 'lapsed') quip = whyLost(s) || copy.lose[6];
     else if (grade === 'unanimous' && s.slips === 0) quip = copy.win[3];
-    else if (s.binned === s.totalTheirs && s.slips === 0) quip = 'All binned, no slips. Be brisker for the third star.';
+    else if (s.binned === s.totalTheirs && s.slips === 0) quip = 'All binned with no slips. Now be brisker for three.';
     else if (grade === 'amended') quip = copy.win[4];
-    else quip = copy.win[1];
+    // Two lines like every other card quip, so the card keeps one height.
+    else quip = copy.win[7];
     return {
       score,
       grade,
       // "Ruled out of order" only for a starless loss; any starred result keeps the normal success label.
       gradeLabel: outBySlips && grade === 'lapsed' ? copy.jokeGrade : undefined,
       quip,
+      // Always three rows (a steady card): what you binned and slipped, the clock, the next star.
       stats: [
-        { label: 'Binned', value: `${s.binned} / ${s.totalTheirs}` },
-        { label: 'Slips', value: String(s.slips) },
+        { label: 'Binned', value: `${s.binned}/${s.totalTheirs}, ${s.slips === 0 ? 'no slips' : s.slips === 1 ? '1 slip' : `${s.slips} slips`}` },
         { label: 'Time left', value: clockText(timeLeftTicks(s) / STEP_HZ) },
+        { label: 'Next star', value: nextStar(s) },
       ],
       moments: [...s.moments],
     };
@@ -370,6 +376,33 @@ export const bizcommSim: MinigameSim<BizcommState, BizcommInput> = {
 };
 
 // ------------------------------------------------------------------ step helpers
+
+/**
+ * The card's score: 20 a sheet binned; on a starred round not ended by slips, +3 a second left and
+ * -40 a slip (never below 0).
+ */
+export function finalScore(s: Readonly<BizcommState>): number {
+  const base = Math.max(0, Math.round(s.score));
+  if (s.over === 'slips' || gradeOf(s) === 'lapsed') return base;
+  const secs = Math.floor(timeLeftTicks(s) / STEP_HZ);
+  return Math.max(0, base + secs * POINTS_PER_SECOND_LEFT - s.slips * POINTS_PER_SLIP);
+}
+
+/** What the next star needs, in a few words ("All earned" at three stars, so the card never changes height). */
+export function nextStar(s: Readonly<BizcommState>): string {
+  const g = gradeOf(s);
+  if (g === 'unanimous') return 'All earned';
+  if (s.over === 'slips') return `Under ${MAX_SLIPS} slips`;
+  const binPts = (n: number): number => Math.ceil(n / BIN_POINTS);
+  if (g === 'lapsed') return `Bin ${binPts(GRADES[0])}`;
+  if (g === 'amended') return `Bin ${binPts(GRADES[1])}`;
+  if (s.binned < s.totalTheirs) return `All ${s.totalTheirs} binned`;
+  const need: string[] = [];
+  if (s.slips > TOP_MAX_SLIPS) need.push('no slips');
+  if (timeLeftTicks(s) < sec(s, BRISK_LEFT_SECONDS)) need.push(`${Math.round(BRISK_LEFT_SECONDS * s.k)} s left`);
+  const t = need.join(', ');
+  return t.charAt(0).toUpperCase() + t.slice(1);
+}
 
 const clockText = (secs: number): string => {
   const n = Math.floor(secs);

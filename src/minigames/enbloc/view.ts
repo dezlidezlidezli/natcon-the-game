@@ -393,22 +393,34 @@ export function createEnblocView(host: ViewHost): MinigameView<EnblocState, Enbl
       const move = !held && !s.finished && s.piles.length ? bestMove(s) : null;
       const settled = s.piles.every((p) => tk - p.landTick >= 10);
       const stuck = s.firstDone && tk - s.lastGoodTick > 6 * STEP_HZ;
+      // A passed bundle flies up to the Chair's table, shrinking as it goes, under the guide line and
+      // the Chair's label so they (and the "+n en bloc" popup) stay readable (a debated sheet simply
+      // joins the tray's pile).
+      const ev = s.last;
+      if (ev && ev.kind === 'pass' && tk - ev.tick < 12) {
+        const k = (tk - ev.tick) / 12;
+        const to = { x: LAYOUT.chairPopup.x, y: LAYOUT.chair.y + LAYOUT.chair.h - 8 };
+        const sc = 1 - 0.65 * k;
+        const cx = ev.x + SHEET_W / 2 + (to.x - ev.x - SHEET_W / 2) * k;
+        const cy = ev.y + SHEET_H / 2 + (to.y - ev.y - SHEET_H / 2) * k;
+        ctx.save();
+        ctx.translate(Math.round(cx), Math.round(cy));
+        ctx.scale(sc, sc);
+        drawPile(ctx, ev.sheets, -SHEET_W / 2, -SHEET_H / 2, 0, stamp);
+        ctx.restore();
+      }
       guideLine(ctx, s);
       drawChair(ctx, hover?.kind === 'chair', !!held);
       drawDebate(ctx, s, hover?.kind === 'debate', t);
       drawStack(ctx, s);
-      for (const p of s.piles) {
+      // Settled piles first, then any still sliding into place (a send-back or a new sheet), so a
+      // pile on the move is never hidden under a settled one.
+      const sliding = (p: Readonly<Pile>): boolean => tk - p.landTick < 10;
+      for (const p of [...s.piles.filter((q) => !sliding(q)), ...s.piles.filter(sliding)]) {
         if (p.id === s.held) continue;
         const at = pilePos(p, tk);
         drawPile(ctx, p.sheets, at.x, at.y, 0, stamp);
         if (hover?.kind === 'pile' && hover.id === p.id) outline(ctx, slotRect(p.slot), PAL.marker[2], 2);
-      }
-      // a passed bundle flies up to the Chair (a debated sheet simply joins the tray's pile)
-      const ev = s.last;
-      if (ev && ev.kind === 'pass' && tk - ev.tick < 12) {
-        const k = (tk - ev.tick) / 12;
-        const to = centre(LAYOUT.chair);
-        drawPile(ctx, ev.sheets, ev.x + (to.x - SHEET_W / 2 - ev.x) * k, ev.y + (to.y - SHEET_H / 2 - ev.y) * k, 0, stamp);
       }
       if (held) drawPile(ctx, held.sheets, s.hx, s.hy, 3, stamp);
       if (move && settled && (!s.firstDone || stuck)) {

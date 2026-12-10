@@ -233,10 +233,10 @@ export function createBizcommView(host: ViewHost): MinigameView<BizcommState, Bi
     if (s.chair === 'tell') {
       // About to look: the head lifts (3D) and an amber "!" sits above it. No ring.
       // Beside the head (the instruction strip sits right above it), big enough to read.
-      const bx = hx - 36;
-      const by = Math.max(17, hy - 8);
-      panel(ctx, { x: bx, y: by, w: 16, h: 22 }, PAL.marker[1], { lo: PAL.marker[2] });
-      drawText(ctx, '!', bx + 8 - textWidth('!'), by + 3, INK, { scale: 2 });
+      const bx = Math.max(2, hx - 46);
+      const by = Math.max(17, hy - 12);
+      panel(ctx, { x: bx, y: by, w: 24, h: 32 }, PAL.marker[1], { lo: PAL.marker[2], border: INK });
+      drawText(ctx, '!', bx + 12 - Math.ceil((textWidth('!') * 3) / 2), by + 5, INK, { scale: 3 });
     } else if (s.chair === 'look') {
       for (const ex of [hx - 11, hx + 2]) {
         panel(ctx, { x: ex, y: hy + 4, w: 10, h: 10 }, PAL.paper, { lo: INK });

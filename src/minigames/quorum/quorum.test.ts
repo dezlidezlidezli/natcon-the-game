@@ -4,7 +4,7 @@ import { FACTION_IDS } from '../../sim/ids';
 import { createRng } from '../../sim/rng';
 import type { Bot } from '../../sim/minigame';
 import {
-  DAWDLE, RETURN_TELL, STEWARD_WARN, DOOR_IN, DOOR_PT, KEEP, NEEDED, PEEL_TICKS, ticksLeft, PEOPLE, RETURN_FIRST, RETURN_SPOT, ROOM, WALL_PAD, followers, nearestFree, peopleIn, quorumSim, toGo,
+  DAWDLE, RETURN_TELL, STEWARD_WARN, STEWARD_WARN_FIRST, DOOR_IN, DOOR_PT, KEEP, NEEDED, PEEL_TICKS, ticksLeft, PEOPLE, RETURN_FIRST, RETURN_SPOT, ROOM, WALL_PAD, followers, nearestFree, peopleIn, quorumSim, toGo,
   type QuorumInput, type QuorumState,
 } from './sim';
 import { bots, makeHuman } from './bots';
@@ -118,8 +118,9 @@ describe('quorum sim', () => {
     st.me.x = w.x;
     st.me.y = w.y + 4;
     w.dir = 0 as never;
-    // A 1 s warning first: nothing lost yet, and the steward is warning.
-    for (let i = 0; i < STEWARD_WARN - 1; i++) quorumSim.step(st, [], ctx);
+    // The round's first catch warns for 2 s (later ones 1 s): nothing lost yet, and the steward is warning.
+    expect(STEWARD_WARN_FIRST).toBeGreaterThan(STEWARD_WARN);
+    for (let i = 0; i < STEWARD_WARN_FIRST - 1; i++) quorumSim.step(st, [], ctx);
     expect(followers(st)).toBe(3);
     expect(w.warn).toBeGreaterThan(0);
     quorumSim.step(st, [], ctx);

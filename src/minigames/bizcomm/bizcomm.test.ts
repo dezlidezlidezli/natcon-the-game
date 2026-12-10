@@ -198,6 +198,18 @@ describe('bizcomm sim', () => {
     for (const row of r.stats ?? []) expect(row.label.length).toBeLessThanOrEqual(10);
   });
 
+  it('the score counts slips and time left; the card always says what the next star needs', () => {
+    const s = runHeadless(bizcommSim, { seed: 2, bot: bots.win }).state;
+    expect(s.binned).toBe(s.totalTheirs);
+    const clean = bizcommSim.result({ ...s, slips: 0, seen: 0 });
+    const slipped = bizcommSim.result({ ...s, slips: 2, seen: 2 });
+    const slower = bizcommSim.result({ ...s, slips: 0, seen: 0, tick: s.tick + 10 * 60 });
+    expect(slipped.score).toBeLessThan(clean.score);
+    expect(slower.score).toBeLessThan(clean.score);
+    expect(slipped.stats?.find((r) => r.label === 'Next star')?.value).toMatch(/^No slips/);
+    for (const r of [clean, slipped, slower]) expect(r.stats?.length).toBe(3);
+  });
+
   it('survives random input on many seeds', () => {
     for (let seed = 100; seed < 130; seed++) {
       const run = runHeadless(bizcommSim, { seed, bot: bots.chaos });

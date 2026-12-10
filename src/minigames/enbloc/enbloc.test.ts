@@ -154,7 +154,9 @@ describe('enbloc sim', () => {
     expect(before - (enblocSim.hud(s).timeLeft as number)).toBeCloseTo(SENDBACK_SECONDS + 1 / STEP_HZ, 2);
     expect(s.piles.length).toBe(n + 1);
     expect(s.piles.every(cleanPile)).toBe(true);
-    expect(enblocSim.result(s).stats).toEqual([{ label: 'Motions passed', value: '0' }, { label: 'Sent back', value: '1' }]);
+    // The card's third row says what the next star needs.
+    expect(enblocSim.result(s).stats?.slice(0, 2)).toEqual([{ label: 'Motions passed', value: '0' }, { label: 'Sent back', value: '1' }]);
+    expect(enblocSim.result(s).stats?.[2]?.label).toBe('Next star');
   });
 
   it('is soft-lock free: every state with sheets on the desk has a useful move', () => {
@@ -233,7 +235,7 @@ describe('enbloc sim', () => {
   });
   it('popups have their own lane, clear of every fixed label (stage px, same at 320/375/390)', () => {
     // the host draws a popup's text from 24 px above its point (as it rises) down to 1 px above
-    const texts = ['+9 en bloc', 'Passed', 'Mixed colours', 'Contested inside', 'Debate it', 'On its own', 'Not contested', 'To debate'];
+    const texts = ['+9 en bloc', 'Passed', 'Mixed colours', 'Contested inside', 'Debate it', 'On its own', 'Not contested', 'Not contested: no C', 'Not marked CONTESTED', 'To debate'];
     const labels = [LAYOUT.guideLabel, LAYOUT.chairLabel, LAYOUT.debateLabels];
     const hit = (a: { x: number; y: number; w: number; h: number }, b: typeof a) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
     for (const pt of [LAYOUT.chairPopup, LAYOUT.debatePopup]) {

@@ -19,7 +19,9 @@ import {
   LowResPipeline, OUTLINE, TEX, blobShadow, box, col, decalTex, doorMarker, groundPlane, hex, makeCharacter, propId, proud, px, signBoard,
   step, worldTex, rect, type Character,
 } from '../../view/render';
-import { DOOR_PT, FOLLOW_R, PEEL_TICKS, ROOM, STEWARD_R, STEWARD_WARN, followers, nextTarget, showDemo, type Delegate, type QuorumInput, type QuorumState } from './sim';
+import {
+  DOOR_PT, FOLLOW_R, PEEL_TICKS, ROOM, STEWARD_COOL, STEWARD_R, followers, nearestFree, nextTarget, showDemo, stewardWarn, type Delegate, type QuorumInput, type QuorumState,
+} from './sim';
 
 // ---------------------------------------------------------------- camera and mapping
 
@@ -88,6 +90,12 @@ const HAND = [
 ];
 const ARROW_DOWN = ['#########', '#ooooooo#', '.#ooooo#.', '..#ooo#..', '...#o#...', '....#....'];
 const ARROW_UP = ['....#....', '...#o#...', '..#ooo#..', '.#ooooo#.', '#ooooooo#', '#########'];
+/** The steward's whistle (shown while they warn and when they send people back). */
+const WHISTLE = ['..####.....', '.#oooo#....', '#oo##oo####', '#o#..#ooooo#', '#oo##oo####', '.#oooo#....', '..####.....'];
+/** Why a leaver walked back in: said in their bubble (picked per return, view only). */
+const BACK_WHY = ['Forgot my lanyard', 'Is there a vote?', 'Left my bag!', 'Free coffee in here?', 'Wrong door, sorry'];
+/** Seconds the steward's "Back inside!" beat stays up after a catch. */
+const CATCH_BEAT = 1.6;
 
 export function createQuorumView(host: ViewHost): MinigameView<QuorumState, QuorumInput> {
   const mapCam = makeCam();
@@ -292,8 +300,15 @@ export function createQuorumView(host: ViewHost): MinigameView<QuorumState, Quor
     }),
   );
   const zoneMat = own(new THREE.MeshBasicMaterial({ map: zoneTex, alphaTest: 0.5, fog: false, depthWrite: false }));
+  const capM = col(PAL.vest[1]);
   const stewards = [0, 1].map((i) => {
-    const ch = makeCharacter({ kind: 'secretariat', seed: host.seed * 13 + i * 5, tag: null, pose: 'idle', mouth: 'flat' });
+    // Bigger than a delegate, in a hi-vis vest and cap: plainly not someone to collect.
+    const ch = makeCharacter({ kind: 'secretariat', seed: host.seed * 13 + i * 5, tag: null, pose: 'idle', mouth: 'flat', scale: 1.5 });
+    const capGroup = new THREE.Group();
+    box(0.74, 0.16, 0.7, capM, 0, 0.38, 0, capGroup);
+    box(0.58, 0.07, 0.34, capM, 0, 0.32, 0.46, capGroup);
+    ch.head.add(capGroup);
+    LowResPipeline.mark(capGroup, ch.id, OUTLINE.character);
     scene.add(ch.root);
     const zone = new THREE.Mesh(ringGeo, zoneMat);
     zone.rotation.x = -Math.PI / 2;
@@ -326,12 +341,47 @@ export function createQuorumView(host: ViewHost): MinigameView<QuorumState, Quor
   const seatIcon = sprite(['.#######.', '.#ooooo#.', '.#ooooo#.', '.#ooooo#.', '#########', '#ooooooo#', '#########', '.#.....#.', '.#.....#.'], { '#': INK, o: PAL.paper });
   const arrowDown = sprite(ARROW_DOWN, { '#': INK, o: PAL.marker[2] });
   const arrowUp = sprite(ARROW_UP, { '#': INK, o: PAL.marker[2] });
+  const whistle = sprite(WHISTLE, { '#': INK, o: PAL.vest[1] });
   const anchorV = new THREE.Vector3();
   let now = 0;
   let lastPopup = -9;
   let lastMeX = 90;
   let lastMeY = 140;
-  let shownBack = false;
+
+  /**
+   * A speech bubble centred on cx with its tail pointing down at (cx, y + 13), kept on the stage and
+   * clear of the YOU tag (`avoid`).
+   */
+  function bubble(ctx: Ctx, text: string, cx: number, y: number, o: { fill?: string; fg?: string; avoid?: { x: number; y: number; w: number; h: number }; icon?: HTMLCanvasElement } = {}): void {
+    const iw = o.icon ? o.icon.width + 3 : 0;
+    const w = textWidth(text) + 8 + iw;
+    const x = Math.max(2, Math.min(STAGE_W - w - 2, Math.round(cx - w / 2)));
+    let by = Math.max(22, Math.min(STAGE_H - 16, y));
+    const a = o.avoid;
+    if (a && x < a.x + a.w + 2 && x + w > a.x - 2 && by < a.y + a.h + 2 && by + 13 > a.y - 2) by = a.y - 16 >= 22 ? a.y - 16 : a.y + a.h + 3;
+    const fillC = o.fill ?? PAL.paper;
+    panel(ctx, { x, y: by, w, h: 13 }, fillC, { border: INK });
+    if (o.icon) drawSprite(ctx, o.icon, x + 4, by + 3);
+    drawText(ctx, text, x + 4 + iw, by + 3, o.fg ?? INK);
+    // Tail towards the speaker (only when the bubble sits above them).
+    const tx = Math.max(x + 3, Math.min(x + w - 6, Math.round(cx) - 2));
+    if (by <= y) {
+      ctx.fillStyle = INK;
+      ctx.fillRect(tx, by + 13, 5, 1);
+      ctx.fillRect(tx + 1, by + 14, 3, 1);
+      ctx.fillRect(tx + 2, by + 15, 1, 1);
+      ctx.fillStyle = fillC;
+      ctx.fillRect(tx + 1, by + 12, 3, 1);
+      ctx.fillRect(tx + 2, by + 13, 1, 1);
+    }
+  }
+  /** A hint line in a dark band low on the stage. */
+  function hintLine(ctx: Ctx, text: string, y: number): void {
+    const w = textWidth(text) + 10;
+    const x = Math.floor((STAGE_W - w) / 2);
+    panel(ctx, { x, y, w, h: 14 }, PAL.ui.chip, { border: INK });
+    drawText(ctx, text, x + 5, y + 4, PAL.paper);
+  }
 
   /** The pinned guide line (the one counter, "n more to go", is the HUD status chip). */
   function drawGauge(ctx: Ctx): void {
@@ -354,7 +404,6 @@ export function createQuorumView(host: ViewHost): MinigameView<QuorumState, Quor
       now = t;
       if (builtFor !== s || dels.length !== s.dels.length) {
         buildDelegates(s);
-        shownBack = s.returns > 0;
       }
       lastMeX = s.me.x;
       lastMeY = s.me.y;
@@ -468,10 +517,10 @@ export function createQuorumView(host: ViewHost): MinigameView<QuorumState, Quor
         dels[d.id]?.ch.anchor.getWorldPosition(anchorV);
         const p = toStage(anchorV);
         const dy = Math.max(YOU_MIN_Y - 6, p.y - 6);
-        // In a steward's zone: the last follower's dot turns amber, and a ring shrinks over 1 s.
-        const warn = d.slot === nf - 1 ? Math.max(0, ...s.stewards.map((w) => w.warn)) : 0;
+        // In a steward's zone: the last two followers' dots turn amber, and a ring shrinks over them.
+        const warn = d.slot >= nf - 2 ? Math.max(0, ...s.stewards.map((w) => w.warn)) : 0;
         if (warn > 0) {
-          const r = Math.round(4 + 10 * (1 - warn / STEWARD_WARN));
+          const r = Math.round(4 + 10 * (1 - warn / stewardWarn(s)));
           ctx.fillStyle = PAL.marker[2];
           for (let a = 0; a < 48; a++) {
             const ang = (a / 48) * Math.PI * 2;
@@ -494,38 +543,73 @@ export function createQuorumView(host: ViewHost): MinigameView<QuorumState, Quor
         if (hitsYou(p.x - 4, iy, 9, 10)) continue;
         drawSprite(ctx, seatIcon, p.x - 4, iy);
       }
-      // A returner pausing just inside the doors: a small "?" (walk past to collect them again).
+      const bob = Math.floor(t * 3) % 2;
+      // Someone is about to walk back in (the doors glow): an arrow pointing in through the doorway.
+      const walkingIn = s.dels.some((d) => d.st === 'back' && d.pause === 0);
+      const everCollected = s.exits > 0 || leading || s.stewardLost + s.drifted > 0;
+      const teach = !s.started ? 'walk' : !everCollected ? 'collect' : null;
+      const hint = teach !== null || showDemo(s);
+      // The doors are always marked while you lead a line, when stuck, and while someone walks back
+      // in (drawn first, so the bubbles sit on top of it).
+      if (s.returnAt >= 0 || walkingIn || leading || (hint && teach === null)) drawSprite(ctx, arrowDown, ROOM.doorX - 9, ROOM.wallY - 15 + bob * 2, { scale: 2 });
+      if (s.returnAt >= 0) bubble(ctx, 'Someone is coming back!', ROOM.doorX, ROOM.wallY - 2, { fill: PAL.marker[2], avoid: you });
+      // A returner says why they came back (walk past to collect them again).
       for (const d of s.dels) {
         if (d.st !== 'back') continue;
         dels[d.id]?.ch.anchor.getWorldPosition(anchorV);
         const p = toStage(anchorV);
-        const qw = textWidth('?') + 8;
-        // Beside the head (clear of the hint arrow, which sits above heads).
-        const qy = Math.max(YOU_MIN_Y - 4, p.y - 8);
-        let qx = p.x + 7;
-        if (hitsYou(qx, qy, qw, 13)) qx = you.x + you.w + 3 + qw <= STAGE_W - 2 ? you.x + you.w + 3 : you.x - qw - 3;
-        chip(ctx, qx, qy, '?', { fill: PAL.paper, fg: INK });
+        const why = BACK_WHY[(d.id + Math.floor(d.at / 7)) % BACK_WHY.length] as string;
+        bubble(ctx, why, p.x, Math.max(YOU_MIN_Y - 4, p.y - 18), { avoid: you });
       }
 
-      // The hint (only when stuck): a still arrow over who to fetch, or over the doors.
-      const hint = showDemo(s);
+      // Stewards: while your line is close they warn ("Keep clear!"), while it is in their zone the
+      // whistle blows, and a catch gets a clear beat: "Back inside!" (the two walk back to their seats).
+      s.stewards.forEach((w, i) => {
+        const v = stewards[i];
+        if (!v) return;
+        v.ch.anchor.getWorldPosition(anchorV);
+        const p = toStage(anchorV);
+        const since = (s.tick - (w.cool - STEWARD_COOL)) / 60;
+        if (w.cool > s.tick && since < CATCH_BEAT) {
+          bubble(ctx, 'Back inside!', p.x, p.y - 16, { fill: PAL.vest[1], icon: whistle, avoid: you });
+          return;
+        }
+        if (w.warn > 0) {
+          // The warning ring shrinks over the steward as the catch closes in.
+          const k = w.warn / stewardWarn(s);
+          bubble(ctx, s.caught === 0 ? 'Hey! Not past me!' : 'Hey!', p.x, p.y - 16, { fill: PAL.vest[1], icon: whistle, avoid: you });
+          const r = Math.round(6 + 12 * (1 - k));
+          ctx.fillStyle = PAL.marker[0];
+          const sp = toStage(v.ch.root.getWorldPosition(anchorV));
+          for (let a = 0; a < 64; a++) {
+            const ang = (a / 64) * Math.PI * 2;
+            ctx.fillRect(Math.round(sp.x + Math.cos(ang) * r), Math.round(sp.y - 4 + Math.sin(ang) * r * 0.6), 1, 1);
+          }
+          return;
+        }
+        // Before the first catch of the round: a calm label while your line comes near.
+        if (s.caught === 0 && leading && w.cool <= s.tick) {
+          const near = [s.me, ...s.dels.filter((d) => d.st === 'follow')].some((q) => Math.hypot(q.x - w.x, q.y - w.y) < STEWARD_R + 24);
+          if (near) bubble(ctx, 'Steward: keep clear', p.x, p.y - 16, { fill: PAL.vest[1], avoid: you });
+        }
+      });
+
+      // Teaching, centred low: how to walk (until you first move), then how to collect (until your
+      // first pickup), with an arrow over who to fetch. Later, only when stuck (5 s, no progress).
       if (hint) {
-        const target = nextTarget(s);
+        const target = teach === 'collect' ? nearestFree(s) : nextTarget(s);
         if (target && !leading) {
           dels[target.id]?.ch.anchor.getWorldPosition(anchorV);
           const p = toStage(anchorV);
-          drawSprite(ctx, arrowDown, p.x - 9, Math.max(40, p.y - 14), { scale: 2 });
-        } else {
-          drawSprite(ctx, arrowDown, ROOM.doorX - 9, ROOM.wallY - 12, { scale: 2 });
+          drawSprite(ctx, arrowDown, p.x - 9, Math.max(40, p.y - 14) - bob * 2, { scale: 2 });
         }
       }
 
-      // Ghost hand: at the start and when stuck, hidden while a finger is down. It leans the way to go.
-      if (hint && !s.stick.on) {
+      // Ghost hand, centred low: at the start and when stuck, hidden while a finger is down. It leans the way to go.
+      if (hint && !s.stick.on && teach !== 'collect') {
         const cyc = (t % 2) / 2;
-        const pref = host.settings.leftHand ? 38 : 142;
-        const bx = Math.abs(s.me.x - pref) < 44 && s.me.y > 200 ? 180 - pref : pref;
-        const by = 244;
+        const bx = 90;
+        const by = 226;
         const target = nextTarget(s);
         const goal = target && !leading ? { x: target.x, y: target.y } : DOOR_PT;
         const gl = Math.hypot(goal.x - s.me.x, goal.y - s.me.y) || 1;
@@ -541,6 +625,9 @@ export function createQuorumView(host: ViewHost): MinigameView<QuorumState, Quor
         for (let yy = -7; yy <= 7; yy++) for (let xx = -7; xx <= 7; xx++) if (xx * xx + yy * yy <= 49) ctx.fillRect(kx + xx, ky + yy, 1, 1);
         drawSprite(ctx, hand, kx - 4, ky + 2);
       }
+      if (teach === 'walk') hintLine(ctx, 'Drag anywhere to walk', 256);
+      // Above the thumb (a finger is down by now, and its stick would cover a lower line).
+      else if (teach === 'collect') hintLine(ctx, 'Walk into delegates to collect them', 232);
 
       // You: the YOU tag (with your line's size) is always shown, drawn last so it is on top,
       // kept below the doors' sign.
@@ -565,11 +652,6 @@ export function createQuorumView(host: ViewHost): MinigameView<QuorumState, Quor
         // No text: the chair icon over the two walking back says it.
         k.haptic('light');
         void data;
-      } else if (name === 'incoming' && !shownBack) {
-        // Once per round: after that the returner's walk and "?" say it.
-        shownBack = true;
-        lastPopup = -9;
-        pop('Some come back.', 'info');
       }
     },
 

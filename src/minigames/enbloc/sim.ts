@@ -426,7 +426,9 @@ function release(s: EnblocState, finger: Pt, ctx: MinigameContext): void {
   if (target.kind === 'debate') {
     const at = LAYOUT.debatePopup;
     if (!contestedSingle(p)) {
-      sendBack(s, p, x, y, p.sheets.some((sh) => sh.contested) ? 'On its own' : 'Not contested', ctx, at);
+      // Say why in a few words: what makes a sheet contested (the band in wave 2, the red C later).
+      const why = p.sheets.some((sh) => sh.contested) ? 'On its own' : (WAVES[s.wave] as WaveRecipe).stamp ? 'Not contested: no C' : 'Not marked CONTESTED';
+      sendBack(s, p, x, y, why, ctx, at);
       return;
     }
     s.debated++;
@@ -565,6 +567,16 @@ export function starsFor(s: Readonly<EnblocState>): number {
   return s.passed >= Math.round(MIN_SHARE * ROUND_MOTIONS) ? 1 : 0;
 }
 const GRADES: readonly Grade[] = ['lapsed', 'amended', 'carried', 'unanimous'];
+
+/** What the next star needs, in a few words ("All earned" at three). */
+export function nextStar(s: Readonly<EnblocState>): string {
+  const stars = starsFor(s);
+  if (stars === 3) return 'All earned';
+  if (stars === 2) return STAR3_MAX_SENDBACKS === 0 ? `No send-backs, ${STAR3_LEFT} s left` : `${STAR3_LEFT} s left`;
+  if (stars === 1 && s.cleared) return `At most ${STAR2_MAX_SENDBACKS} send-backs`;
+  if (stars === 1) return 'Clear all 4 waves';
+  return `Pass ${Math.round(MIN_SHARE * ROUND_MOTIONS)} motions`;
+}
 const QUIPS: readonly (readonly string[])[] = [
   ['Lapsed. The motions will keep till next year.', 'Out of time. The order paper wins this round.'],
   ['Carried, eventually. The Chair checked the clock twice.', 'Some passed. The rest are now a working group.'],
@@ -660,9 +672,11 @@ export const enblocSim: MinigameSim<EnblocState, EnblocInput> = {
       score: Math.max(0, Math.round(s.score)),
       grade: GRADES[stars] as Grade,
       quip: quips[s.quipIndex % quips.length] as string,
+      // Always three rows (a steady card), the last saying what the next star needs.
       stats: [
         { label: 'Motions passed', value: String(s.passed) },
         { label: 'Sent back', value: String(s.sendbacks) },
+        { label: 'Next star', value: nextStar(s) },
       ],
       moments: s.moments.slice(),
     };
