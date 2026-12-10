@@ -27,6 +27,12 @@ export class FadeBoxes {
   readonly boxes = { value: Array.from({ length: FADE_SLOTS }, () => new THREE.Vector4(1, 1, -1, -1)) };
   readonly tops = { value: new Array<number>(FADE_SLOTS).fill(-1) };
   readonly alphas = { value: new Array<number>(FADE_SLOTS).fill(1) };
+  /**
+   * The player's ellipse in render-target pixels (centre x, y, radius x, y; gl_FragCoord space).
+   * Faded (see-through) fragments inside it are dropped, so a faded roof or wall never washes the
+   * player out: the player shows solid through any faded occluder. Solid scenery is untouched.
+   */
+  readonly hole = { value: new THREE.Vector4(-1e4, -1e4, 1, 1) };
   private owner: (object | null)[] = new Array<object | null>(FADE_SLOTS).fill(null);
   private want = new Array<number>(FADE_SLOTS).fill(1);
   private last = 0;
@@ -80,7 +86,7 @@ export class FadeBoxes {
 
 const FADE_VERT_HEAD = 'varying vec3 vFadeW;\n';
 const FADE_VERT = '\nvFadeW = (modelMatrix * vec4(transformed, 1.0)).xyz;';
-const FADE_FRAG_HEAD = `uniform vec4 uFadeB[${FADE_SLOTS}]; uniform float uFadeY[${FADE_SLOTS}]; uniform float uFadeA[${FADE_SLOTS}]; varying vec3 vFadeW;\n`;
+const FADE_FRAG_HEAD = `uniform vec4 uFadeB[${FADE_SLOTS}]; uniform float uFadeY[${FADE_SLOTS}]; uniform float uFadeA[${FADE_SLOTS}]; uniform vec4 uFadeHole; varying vec3 vFadeW;\n`;
 // a top above 500 means "hide fully" (top - 1000); otherwise the box's opacity applies
 const FADE_FRAG = `
   float ncA = 1.0;
@@ -91,8 +97,13 @@ const FADE_FRAG = `
     if (full) top -= 1000.0;
     if (vFadeW.x > b.x && vFadeW.x < b.z && vFadeW.z > b.y && vFadeW.z < b.w && vFadeW.y < top) {
       if (full) { if (vFadeW.y > 0.1) discard; }
-      else ncA = min(ncA, uFadeA[i]);
+      else if (vFadeW.y > 0.15) ncA = min(ncA, uFadeA[i]);
     }
+  }
+  // (ground layers never fade: a faded path or apron showed as a pale ghost rectangle)
+  if (ncA < 0.999) {
+    vec2 hq = (gl_FragCoord.xy - uFadeHole.xy) / uFadeHole.zw;
+    if (dot(hq, hq) < 1.0) discard;
   }`;
 
 /** A clone of `m` that also screen-doors wherever a fade box is on (and, given an atlas, samples it). */
@@ -106,6 +117,7 @@ export function fadeable<M extends THREE.Material>(m: M, fade: FadeBoxes, atlas:
     sh.uniforms.uFadeB = fade.boxes;
     sh.uniforms.uFadeY = fade.tops;
     sh.uniforms.uFadeA = fade.alphas;
+    sh.uniforms.uFadeHole = fade.hole;
     let vs = FADE_VERT_HEAD + sh.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>' + FADE_VERT + (atlas ? ATLAS_VERT : ''));
     let fs = FADE_FRAG_HEAD + sh.fragmentShader.replace('void main() {', 'void main() {' + FADE_FRAG).replace('#include <opaque_fragment>', '#include <opaque_fragment>\n  gl_FragColor.a *= ncA;');
     if (atlas) {
@@ -117,7 +129,7 @@ export function fadeable<M extends THREE.Material>(m: M, fade: FadeBoxes, atlas:
     sh.vertexShader = vs;
     sh.fragmentShader = fs;
   };
-  c.customProgramCacheKey = () => (atlas ? 'hubfade3a' : 'hubfade3');
+  c.customProgramCacheKey = () => (atlas ? 'hubfade4a' : 'hubfade4');
   return c;
 }
 

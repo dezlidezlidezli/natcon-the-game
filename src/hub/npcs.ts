@@ -97,8 +97,20 @@ export function makeVoices(scene: THREE.Scene): Voice[] {
 }
 
 
-/** Step NPCs: wander, avoid each other and the player, keep door lanes clear. Returns the player push. */
-export function stepNpcs(npcs: Npc[], dt: number, rng: Rng, player: { x: number; z: number }, frozen: boolean): { x: number; z: number } {
+/** Out of door lanes and walls; if walls push it back into a lane, stay where it was. */
+function settle(p: { x: number; z: number }, n: { x: number; z: number }): { x: number; z: number } {
+  const o = outOfLanes(p.x, p.z);
+  let q = resolve(o.x, o.z, NPC_R);
+  if (inLane(q.x, q.z)) q = outOfLanes(q.x, q.z);
+  if (inLane(q.x, q.z) || isBlocked(q.x, q.z, NPC_R - 0.02)) return inLane(n.x, n.z) ? q : { x: n.x, z: n.z };
+  return q;
+}
+
+/**
+ * Step NPCs: wander, avoid each other and the player, keep door lanes (pads and their surrounds)
+ * clear. Returns the push on the player that leaves no NPC overlapping them.
+ */
+export function stepNpcs(npcs: Npc[], dt: number, rng: Rng, player: { x: number; z: number }, frozen: boolean, playerFixed = false): { x: number; z: number } {
   let pushX = 0;
   let pushZ = 0;
   for (const n of npcs) {
@@ -148,23 +160,48 @@ export function stepNpcs(npcs: Npc[], dt: number, rng: Rng, player: { x: number;
         p = { x: p.x + dx * k, z: p.z + dz * k };
       }
     }
-    // the player pushes NPCs aside and is held back a little
+    // the player pushes NPCs aside: they give way fully (play-test: a guard standing still beside
+    // a wall and a bin wedged the player in); only what walls and lanes leave goes back on the player
+    const min = NPC_R + BODY_R + 0.05;
     {
       const dx = p.x - player.x;
       const dz = p.z - player.z;
       const d = Math.hypot(dx, dz);
-      const min = NPC_R + BODY_R + 0.05;
       if (d < min) {
         const ux = d > 1e-4 ? dx / d : 1;
         const uz = d > 1e-4 ? dz / d : 0;
-        const over = min - d;
-        p = { x: p.x + ux * over * 0.6, z: p.z + uz * over * 0.6 };
-        pushX -= ux * over * 0.4;
-        pushZ -= uz * over * 0.4;
+        p = { x: p.x + ux * (min - d), z: p.z + uz * (min - d) };
       }
     }
-    p = outOfLanes(p.x, p.z);
-    p = resolve(p.x, p.z, NPC_R);
+    p = settle(p, n);
+    // blocked on the way to its spot (a lane or a wall in between): pick another spot
+    if ((vx || vz) && Math.hypot(p.x - n.x, p.z - n.z) < Math.hypot(vx, vz) * dt * 0.2) {
+      n.tx = n.x;
+      n.tz = n.z;
+    }
+    // Pinned by a wall or a lane: the NPC first slides sideways out of the way; whatever overlap
+    // is still left goes to the player (walls permitting), so an NPC is never drawn inside them.
+    const gap = (q: { x: number; z: number }): number => Math.hypot(player.x + pushX - q.x, player.z + pushZ - q.z);
+    if (gap(p) < min) {
+      const d = gap(p);
+      const ux = d > 1e-4 ? (p.x - player.x - pushX) / d : 1;
+      const uz = d > 1e-4 ? (p.z - player.z - pushZ) / d : 0;
+      const left = min - d;
+      let best = p;
+      for (const side of [1, -1]) {
+        const q = settle(moveBody(p.x, p.z, ux * left + side * -uz * left * 1.5, uz * left + side * ux * left * 1.5, NPC_R), n);
+        if (gap(q) > gap(best) + 1e-4) best = q;
+      }
+      p = best;
+    }
+    if (gap(p) < min && !playerFixed) {
+      const d = gap(p);
+      const ux = d > 1e-4 ? (player.x + pushX - p.x) / d : -1;
+      const uz = d > 1e-4 ? (player.z + pushZ - p.z) / d : 0;
+      const got = resolve(player.x + pushX + ux * (min - d), player.z + pushZ + uz * (min - d));
+      pushX = got.x - player.x;
+      pushZ = got.z - player.z;
+    }
     n.speed = Math.min(1, Math.hypot(p.x - n.x, p.z - n.z) / Math.max(dt, 1e-3) / 2.2);
     n.x = p.x;
     n.z = p.z;

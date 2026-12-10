@@ -32,16 +32,16 @@ import type { HitSpec } from '../view/kit/ui';
 import { play, tone, noise } from '../audio/index';
 import { haptic } from '../view/kit/haptics';
 import { getBuildLabel, installEntryVisible, notifyGameReady, openInstallHelp, openSaveCode, setInteractive } from '../pwa/index';
-import { DOORS, DOOR_ORDER, TRIGGER_R, SPAWN, VISITS, guideRoute, kitSpot, moveBody, resolve, type DoorDef } from '../data/hub';
-import { DOOR_CARD } from '../data/content/ui';
+import { DOORS, DOOR_ORDER, SPAWN, VISITS, guideRoute, kitSpot, resolve, type DoorDef } from '../data/hub';
+import { DOOR_CARD, GUIDE_NAMES } from '../data/content/ui';
 import { KIT_COPY } from '../data/content/collectibles';
 import { buildWorld, type DoorHandle } from './world';
-import { follow, texelSnap, stickSpeed, PAD_SLOW } from './camfollow';
+import { follow, texelSnap, stickSpeed } from './camfollow';
 import { drawCrumbs, drawLabels, projectTo, type Label } from './labels';
 import { DOOR_LOOK } from './doorlook';
 import { guideChip, hudButtonRects, HUD_PROBE } from './hudlayout';
 import { doorSignFor } from '../data/hubSigns';
-import { disarmPad, newPad, stepPad, PAD_R, type PadState } from '../data/hubPads';
+import { PAD_DWELL, PAD_ON_R, disarmPad, newPad, stepPads, walkStep, type PadState } from '../data/hubPads';
 import { HUB_SHADOW_Y, makeNpcs, makeVoices, pickBark, speakersFor, stepNpcs, type Npc, type Speaker } from './npcs';
 import { installMeta, collectKit, kitComplete, onNotice, KIT_ON_MAP } from './meta';
 import { screenExtraHits, bingoScreen, kitScreen, mapScreen, menuScreen, setupScreen, titleFor, titleScreen, type Screen, type SetupState } from './screens';
@@ -289,7 +289,9 @@ export function startHub(app: App): void {
   const onGesture = (e: GestureEvent): void => {
     if (e.type === 'down') {
       if (screen?.closed) screen = null;
-      if (mode !== 'walk' || app.ui.modalOpen || screen) return;
+      // a drag begun during the walk-out after a game carries on into walking (play-test: the
+      // first drag after "Campus" was ignored for about a second)
+      if ((mode !== 'walk' && mode !== 'exit') || app.ui.modalOpen || screen) return;
       const c = clampCentre(e.x, e.y);
       Object.assign(stick, { active: true, cx: Math.round(c.x), cy: Math.round(c.y), kx: Math.round(e.x), ky: Math.round(e.y), x: 0, y: 0 });
       updateStick(e.x, e.y);
@@ -392,7 +394,7 @@ export function startHub(app: App): void {
 
   async function launch(id: MinigameId): Promise<void> {
     mode = 'busy';
-    if (visit.guide === id) visit.guide = null;
+    // (the guide target is kept through "Not now"; it is cleared on the way back once played)
     if (!isBuilt(id)) {
       await app.ui.infoCard(label(id), DOOR_CARD.openingSoon.body, 'OK');
       if (disposed) return;
@@ -483,11 +485,14 @@ export function startHub(app: App): void {
   function openMenu(): void {
     releaseStick();
     screen = menuScreen(app, {
-      kit: () => (screen = kitScreen(app, () => (screen = null))),
-      bingo: () => (screen = bingoScreen(app, () => (screen = null))),
+      // Done on a sub-screen goes back to the Menu (play-test), not straight to the campus
+      kit: () => (screen = kitScreen(app, () => openMenu())),
+      bingo: () => (screen = bingoScreen(app, () => openMenu())),
       settings: () => {
         screen = null;
-        void app.ui.settingsSheet({ settings: getSettings, change: (k, v) => changeSetting(k, v) });
+        void app.ui.settingsSheet({ settings: getSettings, change: (k, v) => changeSetting(k, v) }).then(() => {
+          if (!disposed && mode === 'walk' && !screen) openMenu();
+        });
       },
       setup: () => {
         screen = null;
@@ -538,6 +543,7 @@ export function startHub(app: App): void {
       placeCamera(P.x, P.z - LEAD, ZOOM, 0, true);
     } else {
       visit.tried.add(id);
+      if (visit.guide === id) visit.guide = null;
       startExit(h);
     }
   } else if (!visit.titleShown) mode = 'title';
@@ -735,10 +741,16 @@ export function startHub(app: App): void {
     const gid = visit.guide ?? autoGuide;
     if (gid) {
       const d = DOORS.find((x) => x.minigame === gid)!;
-      const metres = Math.max(1, Math.round(guidePath.length * 0.5 || Math.hypot(d.x - P.x, d.z - P.z)));
+      // the route's real length (its points are not evenly spaced: counting them froze the number)
+      let route = 0;
+      for (let i = 0; i < guidePath.length; i++) {
+        const a = i ? guidePath[i - 1]! : P;
+        route += Math.hypot(guidePath[i]!.x - a.x, guidePath[i]!.z - a.z);
+      }
+      const metres = Math.max(1, Math.round(route || Math.hypot(d.x - P.x, d.z - P.z)));
       // standing in the target's ring: no distance, just what to do
       // never under the Games / Menu buttons; hidden while a panel is open
-      const gc = guideChip(s, label(gid), Math.hypot(d.x - P.x, d.z - P.z) < TRIGGER_R ? 'Walk in' : `${metres} m`);
+      const gc = guideChip(s, GUIDE_NAMES[gid] ?? label(gid), Math.hypot(d.x - P.x, d.z - P.z) < PAD_ON_R ? 'Stand still' : `${metres} m`);
       if (!app.ui.modalOpen && !screen) chip(c, gc.rect.x, gc.rect.y, gc.text, { fill: PAL.marker[1], hi: PAL.marker[2], fg: INK });
       tmpV.set(d.x, 1, d.z);
       const pt = projectTo(tmpV, camera, f.ui.W, f.ui.H);
@@ -765,7 +777,8 @@ export function startHub(app: App): void {
     // door card near a door
     // only as the enter prompt, standing in a door's ring (the sign carries the name otherwise)
     let near: DoorDef | null = null;
-    let nd = TRIGGER_R;
+    // only while actually ON a pad (the play-test hint showed 2.3 m out, and players waited there)
+    let nd = PAD_ON_R;
     for (const d of DOORS) {
       const dd = Math.hypot(d.x - P.x, d.z - P.z);
       if (dd < nd) {
@@ -780,7 +793,7 @@ export function startHub(app: App): void {
       // small and quiet: one line, only right by the door
       // a disarmed pad (just declined, or back from the game) must not say "stand still"
       const armed = pads.get(id)?.armed !== false;
-      const txt = !built ? `${label(id)} · opening soon` : armed ? `${label(id)} · stand still to play` : 'Walk off and back to play';
+      const txt = !built ? `${label(id)} · opening soon` : armed ? `${label(id)} · stand still to play` : 'Step off and back on to play';
       const w = Math.min(s.w, textWidth(txt) + 12);
       // under the chip and buttons, clear of the thumb, the stick and the awnings at the bottom edge
       const r = { x: Math.floor(s.x + (s.w - w) / 2), y: s.y + 30, w, h: 16 };
@@ -886,24 +899,15 @@ export function startHub(app: App): void {
       if (mode === 'walk' && !modal && stick.active) {
         const m = Math.hypot(stick.x, stick.y);
         if (m > 0) {
-          // gently slower inside a door pad (easy to stop on it)
-          let onPad = false;
-          for (const d of DOORS) if (Math.hypot(d.x - P.x, d.z - P.z) < PAD_R) onPad = true;
-          const sp = Math.min(1, m) * SPEED * (onPad ? PAD_SLOW : 1);
-          const vx = (stick.x / m) * sp;
-          const vz = (stick.y / m) * sp;
-          // Sub-stepped (<= 3 cm a step): sliding along walls and round props then follows the
-          // same path at 30, 60 and 120 Hz instead of hopping by a frame-sized step.
-          const subs = Math.max(1, Math.ceil((sp * dt) / 0.03));
-          let n = { x: P.x, z: P.z };
-          for (let i = 0; i < subs; i++) n = moveBody(n.x, n.z, (vx * dt) / subs, (vz * dt) / subs);
-          const moved = Math.hypot(n.x - P.x, n.z - P.z);
-          P.vx = (n.x - P.x) / Math.max(dt, 1e-3);
-          P.vz = (n.z - P.z) / Math.max(dt, 1e-3);
-          P.x = n.x;
-          P.z = n.z;
-          P.h = Math.atan2(vx, vz);
-          P.speed = Math.min(1, moved / Math.max(dt, 1e-3) / SPEED);
+          // gently slower on a door pad (easy to stop on it); sub-stepped along walls (walkStep)
+          const w = walkStep(P.x, P.z, stick.x, stick.y, dt, SPEED);
+          const moved = w.moved;
+          P.vx = w.vx;
+          P.vz = w.vz;
+          P.x = w.x;
+          P.z = w.z;
+          P.h = Math.atan2(stick.x, stick.y);
+          P.speed = w.speed;
           visit.walkedDist += moved;
           if (visit.walkedDist > 2 && !visit.walked) {
             visit.walked = true;
@@ -989,7 +993,7 @@ export function startHub(app: App): void {
       if (mode === 'busy') wipe = 1;
 
       // ---- NPCs (and their push on the player)
-      const push = stepNpcs(npcs, dt, rng, P, mode === 'title');
+      const push = stepNpcs(npcs, dt, rng, P, mode === 'title', mode !== 'walk');
       if (mode === 'walk' && (push.x || push.z)) {
         const r = resolve(P.x + push.x, P.z + push.z);
         P.x = r.x;
@@ -999,21 +1003,18 @@ export function startHub(app: App): void {
       // ---- door triggers: walk-in cutscene, or "Opening soon"
       if (mode === 'walk' && !modal) {
         for (const [id, h] of world.doors) {
-          const d = h.def;
-          const dx = d.x - P.x;
-          const dz = d.z - P.z;
-          const dist = Math.hypot(dx, dz);
-          // walk onto the pad and stand still ~0.4 s; crossing it never opens anything
-          if (dist < 4 && isBuilt(id) && !warmed.has(id)) {
-            // fetch the game's code while the player walks up, so the black gap after the door is short
+          // fetch the game's code while the player walks up, so the black gap after the door is short
+          if (isBuilt(id) && !warmed.has(id) && Math.hypot(h.def.x - P.x, h.def.z - P.z) < 4) {
             warmed.add(id);
             void loadMinigame(id).catch(() => warmed.delete(id));
           }
-          if (stepPad(pads.get(id)!, dist, P.speed, dt)) {
-            if (isBuilt(id)) startEnter(h);
-            else openingSoon(h);
-            break;
-          }
+        }
+        // walk onto the pad and stand (effectively) still 0.4 s; crossing it never opens anything
+        const fired = stepPads(pads, P.x, P.z, P.speed, dt);
+        const h = fired && world.doors.get(fired.minigame);
+        if (h) {
+          if (isBuilt(h.def.minigame)) startEnter(h);
+          else openingSoon(h);
         }
       }
 
@@ -1082,7 +1083,9 @@ export function startHub(app: App): void {
       for (const [id, h] of world.doors) {
         const d = Math.hypot(h.def.x - P.x, h.def.z - P.z);
         const target = id === (visit.guide ?? autoGuide) && mode === 'walk';
-        h.marker.update(t, mode === 'enter' && cut?.door === h ? 1 : pads.get(id)!.armed && d < TRIGGER_R ? 0.5 : 0);
+        // the ring fills while the player stands on it (0.4 s), full as the door opens
+        const pad = pads.get(id)!;
+        h.marker.update(t, mode === 'enter' && cut?.door === h ? 1 : pad.armed && d < PAD_ON_R && mode === 'walk' ? Math.max(0.05, Math.min(1, pad.still / PAD_DWELL)) : 0);
         calmMarker(h, target);
         // a beacon of a door behind the player would loom over the bottom of the screen
         h.setBeacon(h.def.z < P.z + 2);
@@ -1109,6 +1112,22 @@ export function startHub(app: App): void {
       noSnap.push(me.root);
       for (const n of npcs) noSnap.push(n.ch.root);
       app.pipeline.noSnap = noSnap;
+      // the player's ellipse on the render target: faded occluders are cut away there (bake.ts)
+      {
+        const hole = world.fade.hole.value;
+        const pl = app.pipeline;
+        if (me.root.visible) {
+          camera.updateMatrixWorld();
+          let x0 = 1e9, x1 = -1e9, y0 = 1e9, y1 = -1e9;
+          for (const [ox, oy] of [[-0.55, 0], [0.55, 0], [-0.55, 2.7], [0.55, 2.7]] as const) {
+            tmpV.set(me.root.position.x + ox, oy, me.root.position.z).project(camera);
+            const px = (tmpV.x * 0.5 + 0.5) * pl.renderW;
+            const py = (tmpV.y * 0.5 + 0.5) * pl.renderH;
+            x0 = Math.min(x0, px); x1 = Math.max(x1, px); y0 = Math.min(y0, py); y1 = Math.max(y1, py);
+          }
+          hole.set((x0 + x1) / 2, (y0 + y1) / 2, Math.max(2, (x1 - x0) / 2 + 2) * 1.15, Math.max(2, (y1 - y0) / 2 + 2) * 1.15);
+        } else hole.set(-1e4, -1e4, 1, 1);
+      }
       const mc = app.pipeline.maskClip;
       mc.boxes.value = world.fade.boxes.value;
       mc.tops.value = world.fade.tops.value;

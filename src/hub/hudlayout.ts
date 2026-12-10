@@ -40,16 +40,19 @@ export function hudButtonRects(s: HudRect, leftHand = false): { games: HudRect; 
 
 /**
  * The guide chip's text and rect: the name and distance if they fit left of the buttons, else the
- * name alone, else the name shortened with an ellipsis.
+ * whole name alone, else (a name too long for the chip) the name shortened with an ellipsis.
  */
 export function guideChip(s: HudRect, name: string, tail: string): { text: string; rect: HudRect } {
   const maxW = s.w - HUD_BTN_W * 2 - 3 - 4; // keep a 4 px gap to the first button
   const fits = (t: string): boolean => textWidth(t) + CHIP_PAD <= maxW;
   let text = `${name} ▶ ${tail}`;
   if (!fits(text)) {
-    // shorten the name but keep the distance; if too little of the name is left, drop the distance
-    const short = fitText(name, maxW - CHIP_PAD - textWidth(` ▶ ${tail}`));
-    text = short.length >= 8 ? `${short} ▶ ${tail}` : fits(name) ? name : fitText(name, maxW - CHIP_PAD);
+    // the whole name alone (guide names are short: GUIDE_NAMES); only a name too long even for
+    // that is shortened, keeping the distance if enough of the name is left.
+    // (widths do not simply add: one letter gap joins the two parts, so check the joined text)
+    const short = fitText(name, maxW - CHIP_PAD - textWidth(` ▶ ${tail}`) - 1);
+    const joined = `${short} ▶ ${tail}`;
+    text = fits(name) ? name : short.length >= 8 && fits(joined) ? joined : fitText(name, maxW - CHIP_PAD);
   }
   const rect = { x: s.x, y: s.y + 4, w: textWidth(text) + CHIP_PAD, h: 13 };
   HUD_PROBE.chip = rect;

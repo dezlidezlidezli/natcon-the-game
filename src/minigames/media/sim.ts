@@ -23,10 +23,8 @@ import {
   type MinigameSim,
 } from '../../sim/minigame';
 import { clamp } from '../../sim/geom';
-import type { Rng } from '../../sim/rng';
 import { FACTIONS } from '../../data/content/factions';
 import { HEADLINES, HEADLINE_NAME_RULE, MINIGAMES, REPORTER_CALLS } from '../../data/content/minigames';
-import { NAME_SYLLABLES } from '../../data/content/ui';
 
 // ---------------------------------------------------------------- inputs
 
@@ -229,11 +227,6 @@ export const metresLeft = (s: Readonly<MediaState>): number => Math.max(0, Math.
 /** Frozen or sliding back after being spotted. */
 export const spottedNow = (s: Readonly<MediaState>): boolean => s.pause > 0 || s.back > 0;
 
-function rollName(rng: Rng): string {
-  const n = `${rng.pick(NAME_SYLLABLES.start)}${rng.pick(NAME_SYLLABLES.end)}`.toUpperCase();
-  return n.length <= HEADLINE_NAME_RULE.maxLength ? n : HEADLINE_NAME_RULE.fallback;
-}
-
 /** Fill a headline template. Typed player names never reach it (HEADLINE_NAME_RULE). */
 export function fillHeadline(tpl: string, name: string, faction: string): string {
   return tpl.split('{NAME}').join(name).split('{FACTION}').join(faction);
@@ -332,9 +325,8 @@ function build(ctx: MinigameContext): MediaState {
     reporters,
     covers,
     moments: [],
-    // Owner rule: no names in headlines at all (a rolled name can read like a real person's).
-    // The roll still happens so every seed lays out the walk as before.
-    name: (rollName(rng), HEADLINE_NAME_RULE.fallback),
+    // Owner rule: no names in headlines at all, only the role word.
+    name: HEADLINE_NAME_RULE.fallback,
     factionShort: (fac?.short ?? 'Delegate').toUpperCase(),
     quipWin: rng.pick(copy.win),
     quipLose: rng.pick(copy.lose),

@@ -36,6 +36,13 @@ async function run(browser, [W, H], stepped, orders, withGame) {
   };
   let fingerAt = null;
   const touch = async (type, x, y) => {
+    // A lift straight after a quick drag makes Chromium start a fling, and Chromium then swallows
+    // the click of the next tap (tap suppression on fling cancel: pointerdown/up arrive on the
+    // button, no click). That is a desktop-Chromium harness artefact, so rest the finger first.
+    if (type === 'touchEnd' && fingerAt) {
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: fingerAt.x, y: fingerAt.y, id: 1, radiusX: 4, radiusY: 4, force: 1 }] });
+      await sleep(160);
+    }
     const pts = type === 'touchEnd' || type === 'touchCancel' ? [] : [{ x, y, id: 1, radiusX: 4, radiusY: 4, force: 1 }];
     await cdp.send('Input.dispatchTouchEvent', { type, touchPoints: pts });
     fingerAt = pts.length ? { x, y } : null;
@@ -52,6 +59,7 @@ async function run(browser, [W, H], stepped, orders, withGame) {
     for (let i = 0; i < tries; i++) {
       const c = await rect(id);
       if (c) {
+        if (fingerAt) await touch('touchEnd', fingerAt.x, fingerAt.y);
         await touch('touchStart', c[0], c[1]);
         await pass(60);
         await touch('touchEnd', c[0], c[1]);
@@ -62,25 +70,68 @@ async function run(browser, [W, H], stepped, orders, withGame) {
     }
     return false;
   };
-  const tapAny = async (prefix) => {
-    const id = await page.evaluate((p) => {
-      const b = [...document.querySelectorAll('button.nc-hit')].find((e) => e.dataset.ui.startsWith(p) && e.dataset.ui !== 'map-close' && getComputedStyle(e).display !== 'none');
-      return b ? b.dataset.ui : null;
-    }, prefix);
-    if (!id && process.env.HUBINPUT_VERBOSE) console.log('buttons:', await page.evaluate(() => [...document.querySelectorAll('button.nc-hit')].map((e) => `${e.dataset.ui}:${getComputedStyle(e).display}`).join(' ')));
-    return id ? tap(id) : false;
+  // Card buttons (tutorial Play / Not now, result Campus) carry a press guard: a press that begins
+  // within 0.4 s of the card appearing, or before every finger was lifted, is ignored on purpose.
+  // Wait the guard out, press, and check the card actually went (retry once more if it did not).
+  const tapCard = async (id, tries = 40) => {
+    for (let i = 0; i < tries; i++) {
+      if (await rect(id)) break;
+      await pass(150);
+    }
+    if (!(await rect(id))) return false;
+    if (fingerAt) await touch('touchEnd', fingerAt.x, fingerAt.y);
+    for (let k = 0; k < 3; k++) {
+      await pass(500);
+      const c = await rect(id);
+      if (!c) return true;
+      await touch('touchStart', c[0], c[1]);
+      await pass(60);
+      await touch('touchEnd', c[0], c[1]);
+      await pass(200);
+      if (!(await rect(id))) return true;
+    }
+    return false;
+  };
+  const tapAny = async (prefix, tries = 20) => {
+    for (let i = 0; i < tries; i++) {
+      const id = await page.evaluate((p) => {
+        const b = [...document.querySelectorAll('button.nc-hit')].find((e) => e.dataset.ui.startsWith(p) && e.dataset.ui !== 'map-close' && getComputedStyle(e).display !== 'none' && e.getBoundingClientRect().width > 0);
+        return b ? b.dataset.ui : null;
+      }, prefix);
+      if (id) return tap(id);
+      await pass(100);
+    }
+    if (process.env.HUBINPUT_SHOT) await page.screenshot({ path: process.env.HUBINPUT_SHOT });
+    console.log('no ' + prefix + ' button; buttons:', await page.evaluate(() => [...document.querySelectorAll('button.nc-hit')].map((e) => `${e.dataset.ui}:${getComputedStyle(e).display}`).join(' ')), JSON.stringify(await hub()));
+    return false;
   };
   const hub = () => page.evaluate(() => (window.__natconHub ? window.__natconHub.state() : null)).catch(() => null);
   const toWalk = async () => {
     for (let i = 0; i < 80; i++) {
       const st = await hub();
       if (st && st.mode === 'walk' && !st.screen && !st.modal) return true;
-      for (const id of ['title-play', 'su-just', 'res-campus']) if (await rect(id)) await tap(id, 1);
+      for (const id of ['title-play', 'su-just']) if (await rect(id)) await tap(id, 1);
+      if (await rect('res-campus')) await tapCard('res-campus', 1);
       await pass(250);
     }
     return false;
   };
   const W2 = W / 2;
+  /** A fresh drag on the stick must move the player within 0.3 s; null when it does. */
+  const moves = async () => {
+    if (!(await toWalk())) return 'not in walk mode';
+    if (fingerAt) await touch('touchEnd', fingerAt.x, fingerAt.y);
+    const a = await hub();
+    await touch('touchStart', W2, H * 0.6);
+    await touch('touchMove', W2 + 15, H * 0.6);
+    await touch('touchMove', W2 + 40, H * 0.6);
+    await pass(260);
+    const b = await hub();
+    await touch('touchEnd', W2 + 40, H * 0.6);
+    const moved = a && b ? Math.hypot(b.x - a.x, b.z - a.z) : 0;
+    if (!(moved > 0.2)) return `the player did not move (${moved.toFixed(3)} m in 0.3 s; state ${JSON.stringify(b && { mode: b.mode, screen: b.screen, modal: b.modal })})`;
+    return null;
+  };
   const fingerDownWorld = () => touch('touchStart', W2, H * 0.72);
   const actions = {
     // open Games with a finger already down on the world, pick a game (sets the guide)
@@ -90,6 +141,10 @@ async function run(browser, [W, H], stepped, orders, withGame) {
       await touch('touchEnd', W2 + 30, H * 0.72);
       await pass(300);
       if (!(await tap('hub-map'))) return 'no Games button';
+      if (process.env.HUBINPUT_VERBOSE) {
+        const st = await hub();
+        if (!st.screen) console.log('Games did not open:', await page.evaluate(() => { const b = document.querySelector('button.nc-hit[data-ui="hub-map"]'); const r = b.getBoundingClientRect(); const e = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2); return `${e && (e.dataset.ui || e.tagName)} events ${window.__ev.join(' ')}`; }));
+      }
       if (!(await tapAny('map-'))) return 'no game row';
       return null;
     },
@@ -125,13 +180,15 @@ async function run(browser, [W, H], stepped, orders, withGame) {
         await pass(100);
       }
       await touch('touchEnd', W2, H * 0.72);
-      if (!(await tap('tut-later', 60))) {
+      if (!(await tapCard('tut-later', 60))) {
         // no tutorial card (already seen): back to the campus the way a player would leave
         notes.add('notNow: no tutorial card shown, left through the pause sheet instead');
-        for (const id of ['hud-pause', 'p-campus', 'res-campus']) await tap(id, 10);
+        for (const id of ['hud-pause', 'p-campus']) await tap(id, 10);
+        await tapCard('res-campus', 10);
       }
       if (!(await toWalk())) return 'not back in walk mode after Not now';
-      return null;
+      const m = await moves();
+      return m ? `after Not now: ${m}` : null;
     },
     // play a game (autoplay) and come back with Campus
     game: async () => {
@@ -146,7 +203,7 @@ async function run(browser, [W, H], stepped, orders, withGame) {
         await pass(100);
       }
       await touch('touchEnd', W2, H * 0.72);
-      await tap('tut-play', 80);
+      if (!(await tapCard('tut-play', 80))) return 'no tutorial Play';
       for (let i = 0; i < 600; i++) {
         if (await rect('res-campus')) break;
         await pass(200);
@@ -154,28 +211,18 @@ async function run(browser, [W, H], stepped, orders, withGame) {
       // a finger already down when Campus is pressed, lifted in the hub
       await fingerDownWorld();
       await touch('touchEnd', W2, H * 0.72);
-      if (!(await tap('res-campus', 20))) return 'no Campus';
+      if (!(await tapCard('res-campus', 20))) return 'no Campus';
       if (!(await toWalk())) return 'not back in walk mode after Campus';
-      return null;
+      const m = await moves();
+      return m ? `after Campus: ${m}` : null;
     },
   };
   const fails = [];
+  if (process.env.HUBINPUT_VERBOSE) await page.evaluate(() => { window.__ev = []; for (const t of ['pointerdown', 'pointerup', 'click', 'contextmenu', 'pointercancel']) document.addEventListener(t, (e) => { window.__ev.push(`${t}:${e.target.dataset?.ui || e.target.tagName}:${e.pointerType || ''}`); if (window.__ev.length > 12) window.__ev.shift(); }, true); });
   if (!(await toWalk())) fails.push('never reached walk mode');
   const canMove = async (label) => {
-    if (!(await toWalk())) {
-      fails.push(`${label}: not in walk mode`);
-      return;
-    }
-    if (fingerAt) await touch('touchEnd', fingerAt.x, fingerAt.y);
-    const a = await hub();
-    await touch('touchStart', W2, H * 0.6);
-    await touch('touchMove', W2 + 15, H * 0.6);
-    await touch('touchMove', W2 + 40, H * 0.6);
-    await pass(260);
-    const b = await hub();
-    await touch('touchEnd', W2 + 40, H * 0.6);
-    const moved = a && b ? Math.hypot(b.x - a.x, b.z - a.z) : 0;
-    if (!(moved > 0.2)) fails.push(`${label}: the player did not move (${moved.toFixed(3)} m in 0.3 s; state ${JSON.stringify(b && { mode: b.mode, screen: b.screen, modal: b.modal })})`);
+    const err = await moves();
+    if (err) fails.push(`${label}: ${err}`);
     // back to open ground for the next order
     await page.evaluate(() => window.__natconHub.tp(-14, -22.6));
     await pass(100);
@@ -208,7 +255,7 @@ async function run(browser, [W, H], stepped, orders, withGame) {
 (async () => {
   const browser = await chromium.launch({ args: ARGS });
   const all = perms(['games', 'menu', 'notNow', 'gamesClose']);
-  const orders = process.env.HUBINPUT_QUICK ? all.filter((_, i) => i % 6 === 0) : all;
+  const orders = process.env.HUBINPUT_ORDER ? [process.env.HUBINPUT_ORDER.split(',')] : process.env.HUBINPUT_QUICK ? all.filter((_, i) => i % 6 === 0) : all;
   const fails = [];
   const vps = process.env.HUBINPUT_VIEWPORTS ? process.env.HUBINPUT_VIEWPORTS.split(',').map((v) => v.split('x').map(Number)) : [[390, 844], [320, 568]];
   const modes = process.env.HUBINPUT_STEP ? [process.env.HUBINPUT_STEP === '1'] : [false, true];

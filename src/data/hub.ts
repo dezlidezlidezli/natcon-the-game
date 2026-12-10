@@ -9,12 +9,16 @@
  */
 import type { LocationId, MinigameId } from '../sim/ids';
 
-export const HUB_REV = 5;
+export const HUB_REV = 6;
 
 /** Player and NPC collision radius (m). */
 export const BODY_R = 0.45;
 /** Door ring radius for entry (m). */
 export const DOOR_R = 1.25;
+/** Outer radius of the drawn marker ring (props.ts doorMarker: 15.5 of 16 texels of 1.4 m). */
+export const PAD_RING_R = 1.36;
+/** NPC bodies keep at least this clear of the drawn pad ring (m). */
+export const NPC_PAD_CLEAR = 1.0;
 
 export const BOUNDS = { x0: -32, x1: 32, z0: -46, z1: 40 } as const;
 /** Inner edge of the hedge (the walkable limit). */
@@ -100,6 +104,13 @@ export const CHANNEL: readonly Box[] = [
   { x0: 6.3, z0: -11, x1: 7.6, z1: -8 },
 ];
 export const BRIDGE: Box = { x0: 3.7, z0: -12.6, x1: 6.3, z1: -6.6 };
+/**
+ * The bridge rails run only over the water (the channel, 0.3 m past each bank). Rails running on
+ * over dry land made a body-wide dead-end nook between rail and lake shore at each corner
+ * (play-test: stuck "between the ponds just north of the bridge", only one direction worked).
+ */
+export const RAIL_Z0 = -11.3;
+export const RAIL_Z1 = -7.7;
 
 export interface DoorDef {
   minigame: MinigameId;
@@ -438,7 +449,7 @@ export function propSolid(p: PropDef): Box | Circle | null {
     case 'board':
       return bx(2.3, 0.3);
     case 'tower':
-      return bx(2.4, 2.4); // the four legs (the tank is overhead)
+      return null; // only its four legs are solid (solids()): you can walk under the tank
     case 'post':
     case 'lamp':
       return { x: p.x, z: p.z, r: 0.18 };
@@ -446,6 +457,9 @@ export function propSolid(p: PropDef): Box | Circle | null {
       return null;
   }
 }
+
+/** Water tower leg offsets from its centre (world.ts draws them). */
+export const TOWER_LEGS: readonly (readonly [number, number])[] = [[-1, -1], [1, -1], [-1, 1], [1, 1]];
 
 /** Fence segments of the paddock (thin boxes). */
 export function paddockFence(): Box[] {
@@ -523,9 +537,11 @@ export function namedSolids(): NamedSolid[] {
     out.push({ id: `gate:${d.minigame}`, shape: bx({ x0: w.x - GATE_HALF_W, z0: w.z - 0.12, x1: w.x + GATE_HALF_W, z1: w.z + 0.12 }) });
   }
   // the footbridge rails (posts and top rail) along both deck edges
-  out.push({ id: 'rail:W', shape: bx({ x0: BRIDGE.x0, z0: BRIDGE.z0, x1: BRIDGE.x0 + RAIL_W, z1: BRIDGE.z1 }) });
-  out.push({ id: 'rail:E', shape: bx({ x0: BRIDGE.x1 - RAIL_W, z0: BRIDGE.z0, x1: BRIDGE.x1, z1: BRIDGE.z1 }) });
+  out.push({ id: 'rail:W', shape: bx({ x0: BRIDGE.x0, z0: RAIL_Z0, x1: BRIDGE.x0 + RAIL_W, z1: RAIL_Z1 }) });
+  out.push({ id: 'rail:E', shape: bx({ x0: BRIDGE.x1 - RAIL_W, z0: RAIL_Z0, x1: BRIDGE.x1, z1: RAIL_Z1 }) });
   for (const p of PROPS) {
+    // the water tower's legs (drawn 0.2 m square at +-1 m); the tank is overhead
+    if (p.kind === 'tower') for (const [lx, lz] of TOWER_LEGS) out.push({ id: `tower-leg:${lx},${lz}`, shape: { t: 'circle', x: p.x + lx, z: p.z + lz, r: 0.15 } });
     const s = propSolid(p);
     if (!s) continue;
     out.push({ id: `prop:${p.kind}@${p.x},${p.z}`, shape: 'r' in s ? { t: 'circle', ...s } : bx(s) });
@@ -891,7 +907,8 @@ export const NPC_R = 0.42;
 /** Lanes in front of doors where NPCs may not stand: the marker, the walk out, the exit point. */
 export function NPC_LANES(): { id: string; x: number; z: number; r: number }[] {
   return DOORS.flatMap((d) => [
-    { id: `${d.minigame}:marker`, x: d.x, z: d.z, r: 2.3 },
+    // an NPC's body stays NPC_PAD_CLEAR (about 1 m) clear of the drawn pad ring
+    { id: `${d.minigame}:marker`, x: d.x, z: d.z, r: PAD_RING_R + NPC_PAD_CLEAR + NPC_R },
     { id: `${d.minigame}:out`, x: (d.x + d.exitX) / 2, z: (d.z + d.exitZ) / 2, r: 1.8 },
     { id: `${d.minigame}:exit`, x: d.exitX, z: d.exitZ, r: 1.4 },
   ]);

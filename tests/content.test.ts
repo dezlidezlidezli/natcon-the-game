@@ -398,5 +398,31 @@ describe('tone evenness', () => {
     for (const [f, src] of Object.entries(hub)) {
       expect(src, f).not.toMatch(/NAME_SYLLABLES|rollName/);
     }
+    // the syllable roller is gone everywhere, media minigame included
+    expect('NAME_SYLLABLES' in ALL).toBe(false);
+    const all = import.meta.glob(['../src/**/*.ts', '!../src/**/*.test.ts'], { eager: true, query: '?raw', import: 'default' }) as Record<string, string>;
+    expect(Object.keys(all).length).toBeGreaterThan(50);
+    for (const [f, src] of Object.entries(all)) expect(src, f).not.toMatch(/NAME_SYLLABLES|rollName/);
+  });
+
+  it('guide chip names: one short name per door, never cut short on a 320 px phone', async () => {
+    const { GUIDE_NAMES } = await import('../src/data/content/ui');
+    const { DOOR_ORDER } = await import('../src/data/hub');
+    const { guideChip, hudButtonRects } = await import('../src/hub/hudlayout');
+    expect(Object.keys(GUIDE_NAMES).sort()).toEqual([...DOOR_ORDER].sort());
+    // UI grid widths for 320, 375 and 390 CSS px (half scale), safe area inset 4
+    for (const W of [160, 187, 195]) {
+      const s = { x: 4, y: 4, w: W - 8, h: 400 };
+      const b = hudButtonRects(s);
+      for (const id of DOOR_ORDER) {
+        const name = GUIDE_NAMES[id];
+        for (const tail of ['3 m', '48 m', '148 m', 'Stand still']) {
+          const c = guideChip(s, name, tail);
+          expect(c.text.startsWith(name), `${W} ${id}: "${c.text}"`).toBe(true);
+          expect(c.text).not.toContain('…');
+          expect(c.rect.x + c.rect.w, `${W} ${id} "${c.text}"`).toBeLessThanOrEqual(b.games.x - 4);
+        }
+      }
+    }
   });
 });

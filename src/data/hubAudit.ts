@@ -10,7 +10,7 @@
  * shows up as a problem instead of being true by construction.
  */
 import {
-  APRON_HALF_W, AUDITORIUM_SCREEN_AT as SCREEN_AT, BODY_R, BOUNDS, BRIDGE, BUILDINGS, DOORS, DUCK, GROUND_RECTS, HEDGE_T, NPCS, NPC_LANES, NPC_R, PADDOCK, PROPS, SPAWN,
+  APRON_HALF_W, AUDITORIUM_SCREEN_AT as SCREEN_AT, BODY_R, BOUNDS, BRIDGE, BUILDINGS, DOORS, DUCK, GROUND_RECTS, HEDGE_T, NPCS, NPC_LANES, NPC_R, PADDOCK, PROPS, RAIL_Z0, RAIL_Z1, SPAWN, TOWER_LEGS,
   VOICES, KIT_SPOTS, LOC_SPOTS, apronOf, cellOf, distances, doorwayOf, flatSurfaces, guideRoute, isBlocked, lawnPathStrips, namedSolids,
   nearestOpen, walkGrid, type Box, type FlatShape, type FlatSurface, type PropDef,
 } from './hub';
@@ -201,9 +201,11 @@ export function drawnSolids(): Item[] {
     box(`gate:${d.minigame}`, w.x - 1.41, w.z - 0.11, w.x + 1.41, w.z + 0.11);
   }
   // footbridge rails and posts (0.12 square posts, 0.06 in from each deck edge)
-  box('rail:W', BRIDGE.x0, BRIDGE.z0, BRIDGE.x0 + 0.12, BRIDGE.z1);
-  box('rail:E', BRIDGE.x1 - 0.12, BRIDGE.z0, BRIDGE.x1, BRIDGE.z1);
+  box('rail:W', BRIDGE.x0, RAIL_Z0, BRIDGE.x0 + 0.12, RAIL_Z1);
+  box('rail:E', BRIDGE.x1 - 0.12, RAIL_Z0, BRIDGE.x1, RAIL_Z1);
   for (const p of PROPS) {
+    // the water tower stands on four 0.2 m legs (the tank is overhead: walk under it)
+    if (p.kind === 'tower') for (const [lx, lz] of TOWER_LEGS) out.push({ id: `prop:tower-leg@${p.x + lx},${p.z + lz}`, group: `prop:${p.kind}@${p.x},${p.z}`, shape: { t: 'box', x0: p.x + lx - 0.1, z0: p.z + lz - 0.1, x1: p.x + lx + 0.1, z1: p.z + lz + 0.1 } });
     const s = drawnProp(p);
     if (s) out.push({ id: `prop:${p.kind}@${p.x},${p.z}`, group: `prop:${p.kind}@${p.x},${p.z}`, shape: s });
   }
@@ -240,8 +242,6 @@ function drawnProp(p: PropDef): Shape | null {
       return bx(1.4, 0.8);
     case 'board':
       return bx(2.2, 0.2);
-    case 'tower':
-      return bx(2.2, 2.2);
     case 'post':
       return bx(0.14, 0.14);
     case 'lamp':

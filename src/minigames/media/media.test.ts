@@ -4,7 +4,6 @@ import { FACTION_IDS } from '../../sim/ids';
 import { STEP_HZ } from '../../sim/minigame';
 import { mediaSim, walkable, canSee, GRADES, SPOT_POINTS, LAKE, KNOCKBACK, PAUSE_SECONDS, SPOT_GRACE, CONE_HALF, CONE_RANGE, ROUND_SECONDS, QUIPS, fillHeadline, quipOutcome, ticksLeft, type MediaState } from './sim';
 import { HEADLINES } from '../../data/content/minigames';
-import { NAME_SYLLABLES } from '../../data/content/ui';
 import { FACTIONS } from '../../data/content/factions';
 import { wrapText } from '../../view/render/font';
 import { bots } from './bots';
@@ -171,7 +170,8 @@ describe('media sim', () => {
     const run = runHeadless(mediaSim, { seed: 9, bot: bots.fail });
     expect(run.state.name).toBe('DELEGATE');
     for (const h of HEADLINES) expect(h, h).not.toContain('{NAME}');
-    const syl = new RegExp(`\\b(${NAME_SYLLABLES.start.join('|')})(${NAME_SYLLABLES.end.join('|')})\\b`, 'i');
+    // the old syllable roller's pieces (Bri, Cal, ... + bo, da, ...) never come back
+    const syl = /\b(Bri|Cal|Dar|Fen|Jal|Kip|Lor|Nim|Pel|Quin|Ros|Tav|Wil|Yar|Zel)(bo|da|ek|ie|ko|la|mo|ny|per|quo|rin|sy|to|vy|wen|zo)\b/i;
     for (const bot of Object.values(bots)) {
       for (let seed = 1; seed <= 12; seed++) {
         const r = runHeadless(mediaSim, { seed, bot }).result;

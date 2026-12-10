@@ -290,7 +290,7 @@ describe('hub collision at fences', () => {
       for (const left of [false, true]) {
         const b = hudButtonRects(s, left);
         for (const n of names) {
-          for (const tail of ['22 m', '148 m', 'Walk in']) {
+          for (const tail of ['22 m', '148 m', 'Stand still']) {
             const c = guideChip(s, n, tail);
             expect(hit(c.rect, b.games), `${W} ${n}`).toBe(false);
             expect(hit(c.rect, b.menu), `${W} ${n}`).toBe(false);

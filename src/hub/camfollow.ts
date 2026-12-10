@@ -46,8 +46,8 @@ export function texelSnap(x: number, z: number, qx: number, qz: number, out: Sna
 
 /** Stick deflection (0..1 of the ring) past which the player walks at full speed. */
 export const STICK_FULL = 0.6;
-/** Speed factor while inside a door pad's radius: small steps onto a pad are easy to stop. */
-export const PAD_SLOW = 0.6;
+/** Speed factor while on a door pad (defined with the pads). */
+export { PAD_SLOW } from '../data/hubPads';
 
 /**
  * Analogue stick: 0 inside the dead zone, then speed proportional to deflection up to STICK_FULL

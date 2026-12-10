@@ -8,7 +8,7 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import {
   AUDITORIUM_SCREEN_AT, BANK_Y, BOUNDS, BRIDGE, BUILDINGS, CHANNEL_Y, DOORS, DUCK, GROUND_RECTS, GROUND_Y, HEDGE_T, KERB_Y, LAKES, LINE_Y,
-  PADDOCK, PORCH_POST_X, PORCH_POST_Z, PROPS, WATER_Y, channelWater, kerbStrips, laneLines, lawnPathStrips, paddockFence,
+  PADDOCK, PORCH_POST_X, PORCH_POST_Z, PROPS, RAIL_Z0, RAIL_Z1, TOWER_LEGS, WATER_Y, channelWater, kerbStrips, laneLines, lawnPathStrips, paddockFence,
   type BuildingDef, type DoorDef, type PropDef,
 } from '../data/hub';
 import type { MinigameId } from '../sim/ids';
@@ -209,13 +209,14 @@ function makeFader(fade: FadeBoxes, box: { x0: number; x1: number; y1: number; z
     set(on, dt = 1 / 60) {
       // hysteresis in GAME time (frames were not enough: at 120 Hz or in slow motion a building on
       // the edge of the test faded and came back over and over, a whole facade of windows
-      // blinking): fade after 0.07 s of agreeing, restore only after 0.7 s
+      // blinking): fade after 0.07 s of agreeing, restore after 0.35 s (play-test: 0.7 s left
+      // pale ghosts lingering after the player had walked on)
       if (on === f.faded) {
         streak = 0;
         return;
       }
       streak += Math.max(0, Math.min(0.1, dt));
-      if (streak < (on ? 0.07 : 0.7)) return;
+      if (streak < (on ? 0.07 : 0.35)) return;
       streak = 0;
       if (fade.set(f, on, box)) f.faded = on;
     },
@@ -575,7 +576,7 @@ function buildProp(p: PropDef, signs: SignLabel[]): THREE.Object3D | null {
     }
     case 'tower': {
       const m = col(PAL.metal[1]);
-      for (const [lx, lz] of [[-1, -1], [1, -1], [-1, 1], [1, 1]] as const) addBox(g, 0.2, 6, 0.2, m, lx, 3, lz);
+      for (const [lx, lz] of TOWER_LEGS) addBox(g, 0.2, 6, 0.2, m, lx, 3, lz);
       const tank = new THREE.Mesh(new THREE.CylinderGeometry(1.9, 1.9, 2.6, 10), col(PAL.concrete[2]));
       tank.position.y = 7.2;
       g.add(tank);
@@ -785,9 +786,11 @@ export function buildWorld(): World {
     const cz = (BRIDGE.z0 + BRIDGE.z1) / 2;
     addBox(br, bw, 0.22, bd, wood, cx, 0.12, cz);
     const rail = col(PAL.wood[1]);
+    // rails only over the water (RAIL_Z0..RAIL_Z1, as solid): the deck ends are open
     for (const sx of [BRIDGE.x0 + 0.06, BRIDGE.x1 - 0.06]) {
-      addBox(br, 0.1, 0.1, bd, rail, sx, 1.0, cz);
-      for (let z = BRIDGE.z0 + 0.2; z <= BRIDGE.z1 - 0.1; z += 1.2) addBox(br, 0.12, 1.0, 0.12, rail, sx, 0.55, z);
+      addBox(br, 0.1, 0.1, RAIL_Z1 - RAIL_Z0, rail, sx, 1.0, (RAIL_Z0 + RAIL_Z1) / 2);
+      const n = Math.max(1, Math.round((RAIL_Z1 - RAIL_Z0 - 0.12) / 1.2));
+      for (let i = 0; i <= n; i++) addBox(br, 0.12, 1.0, 0.12, rail, sx, 0.55, RAIL_Z0 + 0.06 + ((RAIL_Z1 - RAIL_Z0 - 0.12) * i) / n);
     }
     LowResPipeline.mark(br, propId(), OUTLINE.prop);
     scene.add(br);

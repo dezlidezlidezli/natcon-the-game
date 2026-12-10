@@ -169,8 +169,8 @@ export const COG_LINES = {
 
 /**
  * Headline templates for the lose card and share card. Slots: {NAME} and {FACTION} (faction
- * short name, upper case). {NAME} is a ROLLED name (NAME_SYLLABLES) or "DELEGATE", upper case, at
- * most 10 characters: never a name the player typed (DECISIONS.md). At most 60 chars before
+ * short name, upper case). No template uses {NAME} any more: the headline name is always the
+ * role word "DELEGATE", never a rolled or typed name (DECISIONS.md). At most 60 chars before
  * filling, so a filled headline stays within 80.
  */
 export const HEADLINE_NAME_RULE = {
