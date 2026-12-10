@@ -9,7 +9,7 @@
  */
 import type { LocationId, MinigameId } from '../sim/ids';
 
-export const HUB_REV = 4;
+export const HUB_REV = 5;
 
 /** Player and NPC collision radius (m). */
 export const BODY_R = 0.45;
@@ -73,7 +73,7 @@ export const BUILDINGS: readonly BuildingDef[] = [
   { id: 'res-e2', loc: 'L3', x: 27, z: -38.5, w: 7, d: 7, h: 5.5, wall: 'tan', roof: 'green', storeys: 2, sign: '', doors: [] },
   { id: 'fedliving', loc: 'L5', x: 17, z: -29, w: 8, d: 5, h: 3.8, wall: 'concrete', roof: 'white', storeys: 1, sign: 'FEDLIVING', doors: [{ minigame: 'keytowel', face: 'front', at: 0, label: 'main' }] },
   {
-    id: 'auditorium', loc: 'L11', x: -20, z: 9, w: 14, d: 10, h: 6.5, wall: 'brick', roof: 'tan', storeys: 2, sign: 'C AUDITORIUM',
+    id: 'auditorium', loc: 'L11', x: -20, z: 7.5, w: 14, d: 10, h: 6.5, wall: 'brick', roof: 'tan', storeys: 2, sign: 'C AUDITORIUM',
     doors: [
       { minigame: 'quorum', face: 'front', at: -3.5, label: 'main' },
       // the committee's own side door: a separate porch on the same camera-facing front
@@ -141,7 +141,7 @@ function buildDoors(): DoorDef[] {
     }
   }
   // Outdoor, both facing the camera: the Chant-off arch beside the paddock and the footbridge gate.
-  out.push({ minigame: 'chant', loc: 'L6', x: -9.2, z: -8.7, exitX: -9.2, exitZ: -8.7 + EXIT_OUT, nx: 0, nz: 1, building: '', label: 'gate', tagY: 3.75 });
+  out.push({ minigame: 'chant', loc: 'L6', x: -9.1, z: -8.7, exitX: -9.1, exitZ: -8.7 + EXIT_OUT, nx: 0, nz: 1, building: '', label: 'gate', tagY: 3.75 });
   // beside the footbridge, never on its deck or its approach (a pad on the path trapped walkers)
   out.push({ minigame: 'media', loc: 'L7', x: 9.6, z: -3.3, exitX: 9.6, exitZ: -3.3 + EXIT_OUT, nx: 0, nz: 1, building: '', label: 'gate', tagY: 3.75 });
   return out;
@@ -186,7 +186,7 @@ export interface GroundRect extends Box {
 }
 export const GROUND_RECTS: readonly GroundRect[] = [
   // Roads and car parks (asphalt)
-  { kind: 'road', x0: -32, z0: -21, x1: 32, z1: -17 }, // North Terrace
+  { kind: 'road', x0: -31.2, z0: -21, x1: 31.2, z1: -17 }, // North Terrace (meets the hedge)
   { kind: 'carpark', x0: -31.2, z0: -33, x1: -16, z1: -21 }, // Jardine Drive car park
   { kind: 'carpark', x0: 22.5, z0: -33, x1: 31.2, z1: -21 }, // FedLiving car park
   { kind: 'carpark', x0: 20.5, z0: 20, x1: 31.2, z1: 39.2 }, // main public car park
@@ -194,18 +194,25 @@ export const GROUND_RECTS: readonly GroundRect[] = [
   // Promenades and paths
   { kind: 'path', x0: -31.2, z0: 0, x1: 31.2, z1: 2.2 },
   { kind: 'path', x0: -31.2, z0: 15.6, x1: 31.2, z1: 18 },
-  { kind: 'path', x0: 4, z0: -17, x1: 6, z1: 0 },
+  // the footbridge path stops at the deck and starts again past it (never under it)
+  { kind: 'path', x0: 4, z0: -17, x1: 6, z1: -12.6 },
+  { kind: 'path', x0: 4, z0: -6.6, x1: 6, z1: 0 },
   { kind: 'path', x0: -13, z0: -17, x1: -10.6, z1: 0 },
   { kind: 'path', x0: 22, z0: -17, x1: 24, z1: 0 },
-  { kind: 'path', x0: -12, z0: -28.5, x1: -10, z1: -21 },
-  { kind: 'path', x0: 3, z0: -32, x1: 5, z1: -21 },
-  { kind: 'path', x0: 16, z0: -26.5, x1: 18, z1: -21 },
-  { kind: 'path', x0: -12.6, z0: 2, x1: -6, z1: 15.6 },
-  { kind: 'path', x0: 4, z0: 2, x1: 7, z1: 15.6 },
-  { kind: 'path', x0: 21, z0: 2, x1: 23, z1: 15.6 },
+  // approach paths start where the door's apron ends (no double paving)
+  { kind: 'path', x0: -12, z0: -26, x1: -10, z1: -21 },
+  { kind: 'path', x0: 3, z0: -29.6, x1: 5, z1: -21 },
+  { kind: 'path', x0: 16, z0: -24, x1: 18, z1: -21 },
+  // the south paths start at the promenade's edge (z 2.2), not under it
+  { kind: 'path', x0: -12.6, z0: 2.2, x1: -6, z1: 15.6 },
+  { kind: 'path', x0: 4, z0: 2.2, x1: 7, z1: 15.6 },
+  { kind: 'path', x0: 21, z0: 2.2, x1: 23, z1: 15.6 },
   { kind: 'path', x0: 6, z0: 18, x1: 8, z1: 39.2 },
-  { kind: 'path', x0: 8, z0: 31, x1: 20.5, z1: 33.6 },
-  { kind: 'path', x0: -25, z0: 18, x1: -23, z1: 24.5 },
+  // HQ walk: south of the HQ door pad (it ran straight across it), in line with the west walk
+  { kind: 'path', x0: 8, z0: 34, x1: 20.5, z1: 36 },
+  // the Business path crosses the bus bay as a crossing: path, road, path (never paved over the road)
+  { kind: 'path', x0: -25, z0: 18, x1: -23, z1: 19 },
+  { kind: 'path', x0: -25, z0: 22.5, x1: -23, z1: 24.5 },
   { kind: 'path', x0: -31.2, z0: 34, x1: 6, z1: 36 },
   { kind: 'path', x0: -6, z0: -24, x1: 3, z1: -22.5 },
   // Lawns and the paddock
@@ -215,13 +222,13 @@ export const GROUND_RECTS: readonly GroundRect[] = [
   { kind: 'apron', x0: -15, z0: -28.5, x1: -7, z1: -26 },
   { kind: 'apron', x0: -1, z0: -32, x1: 9, z1: -29.6 },
   { kind: 'apron', x0: 13, z0: -26.5, x1: 21, z1: -24 },
-  { kind: 'apron', x0: -27, z0: 14, x1: -13, z1: 15.6 },
+  { kind: 'apron', x0: -27, z0: 12.5, x1: -13, z1: 15.6 },
   { kind: 'apron', x0: -5.5, z0: 12, x1: 3.5, z1: 15.6 },
   { kind: 'apron', x0: 7.5, z0: 11.5, x1: 20.5, z1: 15.6 },
-  { kind: 'apron', x0: 8, z0: 30, x1: 18, z1: 31 },
-  { kind: 'apron', x0: -11, z0: -10.4, x1: -7.4, z1: -6 }, // Chant-off arch
+  { kind: 'apron', x0: 8, z0: 30, x1: 18, z1: 34 }, // HQ forecourt, out to the HQ walk
+  { kind: 'apron', x0: -10.6, z0: -10.4, x1: -7.3, z1: -6 }, // Chant-off arch (meets the paddock path)
   { kind: 'apron', x0: 7.8, z0: -5.0, x1: 11.4, z1: -1.4 }, // Avoid Student Media gate, beside the bridge
-  { kind: 'path', x0: 6.3, z0: -3.2, x1: 7.8, z1: -2.2 },
+  { kind: 'path', x0: 6, z0: -3.5, x1: 7.8, z1: -1.9 }, // bridge path to the media gate (no gap, full width)
 ];
 
 /** Diagonal lawn paths (drawn as strips). */
@@ -229,6 +236,129 @@ export const LAWN_PATHS: readonly (readonly [number, number])[][] = [
   [[-8, 19.5], [5, 32.5]],
   [[5, 19.5], [-8, 32.5]],
 ];
+
+
+// ------------------------------------------------------------------ flat ground surfaces
+
+/** Height of each ground layer (m): each at least 0.01 m above whatever it can overlap. */
+export const GROUND_Y = { lawn: 0.01, paddock: 0.01, road: 0.03, carpark: 0.03, path: 0.06, apron: 0.07 } as const;
+export const KERB_Y = 0.04;
+export const LINE_Y = 0.05;
+export const BANK_Y = 0.02;
+export const WATER_Y = 0.04;
+/** The channel sits a layer under the lake surface where they meet (no coplanar water). */
+export const CHANNEL_Y = 0.03;
+
+/** An oriented strip: centre, unit long axis, half length, half width. */
+export interface OBox {
+  cx: number;
+  cz: number;
+  ux: number;
+  uz: number;
+  hl: number;
+  hw: number;
+}
+export type FlatShape = ({ t: 'box' } & Box) | ({ t: 'ellipse' } & Ellipse) | ({ t: 'obox' } & OBox);
+export interface FlatSurface {
+  id: string;
+  kind: GroundRect['kind'] | 'kerb' | 'line' | 'lawnpath' | 'bank' | 'water' | 'under';
+  y: number;
+  shape: FlatShape;
+}
+
+/** Kerb strips round the asphalt (0.3 m wide, centred on each edge). */
+export function kerbStrips(): Box[] {
+  const out: Box[] = [];
+  const asphalt = GROUND_RECTS.filter((r) => r.kind === 'road' || r.kind === 'carpark');
+  const K = 0.15;
+  const edgeX = BOUNDS.x1 - HEDGE_T;
+  /** Parts of [a, b] not shared with a neighbouring asphalt rect on that edge (road meets car park: no kerb). */
+  const open = (a: number, b: number, shared: [number, number][]): [number, number][] => {
+    let segs: [number, number][] = [[a, b]];
+    for (const [s0, s1] of shared) segs = segs.flatMap(([u, v]) => (s1 <= u || s0 >= v ? [[u, v]] : [[u, Math.max(u, s0)], [Math.min(v, s1), v]]).filter(([p, q]) => q - p > 0.01) as [number, number][]);
+    return segs;
+  };
+  for (const r of asphalt) {
+    // north and south kerbs run full length (they own the corners)
+    for (const z of [r.z0, r.z1]) {
+      const shared = asphalt.filter((o) => o !== r && (o.z1 === z || o.z0 === z) && (z === r.z0 ? o.z1 === z : o.z0 === z)).map((o) => [o.x0, o.x1] as [number, number]);
+      for (const [a, b] of open(r.x0, r.x1, shared)) out.push({ x0: a, z0: z - K, x1: b, z1: z + K });
+    }
+    // east and west kerbs stop short of the corners, and none along the hedge
+    for (const x of [r.x0, r.x1]) {
+      if (Math.abs(Math.abs(x) - edgeX) < 0.01) continue;
+      out.push({ x0: x - K, z0: r.z0 + K, x1: x + K, z1: r.z1 - K });
+    }
+  }
+  return out;
+}
+
+/** Road dashes and car-park bay lines. */
+export function laneLines(): Box[] {
+  const out: Box[] = [];
+  for (const r of GROUND_RECTS) {
+    if (r.kind === 'road' && r.x1 - r.x0 > 20) {
+      const zc = (r.z0 + r.z1) / 2;
+      for (let x = r.x0 + 1; x < r.x1 - 1; x += 3) out.push({ x0: x - 0.75, z0: zc - 0.09, x1: x + 0.75, z1: zc + 0.09 });
+    }
+    if (r.kind === 'carpark') {
+      for (let x = r.x0 + 1.2; x < r.x1 - 1; x += 3.4) for (const z of [r.z0 + 2.6, r.z1 - 2.6]) out.push({ x0: x - 0.07, z0: z - 2.3, x1: x + 0.07, z1: z + 2.3 });
+    }
+  }
+  return out;
+}
+
+/** The diagonal lawn paths as strips (1.6 m wide). */
+export function lawnPathStrips(): OBox[] {
+  const full = LAWN_PATHS.map(([a, b]) => {
+    const [ax, az] = a as readonly [number, number];
+    const [bx2, bz] = b as readonly [number, number];
+    const len = Math.hypot(bx2 - ax, bz - az);
+    return { cx: (ax + bx2) / 2, cz: (az + bz) / 2, ux: (bx2 - ax) / len, uz: (bz - az) / len, hl: len / 2, hw: 0.8 };
+  });
+  // where two strips cross, the later one stops at the first one's edges (no coplanar overlap)
+  const out: OBox[] = [];
+  for (const s of full) {
+    let pieces: [number, number][] = [[-s.hl, s.hl]];
+    for (const o of full.slice(0, full.indexOf(s))) {
+      const sin = Math.abs(s.ux * o.uz - s.uz * o.ux);
+      if (sin < 0.2) continue;
+      // crossing point along s
+      const t = ((o.cx - s.cx) * o.uz - (o.cz - s.cz) * o.ux) / (s.ux * o.uz - s.uz * o.ux);
+      const cut = o.hw / sin;
+      pieces = pieces.flatMap(([u, v]) => [[u, Math.min(v, t - cut)], [Math.max(u, t + cut), v]].filter(([p, q]) => q! - p! > 0.05) as [number, number][]);
+    }
+    for (const [u, v] of pieces) out.push({ ...s, cx: s.cx + s.ux * (u + v) / 2, cz: s.cz + s.uz * (u + v) / 2, hl: (v - u) / 2 });
+  }
+  return out;
+}
+
+/** Water strips of the channel (drawn; the colliders are CHANNEL). */
+export function channelWater(): Box[] {
+  // (nothing under the bridge deck: it was hidden there, drawn twice)
+  return [...CHANNEL];
+}
+
+/** Every flat surface the hub draws above the grass, with its height (the audit's inventory). */
+export function flatSurfaces(): FlatSurface[] {
+  const out: FlatSurface[] = [];
+  const B = BOUNDS;
+  ([
+    [B.x0 - 50, B.z0 - 50, B.x1 + 50, B.z0],
+    [B.x0 - 50, B.z0, B.x0, B.z1],
+    [B.x1, B.z0, B.x1 + 50, B.z1],
+  ] as const).forEach(([x0, z0, x1, z1], i) => out.push({ id: `under:${i}`, kind: 'under', y: 0.01, shape: { t: 'box', x0, z0, x1, z1 } }));
+  GROUND_RECTS.forEach((r, i) => out.push({ id: `${r.kind}:${i}@${r.x0},${r.z0}`, kind: r.kind, y: GROUND_Y[r.kind], shape: { t: 'box', x0: r.x0, z0: r.z0, x1: r.x1, z1: r.z1 } }));
+  kerbStrips().forEach((b, i) => out.push({ id: `kerb:${i}`, kind: 'kerb', y: KERB_Y, shape: { t: 'box', ...b } }));
+  laneLines().forEach((b, i) => out.push({ id: `line:${i}`, kind: 'line', y: LINE_Y, shape: { t: 'box', ...b } }));
+  lawnPathStrips().forEach((o, i) => out.push({ id: `lawnpath:${i}`, kind: 'lawnpath', y: GROUND_Y.path, shape: { t: 'obox', ...o } }));
+  LAKES.forEach((l, i) => {
+    out.push({ id: `bank:${i}`, kind: 'bank', y: BANK_Y, shape: { t: 'ellipse', x: l.x, z: l.z, rx: l.rx + 0.7, rz: l.rz + 0.6 } });
+    out.push({ id: `lake:${i}`, kind: 'water', y: WATER_Y, shape: { t: 'ellipse', ...l } });
+  });
+  channelWater().forEach((b, i) => out.push({ id: `channel-water:${i}`, kind: 'water', y: CHANNEL_Y, shape: { t: 'box', ...b } }));
+  return out;
+}
 
 export type PropKind =
   | 'tree' | 'bench' | 'bin' | 'car' | 'bus' | 'shelter' | 'picnic' | 'bbq' | 'board' | 'tower' | 'post' | 'lamp' | 'shrub' | 'rock';
@@ -254,11 +384,11 @@ export const PROPS: readonly PropDef[] = [
   T(-5.5, -1.8, 15), T(19.5, -3, 19), T(-1, -15.5, 27),
   T(-10, 21, 35),
   // shrubs (low, solid)
-  { kind: 'shrub', x: -9, z: 18.8 }, { kind: 'shrub', x: 9.5, z: 18.8 }, { kind: 'shrub', x: -29, z: 14.5 },
+  { kind: 'shrub', x: -9, z: 19 }, { kind: 'shrub', x: 9.5, z: 19 }, // clear of the promenade edge { kind: 'shrub', x: -29, z: 14.5 },
   // vehicles
   { kind: 'bus', x: -24, z: -27 },
   { kind: 'car', x: 25, z: -28, rot: true, seed: 1 }, { kind: 'car', x: 28.4, z: -23.4, rot: true, seed: 3 },
-  { kind: 'car', x: 23, z: 25, rot: true, seed: 4 }, { kind: 'car', x: -28.5, z: -22.4, rot: true, seed: 8 },
+  { kind: 'car', x: 23, z: 25, rot: true, seed: 4 }, { kind: 'car', x: -28.5, z: -23.3, rot: true, seed: 8 } /* inside its bay, off the road */,
   // furniture
   { kind: 'shelter', x: -17.5, z: -24.6 },
   { kind: 'bbq', x: 10, z: -31.5 },
@@ -269,8 +399,9 @@ export const PROPS: readonly PropDef[] = [
   { kind: 'board', x: -3.5, z: -25.2 },
   { kind: 'tower', x: 28, z: 35.5 },
   { kind: 'post', x: -30.4, z: -34.6, text: 'TO ATM ->' },
-  { kind: 'post', x: -13.8, z: 15, text: 'SESSION DELAYED' },
-  { kind: 'lamp', x: -14.4, z: 2.8 }, { kind: 'lamp', x: 3.9, z: -1 }, 
+  { kind: 'post', x: -12.8, z: 15, text: 'SESSION DELAYED' }, // in the verge, off the auditorium apron
+  // lamps beside the walks, never on them (and clear of the auditorium)
+  { kind: 'lamp', x: -14.4, z: -0.4 }, { kind: 'lamp', x: 3.7, z: -1 },
   { kind: 'rock', x: -21, z: -6 },
 ];
 
@@ -295,8 +426,11 @@ export function propSolid(p: PropDef): Box | Circle | null {
       return bx(4.2, 1.9);
     case 'bus':
       return bx(10, 2.6);
-    case 'shelter':
-      return bx(3.2, 1.2);
+    case 'shelter': {
+      // the glass back wall, posts and seat stand at the back; the front is open under the roof
+      const s = bx(3.2, 0.6);
+      return p.rot ? { ...s, x0: s.x0 - 0.35, x1: s.x1 - 0.35 } : { ...s, z0: s.z0 - 0.35, z1: s.z1 - 0.35 };
+    }
     case 'picnic':
       return bx(2, 1.6);
     case 'bbq':
@@ -304,7 +438,7 @@ export function propSolid(p: PropDef): Box | Circle | null {
     case 'board':
       return bx(2.3, 0.3);
     case 'tower':
-      return { x: p.x, z: p.z, r: 1.7 };
+      return bx(2.4, 2.4); // the four legs (the tank is overhead)
     case 'post':
     case 'lamp':
       return { x: p.x, z: p.z, r: 0.18 };
@@ -343,29 +477,76 @@ export interface Solids {
   ellipses: Ellipse[];
 }
 
+export type SolidShape = ({ t: 'box' } & Box) | ({ t: 'circle' } & Circle) | ({ t: 'ellipse' } & Ellipse);
+/** One collider with a stable id (for the audit: what it is and which drawn thing it stands for). */
+export interface NamedSolid {
+  id: string;
+  shape: SolidShape;
+}
+
+const bx = (b: Box): SolidShape => ({ t: 'box', ...b });
+/** Side-door porch posts: offset along the face and out from the wall (drawn in world.ts). */
+export const PORCH_POST_X = 1.6;
+export const PORCH_POST_Z = 1.5;
+/** Outdoor arch: posts at +-1.3 (0.22 square), so +-1.41 overall. */
+export const GATE_HALF_W = 1.42;
+/** Bridge rail band inside each deck edge (rail 0.1 at 0.06 in, posts 0.12). */
+export const RAIL_W = 0.13;
+/** The auditorium's big screen: offset along its front from the centre (between its two doors). */
+export const AUDITORIUM_SCREEN_AT = -0.25;
+
+/** Every collider, named. `solids()` is exactly these. */
+export function namedSolids(): NamedSolid[] {
+  const out: NamedSolid[] = [];
+  const H = ['N', 'S', 'W', 'E'];
+  hedges().forEach((b, i) => out.push({ id: `hedge:${H[i]}`, shape: bx(b) }));
+  paddockFence().forEach((b, i) => out.push({ id: `fence:${i}`, shape: bx(b) }));
+  CHANNEL.forEach((b, i) => out.push({ id: `channel:${i ? 'E' : 'W'}`, shape: bx(b) }));
+  for (const b of BUILDINGS) {
+    out.push({ id: `building:${b.id}`, shape: bx({ x0: b.x - b.w / 2, z0: b.z - b.d / 2, x1: b.x + b.w / 2, z1: b.z + b.d / 2 }) });
+    // door frames, porches and sliding leaves stand proud of the wall: solid too
+    for (const d of b.doors) {
+      if (d.face === 'front') {
+        const out2 = 0.45; // as deep as the drawn frame and jambs; a pad edge just touches it
+        out.push({ id: `frame:${d.minigame}`, shape: bx({ x0: b.x + d.at - 1.5, z0: b.z + b.d / 2, x1: b.x + d.at + 1.5, z1: b.z + b.d / 2 + out2 }) });
+      } else out.push({ id: `frame:${d.minigame}`, shape: bx({ x0: b.x + b.w / 2, z0: b.z + d.at - 1.5, x1: b.x + b.w / 2 + 0.45, z1: b.z + d.at + 1.5 }) });
+      // the side door's porch stands on two posts
+      if (d.label === 'side' && d.face === 'front') for (const [k, sx] of [-PORCH_POST_X, PORCH_POST_X].entries()) out.push({ id: `porch-post:${d.minigame}:${k ? 'R' : 'L'}`, shape: bx({ x0: b.x + d.at + sx - 0.1, z0: b.z + b.d / 2 + PORCH_POST_Z - 0.1, x1: b.x + d.at + sx + 0.1, z1: b.z + b.d / 2 + PORCH_POST_Z + 0.1 }) });
+    }
+  }
+  // the paddock gate arch posts
+  [PADDOCK.gateZ0, PADDOCK.gateZ1].forEach((gz, i) => out.push({ id: `paddock-gate:${i}`, shape: bx({ x0: PADDOCK.x1 - 0.12, z0: gz - 0.12, x1: PADDOCK.x1 + 0.12, z1: gz + 0.12 }) }));
+  // outdoor door arches: posts and the closed gate leaves between them (a wall you walk round)
+  for (const d of DOORS) {
+    if (d.building) continue;
+    const w = doorwayOf(d);
+    out.push({ id: `gate:${d.minigame}`, shape: bx({ x0: w.x - GATE_HALF_W, z0: w.z - 0.12, x1: w.x + GATE_HALF_W, z1: w.z + 0.12 }) });
+  }
+  // the footbridge rails (posts and top rail) along both deck edges
+  out.push({ id: 'rail:W', shape: bx({ x0: BRIDGE.x0, z0: BRIDGE.z0, x1: BRIDGE.x0 + RAIL_W, z1: BRIDGE.z1 }) });
+  out.push({ id: 'rail:E', shape: bx({ x0: BRIDGE.x1 - RAIL_W, z0: BRIDGE.z0, x1: BRIDGE.x1, z1: BRIDGE.z1 }) });
+  for (const p of PROPS) {
+    const s = propSolid(p);
+    if (!s) continue;
+    out.push({ id: `prop:${p.kind}@${p.x},${p.z}`, shape: 'r' in s ? { t: 'circle', ...s } : bx(s) });
+  }
+  LAKES.forEach((e, i) => out.push({ id: `lake:${i ? 'E' : 'W'}`, shape: { t: 'ellipse', ...e } }));
+  return out;
+}
+
 let solidCache: Solids | null = null;
 /** Everything that blocks movement. */
 export function solids(): Solids {
   if (solidCache) return solidCache;
-  const boxes: Box[] = [...hedges(), ...paddockFence(), ...CHANNEL];
-  for (const b of BUILDINGS) {
-    boxes.push({ x0: b.x - b.w / 2, z0: b.z - b.d / 2, x1: b.x + b.w / 2, z1: b.z + b.d / 2 });
-    // door frames, porches and sliding leaves stand proud of the wall: solid too
-    for (const d of b.doors) {
-      if (d.face === 'front') {
-        const out = d.label === 'side' ? 0.5 : 0.45;
-        boxes.push({ x0: b.x + d.at - 1.5, z0: b.z + b.d / 2, x1: b.x + d.at + 1.5, z1: b.z + b.d / 2 + out });
-      } else boxes.push({ x0: b.x + b.w / 2, z0: b.z + d.at - 1.5, x1: b.x + b.w / 2 + 0.45, z1: b.z + d.at + 1.5 });
-    }
-  }
+  const boxes: Box[] = [];
   const circles: Circle[] = [];
-  for (const p of PROPS) {
-    const s = propSolid(p);
-    if (!s) continue;
-    if ('r' in s) circles.push(s);
-    else boxes.push(s);
+  const ellipses: Ellipse[] = [];
+  for (const { shape: s } of namedSolids()) {
+    if (s.t === 'box') boxes.push({ x0: s.x0, z0: s.z0, x1: s.x1, z1: s.z1 });
+    else if (s.t === 'circle') circles.push({ x: s.x, z: s.z, r: s.r });
+    else ellipses.push({ x: s.x, z: s.z, rx: s.rx, rz: s.rz });
   }
-  solidCache = { boxes, circles, ellipses: [...LAKES] };
+  solidCache = { boxes, circles, ellipses };
   return solidCache;
 }
 
@@ -705,6 +886,20 @@ export const NPCS: readonly NpcDef[] = [
   { id: 'n-regional-bar', kind: 'regional', x: 26.5, z: 17, loc: 'L10', roam: 2.5, seed: 51 },
 ];
 
+/** NPC body radius (m). */
+export const NPC_R = 0.42;
+/** Lanes in front of doors where NPCs may not stand: the marker, the walk out, the exit point. */
+export function NPC_LANES(): { id: string; x: number; z: number; r: number }[] {
+  return DOORS.flatMap((d) => [
+    { id: `${d.minigame}:marker`, x: d.x, z: d.z, r: 2.3 },
+    { id: `${d.minigame}:out`, x: (d.x + d.exitX) / 2, z: (d.z + d.exitZ) / 2, r: 1.8 },
+    { id: `${d.minigame}:exit`, x: d.exitX, z: d.exitZ, r: 1.4 },
+  ]);
+}
+
+/** The duck on the west lake (drawn in world.ts). */
+export const DUCK = { x: 0.9, z: -9.5 } as const;
+
 /** Bodiless voices: signs, the Chair, the crowd, the duck, the big screen. */
 export interface VoiceDef {
   id: string;
@@ -719,10 +914,10 @@ export interface VoiceDef {
 }
 
 export const VOICES: readonly VoiceDef[] = [
-  { id: 'v-chair', speaker: 'chair', x: -17, z: 14.2, y: 5.4, loc: 'L11', near: 4 },
-  { id: 'v-screen', speaker: 'screen', x: -24.5, z: 14.2, y: 3.6, loc: 'L11', near: 3.2 },
+  { id: 'v-chair', speaker: 'chair', x: -17, z: 12.7, y: 5.4, loc: 'L11', near: 4 },
+  { id: 'v-screen', speaker: 'screen', x: -20.25, z: 12.7, y: 3.6, loc: 'L11', near: 3.2 },
   { id: 'v-crowd-a', speaker: 'crowd', x: -20, z: 19, y: 3, loc: 'L11', near: 4.5 },
-  { id: 'v-sign-a', speaker: 'sign', x: -13.8, z: 15, y: 2.6, loc: 'L11', near: 3 },
+  { id: 'v-sign-a', speaker: 'sign', x: -12.8, z: 15, y: 2.6, loc: 'L11', near: 3 },
   { id: 'v-sign-atm', speaker: 'sign', x: -30.4, z: -34.6, y: 2.6, loc: 'L2', near: 3.5 },
   { id: 'v-sign-fr3', speaker: 'sign', x: 8.4, z: 12, y: 3, loc: 'L9', near: 3 },
   { id: 'v-sign-cr', speaker: 'sign', x: 0, z: -31.8, y: 3, loc: 'L4', near: 3 },
@@ -737,8 +932,8 @@ export const VOICES: readonly VoiceDef[] = [
 /** Places that tick a `hub:visit-*` moment when the player comes close. */
 export const VISITS: readonly { key: string; x: number; z: number; r: number }[] = [
   { key: 'hub:visit-atm-sign', x: -30.4, z: -34.6, r: 3.2 },
-  { key: 'hub:visit-session-delayed', x: -13.8, z: 15, r: 3 },
-  { key: 'hub:visit-big-screen', x: -24.5, z: 14.6, r: 2.6 },
+  { key: 'hub:visit-session-delayed', x: -12.8, z: 15, r: 3 },
+  { key: 'hub:visit-big-screen', x: -20.25, z: 13.1, r: 2.6 },
   { key: 'hub:visit-water-tower', x: 28, z: 35.5, r: 4.2 },
   { key: 'hub:visit-footbridge', x: 5, z: -9.6, r: 1.6 },
 ];

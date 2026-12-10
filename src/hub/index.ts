@@ -33,6 +33,7 @@ import { DOORS, DOOR_ORDER, TRIGGER_R, SPAWN, VISITS, guideRoute, kitSpot, moveB
 import { DOOR_CARD } from '../data/content/ui';
 import { KIT_COPY } from '../data/content/collectibles';
 import { buildWorld, type DoorHandle } from './world';
+import { follow, texelSnap } from './camfollow';
 import { drawCrumbs, drawLabels, projectTo, type Label } from './labels';
 import { DOOR_LOOK } from './doorlook';
 import { guideChip, hudButtonRects } from './hudlayout';
@@ -49,8 +50,14 @@ const CAM_OFF = new THREE.Vector3(0, 17.5, 21.8);
 const ZOOM = 1.22;
 const LEAD = 1.2;
 /** Dev/e2e only: `?hubslow=0.15` slows hub time so cutscenes can be captured frame by frame. */
-/** Dev/e2e only: `?hubcam=smooth` turns the texel-stepped camera off (for A/B flicker runs). */
-const CAM_STEPPED = new URLSearchParams(location.search).get('hubcam') !== 'smooth';
+/**
+ * Dev/e2e only, for A/B runs (tests/e2e/smooth.cjs, flicker.cjs): `?hubcam=smooth` turns texel
+ * snapping of the camera off; `?hubcam=lattice` is the old whole-texel camera (the world scrolled
+ * in whole low-res texels: uneven 2-2-3 px steps per frame, the "jittery walking").
+ */
+const HUBCAM = new URLSearchParams(location.search).get('hubcam');
+const CAM_STEPPED = HUBCAM !== 'smooth';
+const CAM_LATTICE = HUBCAM === 'lattice';
 const TIME_SCALE = Math.max(0.02, Math.min(1, Number(new URLSearchParams(location.search).get('hubslow')) || 1));
 
 const HINT_KEY = 'natcon.hubHintSeen';
@@ -178,11 +185,13 @@ export function startHub(app: App): void {
   const camStep = { x: 1e9, z: 1e9 };
   const cell = { x: 1e9, z: 1e9 };
   const drawn = { x: P.x, z: P.z };
+  /** This frame's sub-texel scroll of the picture (render texels, x right, y down). */
+  const shift = { x: 0, y: 0 };
+  const snapped = texelSnap(0, 0, 1, 1);
   const placeCamera = (tx: number, tz: number, zoom: number, dt: number, snap = false): void => {
-    const k = snap ? 1 : 1 - Math.exp(-dt * 3);
-    cam.x += (tx - cam.x) * k;
-    cam.z += (tz - cam.z) * k;
-    cam.zoom += (zoom - cam.zoom) * (snap ? 1 : 1 - Math.exp(-dt * 2));
+    cam.x = snap ? tx : follow(cam.x, tx, dt, 3);
+    cam.z = snap ? tz : follow(cam.z, tz, dt, 3);
+    cam.zoom = snap ? zoom : follow(cam.zoom, zoom, dt, 2);
     // Texel-stepped camera. A camera that glides by fractions of a low-res pixel makes every
     // texture line and thin edge shimmer as it is resampled each frame. Once the zoom is steady the
     // player is drawn on a lattice of one world-grid pixel (at the focus depth) and the camera keeps
@@ -192,7 +201,24 @@ export function startHub(app: App): void {
     let fz = cam.z;
     let px = P.x;
     let pz = P.z;
-    if (CAM_STEPPED && Math.abs(zoom - cam.zoom) < 0.004 && !snap) {
+    shift.x = shift.y = 0;
+    if (CAM_STEPPED && !CAM_LATTICE && Math.abs(zoom - cam.zoom) < 0.004 && !snap) {
+      // Texel-snapped camera + sub-texel scroll: the scene is rendered from the camera rounded to
+      // the nearest whole texel (in the camera's screen plane, at the focus depth), so every
+      // texel of the world keeps its exact look from frame to frame (no shimmer), and the
+      // leftover fraction moves the upscaled picture by whole DEVICE pixels (pipeline.setShift).
+      // The world then scrolls as smoothly as the camera glides; the player is drawn where they
+      // really are (the vertex snap keeps them crisp on the same lattice as the world).
+      const qx = (CAM_LEN * cam.zoom * Math.tan((camera.fov * Math.PI) / 360)) / (app.pipeline.H / 2);
+      const qz = (qx * CAM_LEN) / CAM_OFF.y;
+      const sn = texelSnap(cam.x, cam.z, qx, qz, snapped);
+      fx = sn.x;
+      fz = sn.z;
+      shift.x = sn.sx;
+      shift.y = sn.sy;
+      camStep.x = camStep.z = 1e9;
+      cell.x = cell.z = 1e9;
+    } else if (CAM_LATTICE && Math.abs(zoom - cam.zoom) < 0.004 && !snap) {
       const qx = (CAM_LEN * cam.zoom * Math.tan((camera.fov * Math.PI) / 360)) / (app.pipeline.H / 2);
       const qz = (qx * CAM_LEN) / CAM_OFF.y;
       // (the player's own lattice cell has hysteresis too: rubbing along a wall must not hop the world)
@@ -841,7 +867,11 @@ export function startHub(app: App): void {
           const sp = Math.min(1, m) * SPEED;
           const vx = (stick.x / m) * sp;
           const vz = (stick.y / m) * sp;
-          const n = moveBody(P.x, P.z, vx * dt, vz * dt);
+          // Sub-stepped (<= 3 cm a step): sliding along walls and round props then follows the
+          // same path at 30, 60 and 120 Hz instead of hopping by a frame-sized step.
+          const subs = Math.max(1, Math.ceil((sp * dt) / 0.03));
+          let n = { x: P.x, z: P.z };
+          for (let i = 0; i < subs; i++) n = moveBody(n.x, n.z, (vx * dt) / subs, (vz * dt) / subs);
           const moved = Math.hypot(n.x - P.x, n.z - P.z);
           P.vx = (n.x - P.x) / Math.max(dt, 1e-3);
           P.vz = (n.z - P.z) / Math.max(dt, 1e-3);
@@ -1048,6 +1078,7 @@ export function startHub(app: App): void {
       me.root.position.set(drawn.x, 0, drawn.z);
       ring.position.set(drawn.x, 0.125, drawn.z);
       updateFaders();
+      if (CAM_STEPPED && !CAM_LATTICE) app.pipeline.setShift(shift.x, shift.y);
       app.pipeline.render(scene, camera);
       perf.calls = app.pipeline.perf.calls;
       perf.tris = app.pipeline.perf.tris;
@@ -1142,7 +1173,7 @@ export function startHub(app: App): void {
   app.ui.toastTop = 20;
   (window as unknown as { __natconHub?: unknown }).__natconHub = {
     perf: () => ({ ...perf }),
-    state: () => ({ camX: camera.position.x, camZ: camera.position.z, drawnX: drawn.x, drawnZ: drawn.z, x: P.x, z: P.z, mode, screen: !!screen, modal: app.ui.modalOpen, walked: visit.walked, guide: visit.guide ?? autoGuide, clock }),
+    state: () => ({ camX: camera.position.x, camZ: camera.position.z, followX: cam.x, followZ: cam.z, drawnX: drawn.x, drawnZ: drawn.z, x: P.x, z: P.z, mode, screen: !!screen, modal: app.ui.modalOpen, walked: visit.walked, guide: visit.guide ?? autoGuide, clock }),
     tp: (x: number, z: number) => {
       const r = resolve(x, z);
       P.x = r.x;
@@ -1150,6 +1181,33 @@ export function startHub(app: App): void {
       placeCamera(P.x, P.z - LEAD, ZOOM, 0, true);
     },
     door: (id: MinigameId) => DOORS.find((d) => d.minigame === id) ?? null,
+    /** tests/e2e/smooth.cjs: hold the stick at (x, y) (-1..1, y = south), or release it (null). */
+    stick: (x: number | null, y = 0) => {
+      if (x === null) {
+        stick.active = false;
+        stick.x = stick.y = 0;
+      } else Object.assign(stick, { active: true, x, y });
+    },
+    /**
+     * tests/e2e/smooth.cjs: where a world point is SHOWN, in device px of the canvas: projected
+     * with this frame's camera, snapped to the render target's texel as the vertex snap does, then
+     * scaled and moved by the pipeline's sub-texel shift. `player` = the player's drawn chest.
+     */
+    screen: (x: number | 'player', y = 1, z = 0, ideal = false) => {
+      if (x === 'player') {
+        tmpV.copy(ideal ? new THREE.Vector3(P.x, 0, P.z) : me.root.position);
+        tmpV.y += y;
+      } else tmpV.set(x, y, z);
+      if (!ideal) return app.pipeline.shownAt(tmpV, camera);
+      // where it would be with an unsnapped camera at the true follow position, unsnapped
+      const ic = camera.clone();
+      ic.position.set(cam.x + CAM_OFF.x * cam.zoom, CAM_OFF.y * cam.zoom, cam.z + CAM_OFF.z * cam.zoom);
+      ic.lookAt(cam.x, 0, cam.z);
+      ic.updateMatrixWorld();
+      const v = tmpV.clone().project(ic);
+      const pl = app.pipeline;
+      return [(v.x * 0.5 + 0.5) * pl.renderW * pl.grid.s, (-v.y * 0.5 + 0.5) * pl.renderH * pl.grid.s];
+    },
   };
   // setScene clears overlays: open the title after it.
   if (mode === 'title') openTitle();

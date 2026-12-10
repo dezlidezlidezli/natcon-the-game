@@ -12,13 +12,21 @@ export interface HudRect {
 }
 
 export const HUD_BTN_W = 40;
+
+/** The last HUD rects handed out (UI grid units), read by the screen audit under ?probe=1. */
+export const HUD_PROBE: { safe: HudRect | null; games: HudRect | null; menu: HudRect | null; chip: HudRect | null; chipText: string } = { safe: null, games: null, menu: null, chip: null, chipText: '' };
+(globalThis as unknown as { __natconHud?: typeof HUD_PROBE }).__natconHud = HUD_PROBE;
 export const CHIP_PAD = 8;
 
 /** The Games and Menu buttons for a safe rect (left-handed swaps them, same area). */
 export function hudButtonRects(s: HudRect, leftHand = false): { games: HudRect; menu: HudRect } {
   const r1 = { x: s.x + s.w - HUD_BTN_W * 2 - 3, y: s.y, w: HUD_BTN_W, h: 24 };
   const r2 = { x: s.x + s.w - HUD_BTN_W, y: s.y, w: HUD_BTN_W, h: 24 };
-  return leftHand ? { games: r2, menu: r1 } : { games: r1, menu: r2 };
+  const out = leftHand ? { games: r2, menu: r1 } : { games: r1, menu: r2 };
+  HUD_PROBE.safe = s;
+  HUD_PROBE.games = out.games;
+  HUD_PROBE.menu = out.menu;
+  return out;
 }
 
 /**
@@ -34,5 +42,8 @@ export function guideChip(s: HudRect, name: string, tail: string): { text: strin
     const short = fitText(name, maxW - CHIP_PAD - textWidth(` ▶ ${tail}`));
     text = short.length >= 8 ? `${short} ▶ ${tail}` : fits(name) ? name : fitText(name, maxW - CHIP_PAD);
   }
-  return { text, rect: { x: s.x, y: s.y + 4, w: textWidth(text) + CHIP_PAD, h: 13 } };
+  const rect = { x: s.x, y: s.y + 4, w: textWidth(text) + CHIP_PAD, h: 13 };
+  HUD_PROBE.chip = rect;
+  HUD_PROBE.chipText = text;
+  return { text, rect };
 }

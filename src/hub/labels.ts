@@ -38,6 +38,28 @@ export interface Label {
 
 const v = new THREE.Vector3();
 
+/** Where each label was last drawn (key: kind + text), for the short hold below. */
+const held = new Map<string, { r: Rect; t: number }>();
+/** A label that loses its place for a moment keeps its last spot this long (s): no one-frame blinks. */
+export const LABEL_HOLD = 0.35;
+
+/** What the tag layer drew last frame, for the screen audit (tests/e2e/overlap.cjs); ?probe=1 only. */
+export interface LabelProbe {
+  frame: number;
+  t: number;
+  W: number;
+  H: number;
+  /** CSS px of the tag canvas on the page. */
+  css: { x: number; y: number; w: number; h: number };
+  labels: { kind: LabelKind; text: string; x: number; y: number; w: number; h: number; ax: number; ay: number; held: boolean }[];
+  player: Rect | null;
+  arrow: [number, number] | null;
+  obstacles: Rect[];
+}
+const PROBE = typeof location !== 'undefined' && new URLSearchParams(location.search).get('probe') === '1';
+let probeFrame = 0;
+const hits = (a: Rect, b: Rect): boolean => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+
 export function projectTo(p: THREE.Object3D | THREE.Vector3, camera: THREE.Camera, W: number, H: number): [number, number] | null {
   if (p instanceof THREE.Vector3) v.copy(p);
   else p.getWorldPosition(v);
@@ -72,18 +94,42 @@ export function drawLabels(
       arrow = h;
     }
   }
-  labels.sort((a, b) => b.prio - a.prio);
+  const probe: LabelProbe['labels'] = [];
+  const playerRect = player && !player.hidden ? placed[placed.length - 1] ?? null : null;
+  const obstacles = [...extraObstacles];
+  /** Place a label; if there is no room this frame, keep its spot from a moment ago (when still free). */
+  const place = (l: Label, _p: [number, number], x: number, y: number, w: number, h: number): { r: Rect; held: boolean } | null => {
+    const key = `${l.kind}|${l.text}`;
+    const r = placeLabel(x, y, w, h, placed, bounds);
+    if (r) {
+      held.set(key, { r, t: _t });
+      return { r, held: false };
+    }
+    const o = held.get(key);
+    const cx = Math.max(bounds.x, Math.min(bounds.x + bounds.w - w, x));
+    if (o && _t - o.t < LABEL_HOLD && o.r.w === w && o.r.h === h && Math.abs(o.r.x - cx) < 24 && !placed.some((q) => hits(q, o.r))) return { r: o.r, held: true };
+    return null;
+  };
+  labels.sort((a, b) => b.prio - a.prio || (a.text < b.text ? -1 : a.text > b.text ? 1 : 0));
   for (const l of labels) {
     const p = projectTo(l.anchor, camera, W, H);
     if (!p) continue;
-    if (p[0] < -60 || p[0] > W + 60 || p[1] < -30 || p[1] > H + 30) continue;
+    // off-screen cull with hysteresis: a label that is up stays up a little further out, so a
+    // texel-stepped camera bobbing an anchor across the line cannot blink it every frame
+    const last = held.get(`${l.kind}|${l.text}`);
+    const up = LABEL_HOLD > 0 && !!last && _t - last.t < LABEL_HOLD;
+    const mx = up ? 90 : 60;
+    const my = up ? 50 : 30;
+    if (p[0] < -mx || p[0] > W + mx || p[1] < -my || p[1] > H + my) continue;
     if (l.kind === 'bubble') {
       const lines = wrapText(l.text, 116);
       const w = Math.max(...lines.map((s) => textWidth(s))) + 8;
       const h = lines.length * 10 + 5;
-      const r = placeLabel(p[0] - (w >> 1), p[1] - h - 5, w, h, placed, bounds);
-      if (!r) continue;
+      const pr = place(l, p, p[0] - (w >> 1), p[1] - h - 5, w, h);
+      if (!pr) continue;
+      const r = pr.r;
       placed.push(r);
+      probe.push({ kind: l.kind, text: l.text, ...r, ax: p[0], ay: p[1], held: pr.held });
       pixelPanel(ctx, r.x, r.y, r.w, r.h, PAL.paper);
       // tail towards the speaker
       const tx = Math.max(r.x + 3, Math.min(r.x + r.w - 4, p[0]));
@@ -100,9 +146,11 @@ export function drawLabels(
     const iconW = l.kind === 'door' && l.look ? 10 : 0;
     const w = Math.max(textWidth(l.text, BODY), l.sub ? textWidth(l.sub, BODY) : 0) + 6 + iconW;
     const h = l.sub ? 21 : 11;
-    const r = placeLabel(p[0] - (w >> 1), l.kind === 'name' ? p[1] - h - 2 : p[1] - (h >> 1), w, h, placed, bounds);
-    if (!r) continue;
+    const pr = place(l, p, p[0] - (w >> 1), l.kind === 'name' ? p[1] - h - 2 : p[1] - (h >> 1), w, h);
+    if (!pr) continue;
+    const r = pr.r;
     placed.push(r);
+    probe.push({ kind: l.kind, text: l.text, ...r, ax: p[0], ay: p[1], held: pr.held });
     const x = r.x;
     const y = r.y;
     switch (l.kind) {
@@ -134,6 +182,15 @@ export function drawLabels(
       default:
         break;
     }
+  }
+  if (PROBE) {
+    const c = ctx.canvas as HTMLCanvasElement;
+    // the tag layer may be composited off-DOM: then it spans the whole viewport
+    const r0 = typeof c.getBoundingClientRect === 'function' && c.isConnected ? c.getBoundingClientRect() : null;
+    const b = r0 && r0.width > 0 ? r0 : { x: 0, y: 0, width: innerWidth, height: innerHeight };
+    (globalThis as unknown as { __natconLabels?: LabelProbe }).__natconLabels = {
+      frame: ++probeFrame, t: _t, W, H, css: { x: b.x, y: b.y, w: b.width, h: b.height }, labels: probe, player: playerRect, arrow, obstacles,
+    };
   }
   if (arrow) {
     const [ax, ay] = arrow;

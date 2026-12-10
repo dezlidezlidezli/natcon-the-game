@@ -5,7 +5,7 @@
 import * as THREE from 'three';
 import { BARKS, type Bark } from '../data/content/barks';
 import { CONTENT } from '../data/content/index';
-import { DOORS, NPCS, VOICES, BODY_R, moveBody, resolve, isBlocked, type NpcDef, type VoiceDef } from '../data/hub';
+import { NPCS, NPC_LANES, NPC_R, VOICES, BODY_R, moveBody, resolve, isBlocked, type NpcDef, type VoiceDef } from '../data/hub';
 import type { FactionId } from '../sim/ids';
 import { createRng, type Rng } from '../sim/rng';
 import { makeCharacter, type Character } from '../view/render/characters';
@@ -48,11 +48,7 @@ const banned = (text: string): boolean => /do\.? you\.? fight/i.test(text);
 const AUDIENCE = new Map(CONTENT.barks.map((b) => [b.id, b.toFactions]));
 
 /** Lanes in front of doors where NPCs may not stand (marker and exit point). */
-const LANES = DOORS.flatMap((d) => [
-  { x: d.x, z: d.z, r: 2.3 },
-  { x: (d.x + d.exitX) / 2, z: (d.z + d.exitZ) / 2, r: 1.8 },
-  { x: d.exitX, z: d.exitZ, r: 1.4 },
-]);
+const LANES = NPC_LANES();
 
 function outOfLanes(x: number, z: number): { x: number; z: number } {
   for (const l of LANES) {
@@ -100,7 +96,6 @@ export function makeVoices(scene: THREE.Scene): Voice[] {
   });
 }
 
-const NPC_R = 0.42;
 
 /** Step NPCs: wander, avoid each other and the player, keep door lanes clear. Returns the player push. */
 export function stepNpcs(npcs: Npc[], dt: number, rng: Rng, player: { x: number; z: number }, frozen: boolean): { x: number; z: number } {

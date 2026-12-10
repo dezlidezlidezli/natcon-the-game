@@ -61,7 +61,8 @@ export class PixelLayer {
     this.touched = false;
   }
 
-  present(): void {
+  /** `shift`: move the image by whole device px (the world layer follows the 3D sub-texel scroll). */
+  present(shift?: { x: number; y: number }): void {
     if (!this.touched) {
       if (this.shown) {
         this.out.clearRect(0, 0, this.canvas.width, this.canvas.height);
@@ -73,6 +74,6 @@ export class PixelLayer {
     const s = this.grid.s;
     this.out.imageSmoothingEnabled = false;
     this.out.clearRect(0, 0, this.canvas.width, this.canvas.height);
-    this.out.drawImage(this.off, 0, 0, this.grid.W * s, this.grid.H * s);
+    this.out.drawImage(this.off, shift ? shift.x : 0, shift ? shift.y : 0, this.grid.W * s, this.grid.H * s);
   }
 }

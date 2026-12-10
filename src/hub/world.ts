@@ -7,8 +7,9 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import {
-  BOUNDS, BRIDGE, BUILDINGS, CHANNEL, DOORS, GROUND_RECTS, HEDGE_T, LAKES, LAWN_PATHS, PADDOCK, PROPS,
-  paddockFence, type BuildingDef, type DoorDef, type PropDef,
+  AUDITORIUM_SCREEN_AT, BANK_Y, BOUNDS, BRIDGE, BUILDINGS, CHANNEL_Y, DOORS, DUCK, GROUND_RECTS, GROUND_Y, HEDGE_T, KERB_Y, LAKES, LINE_Y,
+  PADDOCK, PORCH_POST_X, PORCH_POST_Z, PROPS, WATER_Y, channelWater, kerbStrips, laneLines, lawnPathStrips, paddockFence,
+  type BuildingDef, type DoorDef, type PropDef,
 } from '../data/hub';
 import type { MinigameId } from '../sim/ids';
 import { INK, PAL, hex } from '../view/render/palette';
@@ -363,7 +364,7 @@ function buildBuilding(b: BuildingDef, fade: FadeBoxes): BuiltBuilding {
     if (d.label === 'side') {
       // a separate little porch so the side door reads as its own entrance
       addBox(dg, 3.6, 0.18, 1.6, col(PAL.flyer[2]), 0, 3.35, 0.8);
-      for (const sx of [-1.6, 1.6]) addBox(dg, 0.16, 3.35, 0.16, frame, sx, 1.68, 1.5);
+      for (const sx of [-PORCH_POST_X, PORCH_POST_X]) addBox(dg, 0.16, 3.35, 0.16, frame, sx, 1.68, PORCH_POST_Z);
     }
     const tagAnchor = new THREE.Object3D();
     tagAnchor.position.set(0, d.label === 'side' ? 3.95 : 3.55, 0.4);
@@ -393,8 +394,8 @@ function buildBuilding(b: BuildingDef, fade: FadeBoxes): BuiltBuilding {
   }
   // A big screen through the auditorium window (H10).
   if (b.id === 'auditorium') {
-    addBox(g, 2.6, 1.2, 0.22, flat({ color: hex(PAL.you[1]) }), -4.5, 1.6, b.d / 2 + 0.13);
-    addBox(g, 1.2, 0.5, 0.24, flat({ color: hex(PAL.marker[1]) }), -4.9, 1.7, b.d / 2 + 0.19);
+    addBox(g, 2.6, 1.2, 0.22, flat({ color: hex(PAL.you[1]) }), AUDITORIUM_SCREEN_AT, 1.6, b.d / 2 + 0.13);
+    addBox(g, 1.2, 0.5, 0.24, flat({ color: hex(PAL.marker[1]) }), AUDITORIUM_SCREEN_AT - 0.4, 1.7, b.d / 2 + 0.19);
   }
   LowResPipeline.mark(g, propId(), OUTLINE.prop);
   for (const l of leaves) bakeLocal(l);
@@ -714,7 +715,7 @@ export function buildWorld(): World {
     apron: step({ map: TEX.concrete() }),
   };
   /** Stacked ground layers, each at least 0.01 m above whatever it can overlap (no depth fighting). */
-  const Y = { lawn: 0.01, paddock: 0.01, road: 0.03, carpark: 0.03, path: 0.06, apron: 0.07 } as const;
+  const Y = GROUND_Y;
   const TAG = {
     road: { id: GROUND.road, prio: OUTLINE.apron },
     carpark: { id: GROUND.road, prio: OUTLINE.apron },
@@ -727,54 +728,34 @@ export function buildWorld(): World {
   const lines: THREE.BufferGeometry[] = [];
   for (const r of GROUND_RECTS) {
     scene.add(ground(mats[r.kind], r.x0, r.z0, r.x1, r.z1, Y[r.kind], TAG[r.kind]));
-    if (r.kind === 'road' || r.kind === 'carpark') {
-      const w = r.x1 - r.x0;
-      const d = r.z1 - r.z0;
-      for (const [x, z, ww, dd] of [[r.x0 + w / 2, r.z0, w, 0.3], [r.x0 + w / 2, r.z1, w, 0.3], [r.x0, r.z0 + d / 2, 0.3, d], [r.x1, r.z0 + d / 2, 0.3, d]] as const) {
-        const geo = new THREE.PlaneGeometry(ww, dd);
-        geo.rotateX(-Math.PI / 2);
-        geo.translate(x, 0.04, z);
-        kerbs.push(geo);
-      }
-    }
-    if (r.kind === 'road' && r.x1 - r.x0 > 20) {
-      for (let x = r.x0 + 1; x < r.x1 - 1; x += 3) {
-        const geo = new THREE.PlaneGeometry(1.5, 0.18);
-        geo.rotateX(-Math.PI / 2);
-        geo.translate(x, 0.05, (r.z0 + r.z1) / 2);
-        lines.push(geo);
-      }
-    }
-    if (r.kind === 'carpark') {
-      // bays along the north and south edges
-      for (let x = r.x0 + 1.2; x < r.x1 - 1; x += 3.4) {
-        for (const z of [r.z0 + 2.6, r.z1 - 2.6]) {
-          const geo = new THREE.PlaneGeometry(0.14, 4.6);
-          geo.rotateX(-Math.PI / 2);
-          geo.translate(x, 0.05, z);
-          lines.push(geo);
-        }
-      }
-    }
   }
+  // kerbs and lane lines come from the layout data (the audit checks the same strips)
+  const flatStrip = (b: { x0: number; z0: number; x1: number; z1: number }, y: number): THREE.BufferGeometry => {
+    const geo = new THREE.PlaneGeometry(b.x1 - b.x0, b.z1 - b.z0);
+    geo.rotateX(-Math.PI / 2);
+    geo.translate((b.x0 + b.x1) / 2, y, (b.z0 + b.z1) / 2);
+    return geo;
+  };
+  for (const b of kerbStrips()) kerbs.push(flatStrip(b, KERB_Y));
+  for (const b of laneLines()) lines.push(flatStrip(b, LINE_Y));
   const kerbMesh = merged(kerbs, step({ color: hex(PAL.concrete[3]) }));
   kerbMesh.userData.noMask = true;
   scene.add(kerbMesh);
   const lineMesh = merged(lines, flat({ color: hex(PAL.path[3]) }));
   lineMesh.userData.noMask = true;
   scene.add(lineMesh);
-  // diagonal lawn paths
-  for (const [[ax, az], [bx, bz]] of LAWN_PATHS as [[number, number], [number, number]][]) {
-    const len = Math.hypot(bx - ax, bz - az);
-    const geo = new THREE.PlaneGeometry(1.6, len, 1, Math.ceil(len / 4));
+  // diagonal lawn paths (split where they cross, so no two strips overlap)
+  for (const o of lawnPathStrips()) {
+    const len = o.hl * 2;
+    const geo = new THREE.PlaneGeometry(o.hw * 2, len, 1, Math.max(1, Math.ceil(len / 4)));
     const uv = geo.attributes.uv as THREE.BufferAttribute;
     const pos = geo.attributes.position as THREE.BufferAttribute;
     for (let i = 0; i < uv.count; i++) uv.setXY(i, pos.getX(i), pos.getY(i));
     const m = new THREE.Mesh(geo, mats.path);
     m.rotation.order = 'YXZ';
-    m.rotation.y = -Math.atan2(bx - ax, bz - az);
+    m.rotation.y = -Math.atan2(o.ux, o.uz);
     m.rotation.x = -Math.PI / 2;
-    m.position.set((ax + bx) / 2, Y.path, (az + bz) / 2);
+    m.position.set(o.cx, Y.path, o.cz);
     LowResPipeline.mark(m, GROUND.path, OUTLINE.path);
     scene.add(m);
   }
@@ -783,14 +764,14 @@ export function buildWorld(): World {
   const waterM = step({ map: TEX.water() });
   const bankM = step({ map: TEX.mud() });
   for (const l of LAKES) {
-    const bank = ellipseMesh(l.x, l.z, l.rx + 0.7, l.rz + 0.6, bankM, 0.02);
+    const bank = ellipseMesh(l.x, l.z, l.rx + 0.7, l.rz + 0.6, bankM, BANK_Y);
     LowResPipeline.mark(bank, GROUND.bank, OUTLINE.bank);
     scene.add(bank);
-    const w = ellipseMesh(l.x, l.z, l.rx, l.rz, waterM, 0.04);
+    const w = ellipseMesh(l.x, l.z, l.rx, l.rz, waterM, WATER_Y);
     LowResPipeline.mark(w, GROUND.water, OUTLINE.water);
     scene.add(w);
   }
-  for (const c of [...CHANNEL, { x0: BRIDGE.x0, z0: CHANNEL[0]!.z0, x1: BRIDGE.x1, z1: CHANNEL[0]!.z1 }]) scene.add(ground(waterM, c.x0, c.z0, c.x1, c.z1, 0.04, { id: GROUND.water, prio: OUTLINE.water }));
+  for (const c of channelWater()) scene.add(ground(waterM, c.x0, c.z0, c.x1, c.z1, CHANNEL_Y, { id: GROUND.water, prio: OUTLINE.water }));
   {
     const br = new THREE.Group();
     const wood = step({ map: TEX.wood() });
@@ -1002,7 +983,7 @@ export function buildWorld(): World {
   LowResPipeline.mark(duck, propId(), OUTLINE.prop);
   scene.add(duck);
   // calm and cheap: the duck sits still on the water (nothing animates but walkers and the guide)
-  duck.position.set(-1.5 + 2.4, 0.02, -9.5);
+  duck.position.set(DUCK.x, 0.02, DUCK.z);
   duck.rotation.y = Math.PI / 2;
 
   // everything that never moves becomes a handful of merged meshes (one per look and cell)

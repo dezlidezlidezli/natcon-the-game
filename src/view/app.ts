@@ -122,7 +122,7 @@ export class App {
         console.error('[app] scene tick failed', err);
       }
       this.ui.render(now / 1000);
-      this.tags.present();
+      this.tags.present(this.pipeline.shiftPx);
       this.uiLayer.present();
       this.pipeline.frameEnd(performance.now() - t0);
       if (first) {
@@ -132,7 +132,12 @@ export class App {
       }
     };
     // `?step=1` (play-test harness): no rAF loop; game time moves only through window.__ncStep.
-    if (steppedRequested()) return installStepped(frame);
+    if (steppedRequested()) {
+      // tests/e2e/smooth.cjs: one drawn frame at an arbitrary timestamp (simulates 30/120 Hz
+      // refresh without touching the stepped game clock's own 1/60 s frames).
+      (window as unknown as { __ncFrameAt?: (now: number) => void }).__ncFrameAt = (now: number) => frame(now);
+      return installStepped(frame);
+    }
     const loop = (now: number): void => {
       requestAnimationFrame(loop);
       frame(now);

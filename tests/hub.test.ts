@@ -255,6 +255,31 @@ describe('hub collision at fences', () => {
     for (const d of DOORS) expect(doorSignFor(d.x, d.z)).toBe(d.minigame);
   });
 
+  it('door signs do not blink: a wobbling walker on the line between two doors switches once', async () => {
+    const { doorSignFor, resetDoorSign, SIGN_R } = await import('../src/data/hubSigns');
+    const a = DOORS.find((d) => d.minigame === 'checkin')!;
+    const b = DOORS.find((d) => d.minigame === 'chant')!;
+    const flips = (sticky: boolean): number => {
+      resetDoorSign();
+      let last: string | null = null;
+      let n = 0;
+      // walk from a to b at 60 fps with a small side-to-side wobble (a thumb on the stick)
+      for (let i = 0; i <= 600; i++) {
+        const k = i / 600;
+        const w = Math.sin(i * 1.7) * 0.4;
+        const x = a.x + (b.x - a.x) * k + w;
+        const z = a.z + (b.z - a.z) * k + Math.cos(i * 2.3) * 0.4;
+        const id = sticky ? doorSignFor(x, z) : doorSignFor(x, z, SIGN_R, null);
+        if (id !== last) n++;
+        last = id;
+      }
+      return n;
+    };
+    expect(flips(false), 'without hysteresis (the play-test blink)').toBeGreaterThan(3);
+    expect(flips(true)).toBe(2); // none -> check-in -> chant-off
+    resetDoorSign();
+  });
+
   it('the guide chip never runs under the Games / Menu buttons (320-390 wide)', async () => {
     const { guideChip, hudButtonRects } = await import('../src/hub/hudlayout');
     const names = ['Check-in', 'Cog the Motions', 'Business Committee', 'Dining Hall Rush', 'Avoid Student Media', 'Mix the Punch', 'Quorum Pull', 'En Bloc Rush', 'Chant-off', 'Key AND Towel', 'An Extremely Long Minigame Name For Testing'];

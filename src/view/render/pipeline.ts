@@ -98,6 +98,19 @@ export class LowResPipeline {
   renderW = 4;
   renderH = 4;
   private rs = 1;
+  /**
+   * Sub-texel scroll. A scene whose camera moves in whole texels (the hub: no shimmer) passes the
+   * camera's leftover fraction here every frame; the colour target is then rendered one texel
+   * larger on every side and the upscaled image is moved by that fraction in whole device pixels,
+   * so the world scrolls smoothly at device resolution while every texel stays crisp. Cleared at
+   * each frameBegin: scenes that never call setShift (the minigames) render exactly as before.
+   */
+  private shiftOn = false;
+  private margin = 0;
+  /** This frame's image shift in whole device px (x right, y down). */
+  readonly shiftPx = { x: 0, y: 0 };
+  private projSave = new THREE.Matrix4();
+  private projScale = new THREE.Matrix4();
   /** The governor runs only when true (off under SwiftShader, where timings are meaningless). */
   autoQuality = false;
   private gov = { last: 0, ema: 16.7, js: 4, slow: 0, fast: 0, steppedUp: false };
@@ -217,12 +230,17 @@ export class LowResPipeline {
     this.rs = rs;
     this.renderW = Math.ceil(this.DW / rs);
     this.renderH = Math.ceil(this.DH / rs);
-    this.rtColor.setSize(this.renderW, this.renderH);
-    const mw = this.quality >= 2 ? Math.ceil(this.renderW / 2) : this.renderW;
-    const mh = this.quality >= 2 ? Math.ceil(this.renderH / 2) : this.renderH;
+    const M = this.margin;
+    const tw = this.renderW + 2 * M;
+    const th = this.renderH + 2 * M;
+    this.rtColor.setSize(tw, th);
+    const mw = this.quality >= 2 ? Math.ceil(tw / 2) : tw;
+    const mh = this.quality >= 2 ? Math.ceil(th / 2) : th;
     this.rtMask.setSize(mw, mh);
     (this.post.uniforms.texel as THREE.IUniform<THREE.Vector2>).value.set(1 / mw, 1 / mh);
-    snapUniform.value.set(this.renderW / 2, this.renderH / 2);
+    // (with a margin the snap lattice is the same one as without: ndc is scaled by W / (W + 2M))
+    snapUniform.value.set(tw / 2, th / 2);
+    this.projScale.makeScale(this.renderW / tw, this.renderH / th, 1);
   }
 
   /** Set the quality level (0..2). `pin` stops the governor (dev hook, `?quality=`). */
@@ -268,6 +286,17 @@ export class LowResPipeline {
         }
       } else g.fast = 0;
     }
+  }
+
+  /**
+   * This frame: show the image moved by (x, y) render texels (x right, y down; |x|, |y| <= 1),
+   * rounded to whole device pixels. Call before render(); the hub's camera remainder.
+   */
+  setShift(x: number, y: number): void {
+    const s = this.rs;
+    this.shiftOn = true;
+    this.shiftPx.x = Math.round(Math.max(-1, Math.min(1, x)) * s);
+    this.shiftPx.y = Math.round(Math.max(-1, Math.min(1, y)) * s);
   }
 
   /** Tag every mesh under `obj` with an outline id. prio >= .5 draws ink; lower draws a soft seam. */
@@ -332,6 +361,11 @@ export class LowResPipeline {
         pc.updateProjectionMatrix();
       }
     }
+    const M = this.shiftOn ? 1 : 0;
+    if (M !== this.margin) {
+      this.margin = M;
+      if (this.DW > 4) this.applySize();
+    }
     if (!clock.drawing) return; // stepped play-test clock: an intermediate frame nobody sees
     (this.post.uniforms.outlines as THREE.IUniform<number>).value = this.outlines ? 1 : 0;
     const sf = scene.fog as THREE.Fog | null;
@@ -344,6 +378,12 @@ export class LowResPipeline {
     info.autoReset = false;
     const c0 = info.render.calls;
     const t0 = info.render.triangles;
+    // overscan: the same frustum lands on the inner renderW x renderH texels of the larger target
+    const pm = (camera as THREE.PerspectiveCamera).projectionMatrix;
+    if (M) {
+      this.projSave.copy(pm);
+      pm.premultiply(this.projScale);
+    }
     r.setRenderTarget(this.rtColor);
     r.render(scene, camera);
     if (this.outlines) {
@@ -373,10 +413,16 @@ export class LowResPipeline {
       scene.background = bg;
       scene.fog = fog;
     }
+    if (M) pm.copy(this.projSave);
     r.setRenderTarget(null);
-    // Exact integer upscale, top-left aligned; overflow past the canvas is clipped (bleed).
+    // Exact integer upscale, top-left aligned (moved by the sub-texel shift, margin outside the
+    // canvas); overflow past the canvas is clipped (bleed).
     const s = this.rs;
-    r.setViewport(0, this.DH - this.renderH * s, this.renderW * s, this.renderH * s);
+    const ox = M ? this.shiftPx.x - M * s : 0;
+    const oy = M ? this.shiftPx.y - M * s : 0;
+    const tw = (this.renderW + 2 * M) * s;
+    const th = (this.renderH + 2 * M) * s;
+    r.setViewport(ox, this.DH - oy - th, tw, th);
     r.render(this.postScene, this.postCam);
     r.setViewport(0, 0, this.DW, this.DH);
     this.perf.calls += info.render.calls - c0;
@@ -387,6 +433,8 @@ export class LowResPipeline {
   /** App loop: a new frame starts (`now` = the rAF timestamp). */
   frameBegin(now: number): void {
     this.govern(now);
+    this.shiftOn = false;
+    this.shiftPx.x = this.shiftPx.y = 0;
     this.perf.calls = 0;
     this.perf.tris = 0;
   }
@@ -408,6 +456,20 @@ export class LowResPipeline {
     // the render target may be coarser than the world grid (quality > 0): map through device px
     const k = this.rs / this.grid.s;
     return [Math.round((v.x * 0.5 + 0.5) * this.renderW * k), Math.round((-v.y * 0.5 + 0.5) * this.renderH * k)];
+  }
+
+  /**
+   * Where a world point is shown on the canvas, in device px (x right, y down), as the vertex
+   * snap places it plus this frame's shift (tests/e2e/smooth.cjs). NaN when behind the camera.
+   */
+  shownAt(p: THREE.Vector3, camera: THREE.Camera): [number, number] {
+    const v = p.clone().project(camera);
+    if (v.z > 1) return [NaN, NaN];
+    const hw = this.renderW / 2;
+    const hh = this.renderH / 2;
+    const tx = Math.floor(v.x * hw + 0.5) + hw;
+    const ty = hh - Math.floor(v.y * hh + 0.5);
+    return [tx * this.rs + this.shiftPx.x, ty * this.rs + this.shiftPx.y];
   }
 
   dispose(): void {
