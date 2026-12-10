@@ -3,13 +3,13 @@
  * bot reads the puzzle for a moment before tapping.
  */
 import type { Bot } from '../../sim/minigame';
-import { LAYOUT, type DiningInput, type DiningState, type Puzzle } from './sim';
+import { buttonsFor, type DiningInput, type DiningState, type Puzzle } from './sim';
 import { dishByName, fits } from './questions';
 
 type B = Bot<DiningState, DiningInput>;
 
-const tapButton = (i: number): DiningInput[] => {
-  const b = LAYOUT.buttons[i]!;
+const tapButton = (i: number, n = 3): DiningInput[] => {
+  const b = buttonsFor(n)[i]!;
   return [{ t: 'down', x: b.x + b.w / 2, y: b.y + b.h / 2 }];
 };
 
@@ -26,7 +26,7 @@ export function solve(p: Readonly<Puzzle>): number {
 export const win: B = (s) => {
   const p = s.puzzle;
   if (!p || s.tick - p.t0 < 72) return [];
-  return tapButton(solve(p));
+  return tapButton(solve(p), p.options.length);
 };
 
 /** A per-question number in 0..n-1 that stays fixed while the question is up. */
@@ -37,33 +37,35 @@ const roll = (s: Readonly<DiningState>, salt: number, n: number): number => {
   return ((h ^ (h >>> 16)) >>> 0) % n;
 };
 
-/** A careful first-timer: reads each question for 2.5-3.5 s, right about 88% of the time. */
+/** A careful first-timer: thinks 1.2-2.2 s a question; wrong 6% of the time on three options,
+ *  14% on the four-option near-miss orders. */
 export const human: B = (s) => {
   const p = s.puzzle;
-  if (!p || s.tick - p.t0 !== 150 + roll(s, 1, 61)) return [];
+  if (!p || s.tick - p.t0 !== 72 + roll(s, 1, 61)) return [];
   const right = solve(p);
-  return tapButton(roll(s, 2, 100) < 12 ? (right + 1) % 3 : right);
+  const n = p.options.length;
+  return tapButton(roll(s, 2, 100) < (n === 4 ? 14 : 6) ? (right + 1) % n : right, n);
 };
 
 /** Always right, but waits 6 s on every question: the queue moves on and it never gets served. */
 export const wait6: B = (s) => {
   const p = s.puzzle;
   if (!p || s.tick - p.t0 !== 360) return [];
-  return tapButton(solve(p));
+  return tapButton(solve(p), p.options.length);
 };
 
 /** Slow reader (5 s a puzzle), wrong about one time in three: gains a little, never reaches. */
 export const dawdle: B = (s, rng) => {
   const p = s.puzzle;
   if (!p || s.tick - p.t0 !== 300) return [];
-  return tapButton(rng.chance(0.3) ? (p.answer + 2) % 3 : p.answer);
+  return tapButton(rng.chance(0.3) ? (p.answer + 2) % p.options.length : p.answer, p.options.length);
 };
 
 /** Always taps a wrong answer: bumped to the back of the queue. Lapses. */
 export const fail: B = (s) => {
   const p = s.puzzle;
   if (!p || s.tick - p.t0 < 60) return [];
-  return tapButton((p.answer + 1) % 3);
+  return tapButton((p.answer + 1) % p.options.length, p.options.length);
 };
 
 /** Does nothing. Lapses. */

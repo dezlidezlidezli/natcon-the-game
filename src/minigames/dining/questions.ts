@@ -12,8 +12,8 @@ export interface DiningQuestion {
   id: string;
   kind: DiningKind;
   prompt: string;
-  /** Exactly three options; `answer` is the index of the right one. */
-  options: readonly [string, string, string];
+  /** Three options (four for later dish orders); `answer` is the index of the right one. */
+  options: readonly string[];
   answer: number;
   /** Needs a sum: at most one question in three is maths (see the deck in sim.ts). */
   maths?: boolean;
@@ -42,19 +42,20 @@ interface ProcRng {
 
 const money = (c: number): string => (c % 100 === 0 ? `$${c / 100}` : `$${(c / 100).toFixed(2)}`);
 
-/** Three distinct options around `ans`: one below and one above, or two on one side. */
-function near(rng: ProcRng, ans: number, step: number, lo: number): number[] {
-  const shapes = [[-1, 1], [-2, -1], [1, 2]].filter((sh) => ans + sh[0]! * step >= lo);
+/** Three (or four) distinct options around `ans`, within two (three) steps of it. */
+function near(rng: ProcRng, ans: number, step: number, lo: number, four = false): number[] {
+  const shapes = (four ? [[-1, 1, 2], [-2, -1, 1], [1, 2, 3], [-1, 1, -2]] : [[-1, 1], [-2, -1], [1, 2]]).filter((sh) => Math.min(...sh) * step + ans >= lo);
   const sh = rng.pick(shapes);
-  return [ans, ans + sh[0]! * step, ans + sh[1]! * step];
+  return [ans, ...sh.map((k) => ans + k * step)];
 }
 
 function proc(kind: DiningKind, id: string, prompt: string, vals: number[], fmt: (n: number) => string, hard: boolean): DiningQuestion {
-  return { id, kind, maths: true, hard, prompt, options: [fmt(vals[0]!), fmt(vals[1]!), fmt(vals[2]!)], answer: 0 };
+  return { id, kind, maths: true, hard, prompt, options: vals.map(fmt), answer: 0 };
 }
 
 /** A generated arithmetic / procedure question (the right option is index 0; the sim shuffles). */
-export function procQuestion(rng: ProcRng, kind: ProcKind, id: string): DiningQuestion {
+/** `four`: four close options (later questions). */
+export function procQuestion(rng: ProcRng, kind: ProcKind, id: string, four = false): DiningQuestion {
   const n = String;
   switch (kind) {
     case 'thirds': {
@@ -63,12 +64,12 @@ export function procQuestion(rng: ProcRng, kind: ProcKind, id: string): DiningQu
       let v = rng.int(13, 31);
       if (v % 3 === 0) v++;
       const ans = Math.ceil((2 * v) / 3);
-      return proc('vote', id, `${v} vote. Two-thirds or more must say yes. Fewest yes votes?`, near(rng, ans, 1, 1), n, true);
+      return proc('vote', id, `${v} vote. Two-thirds or more must say yes. Fewest yes votes?`, near(rng, ans, 1, 1, four), n, true);
     }
     case 'quorum': {
-      // Even memberships only, so "half plus one" is unambiguous.
-      const m = 2 * rng.int(12, 28);
-      return proc('vote', id, `Quorum is half plus one. ${m} members. Quorum is?`, near(rng, m / 2 + 1, 1, 1), n, true);
+      // Odd memberships, "more than half": one step of thought (37 -> 19), no tie to argue.
+      const m = 2 * rng.int(12, 28) + 1;
+      return proc('vote', id, `Quorum is more than half. ${m} members. Fewest for quorum?`, near(rng, (m + 1) / 2, 1, 1, four), n, true);
     }
     case 'abstain': {
       // Majority of those voting: the trap is counting the abstainers (majority of everyone present).
@@ -80,7 +81,7 @@ export function procQuestion(rng: ProcRng, kind: ProcKind, id: string): DiningQu
       const trap = Math.floor(present / 2) + 1;
       const third = rng.pick([ans - 1, ans + 1].filter((x) => x !== trap));
       // "More than half" of an even number of voters: no tie to argue about.
-      return proc('vote', id, `${present} here, ${abst} abstain. Yes must be over half of votes cast. Fewest?`, [ans, trap, third], n, true);
+      return proc('vote', id, `${present} here, ${abst} abstain. Over half of votes cast. Fewest yes to pass?`, four ? [ans, trap, third, [ans - 1, ans + 1, ans + 2].find((x) => x !== trap && x !== third)!] : [ans, trap, third], n, true);
     }
     case 'change2': {
       // Conference procedure, not shopping: fees paid at the registration desk.
@@ -88,13 +89,13 @@ export function procQuestion(rng: ProcRng, kind: ProcKind, id: string): DiningQu
       const [a, b] = rng.shuffle(items) as [[string, number], [string, number]];
       const cost = a[1] + b[1];
       const paid = cost < 5000 ? 5000 : 10000;
-      return proc('change', id, `${a[0]} ${money(a[1])} + ${b[0].toLowerCase()} ${money(b[1])}. Paid ${money(paid)}. Change?`, near(rng, paid - cost, 100, 100), money, false);
+      return proc('change', id, `${a[0]} ${money(a[1])} + ${b[0].toLowerCase()} ${money(b[1])}. Paid ${money(paid)}. Change?`, near(rng, paid - cost, 100, 100, four), money, false);
     }
     case 'speakers': {
       const pos = rng.int(6, 11);
       const gone = rng.int(1, 3);
       const ord = pos === 11 ? '11th' : `${pos}th`;
-      return proc('queue', id, `You're ${ord} to speak. ${gone === 1 ? 'One' : gone === 2 ? 'Two' : 'Three'} ahead withdraw. How many before you?`, near(rng, pos - 1 - gone, 1, 1), n, false);
+      return proc('queue', id, `You're ${ord} to speak. ${gone === 1 ? 'One' : gone === 2 ? 'Two' : 'Three'} ahead withdraw. How many before you?`, near(rng, pos - 1 - gone, 1, 1, four), n, false);
     }
   }
 }
@@ -158,6 +159,18 @@ export const DISHES: readonly Dish[] = [
   // peanut noodles often carry fish sauce: vegetarian depends on the recipe
   dish('Peanut noodle salad', N, N, N, T, F, N, { nutFree: 'Noodles have peanuts' }),
   dish('Almond cake', N, T, N, N, F, N, { nutFree: 'Cake has almonds' }),
+  // near misses: each fits most cards and fails one need for a reason the name states plainly
+  dish('Bean chilli + rice', T, T, T, T, T, T),
+  dish('Garden salad + feta', F, T, T, F, T, N, { vegan: 'Feta is cheese', dairyFree: 'Feta is cheese' }),
+  dish('Garden salad + walnuts', T, T, T, T, F, T, { nutFree: 'Salad has walnuts' }),
+  dish('Fruit salad + cream', F, T, T, F, T, T, { vegan: 'Cream is dairy', dairyFree: 'Cream is dairy' }),
+  dish('Chicken + almond salad', F, F, T, T, F, N, { vegan: 'Salad has chicken', vegetarian: 'Salad has chicken', nutFree: 'Salad has almonds' }),
+  dish('Rice + cashew stir-fry', T, T, N, T, F, T, { nutFree: 'Stir-fry has cashews' }),
+  dish('Peanut tofu + rice', T, T, N, T, F, T, { nutFree: 'Tofu has peanut sauce' }),
+  dish('Bean chilli + cheese', F, T, T, F, T, N, { vegan: 'Chilli has cheese', dairyFree: 'Chilli has cheese' }),
+  dish('Dahl + naan', N, T, F, N, T, T, { glutenFree: 'Naan has gluten' }),
+  dish('Lentil soup + bread', N, T, F, N, T, T, { glutenFree: 'Bread has gluten' }),
+  dish('Ham salad', F, F, T, T, T, F, { vegan: 'Salad has ham', vegetarian: 'Salad has ham', halalOk: 'Ham is pork' }),
 ];
 
 /** Needs asked one at a time (the first delegates), and the pairs asked later. */
@@ -173,6 +186,13 @@ export const TWO_NEEDS: readonly (readonly [Need, Need])[] = [
   ['dairyFree', 'nutFree'],
   // HALAL only in a pair: the close call is a non-pork dish that fails the other need
   ['halalOk', 'glutenFree'],
+];
+/** Three-need cards, from the sixth question on: each has two near misses that fit two needs. */
+export const THREE_NEEDS: readonly (readonly [Need, Need, Need])[] = [
+  ['vegan', 'glutenFree', 'nutFree'],
+  ['vegetarian', 'dairyFree', 'nutFree'],
+  ['vegetarian', 'glutenFree', 'nutFree'],
+  ['halalOk', 'glutenFree', 'dairyFree'],
 ];
 
 export const fits = (d: Dish, needs: readonly Need[]): boolean => needs.every((n) => d.tags[n] === true);
@@ -198,7 +218,13 @@ export const hasPork = (d: Dish): boolean => d.tags.halalOk === false;
  * When a need is vegan or vegetarian, at most one distractor has meat, so the question is never
  * "spot the one without meat" (play-test giveaway: two meat dishes against one veg one).
  */
+/** A near miss: plainly fits every need on the card but one, and plainly fails that one. */
+export const nearMiss = (d: Dish, needs: readonly Need[]): boolean =>
+  fails(d, needs).length === 1 && needs.filter((n) => d.tags[n] === true).length === needs.length - 1;
+
 export function fairDishOptions(ds: readonly Dish[], needs: readonly Need[]): boolean {
+  if (ds.length === 4 && ds.filter((d) => nearMiss(d, needs)).length < 2) return false;
+  if (new Set(ds).size !== ds.length) return false;
   if (ds.filter((d) => fits(d, needs)).length !== 1) return false;
   const wrong = ds.filter((d) => !fits(d, needs));
   if (!wrong.every((d) => fails(d, needs).length > 0)) return false;
@@ -208,29 +234,39 @@ export function fairDishOptions(ds: readonly Dish[], needs: readonly Need[]): bo
   return true;
 }
 
-/** A dish question for the given needs, always passing `fairDishOptions`. */
-export function dishQuestion(rng: PickRng, needs: readonly Need[], id: string): DiningQuestion {
+/**
+ * A dish question for the given needs, always passing `fairDishOptions`. With `four`, four
+ * options: the one that fits, two near misses (each fails exactly one need, for a reason its name
+ * states) and one more plain miss.
+ */
+export function dishQuestion(rng: PickRng, needs: readonly Need[], id: string, four = false): DiningQuestion {
   const right = rng.pick(DISHES.filter((d) => fits(d, needs)));
   const wrong = DISHES.filter((d) => fails(d, needs).length > 0);
   const diet = needs.some((n) => n === 'vegan' || n === 'vegetarian');
-  let picks: Dish[];
-  if (needs.length === 1) {
-    const meat = diet ? rng.shuffle(wrong.filter(hasMeat)).slice(0, 1) : [];
-    const rest = rng.shuffle(wrong.filter((d) => !diet || !hasMeat(d)));
-    picks = rng.shuffle([...meat, ...rest]).slice(0, 2);
-  } else {
-    const close = rng.pick(wrong.filter((d) => fails(d, needs).length === 1 && needs.some((n) => d.tags[n] === true)));
-    const halal = needs.includes('halalOk');
-    picks = [close, rng.pick(wrong.filter((d) => d !== close && !(diet && hasMeat(close) && hasMeat(d)) && !(halal && hasPork(close) && hasPork(d))))];
+  const halal = needs.includes('halalOk');
+  // at most one meat dish (vegan / vegetarian cards) and one pork dish (halal cards)
+  const capped = (ds: readonly Dish[]): boolean => !(diet && ds.filter(hasMeat).length > 1) && !(halal && ds.filter(hasPork).length > 1);
+  let picks: Dish[] = [];
+  for (let tries = 0; tries < 200; tries++) {
+    if (four) {
+      const near = rng.shuffle(wrong.filter((d) => nearMiss(d, needs))).slice(0, 2);
+      const other = rng.pick(wrong.filter((d) => !near.includes(d)));
+      picks = [...near, other];
+    } else if (needs.length === 1) picks = rng.shuffle(wrong).slice(0, 2);
+    else {
+      const close = rng.pick(wrong.filter((d) => fails(d, needs).length === 1 && needs.some((n) => d.tags[n] === true)));
+      picks = [close, rng.pick(wrong.filter((d) => d !== close))];
+    }
+    if (capped(picks) && fairDishOptions([right, ...picks], needs)) break;
   }
   const opts = rng.shuffle([right, ...picks]);
-  const card = needs.map((n) => NEED_LABEL[n]).join(' and ');
+  const card = needs.map((n) => NEED_LABEL[n]).join(needs.length > 2 ? ', ' : ' and ');
   return {
     id,
     kind: 'dish',
     hard: needs.length > 1,
     prompt: `Your card says ${card}. Which dish?`,
-    options: opts.map((d) => d.name) as unknown as readonly [string, string, string],
+    options: opts.map((d) => d.name),
     answer: opts.indexOf(right),
     needs,
     why: opts.map((d) => (d === right ? '' : (d.why[fails(d, needs)[0] as Need] as string))),
@@ -244,10 +280,11 @@ export function dishQuestion(rng: PickRng, needs: readonly Need[], id: string): 
  */
 export const NAME_CONTRADICTS: readonly { word: RegExp; needs: readonly Need[]; unless?: RegExp }[] = [
   { word: /beef|chicken|ham|bacon|pork|sausage|lasagne|satay/i, needs: ['vegan', 'vegetarian'] },
-  { word: /cheese|yoghurt|pesto|cake/i, needs: ['vegan', 'dairyFree'] },
+  { word: /cheese|yoghurt|pesto|cake|feta|cream/i, needs: ['vegan', 'dairyFree'] },
   { word: /egg/i, needs: ['vegan'] },
   { word: /naan|roll|toastie|pasta|mac|noodle|pastry|cake|bread/i, needs: ['glutenFree'] },
-  { word: /peanut|almond|satay|pesto/i, needs: ['nutFree'] },
+  { word: /peanut|almond|satay|pesto|walnut|cashew/i, needs: ['nutFree'] },
+  { word: /stir-fry/i, needs: ['glutenFree'] },
   { word: /dahl|curry/i, needs: ['vegan', 'dairyFree'], unless: /coconut/i },
   { word: /coconut/i, needs: ['nutFree'] },
   { word: /chips|fried/i, needs: ['glutenFree'] },
@@ -259,4 +296,6 @@ export const REVIEWED_DISHES: readonly string[] = [
   'Veg curry + naan', 'Pumpkin soup + roll', 'Beef lasagne', 'Cheese toastie', 'Ham and cheese toastie',
   'Chicken satay skewers', 'Pesto pasta', 'Pork sausage roll', 'Bacon and egg roll', 'Egg fried rice',
   'Grilled chicken + rice', 'Mac and cheese', 'Yoghurt + berries', 'Peanut noodle salad', 'Almond cake',
+  'Bean chilli + rice', 'Garden salad + feta', 'Garden salad + walnuts', 'Fruit salad + cream', 'Chicken + almond salad',
+  'Rice + cashew stir-fry', 'Peanut tofu + rice', 'Bean chilli + cheese', 'Dahl + naan', 'Lentil soup + bread', 'Ham salad',
 ];

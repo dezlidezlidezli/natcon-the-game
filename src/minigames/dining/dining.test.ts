@@ -2,13 +2,13 @@ import { describe, expect, it } from 'vitest';
 import { contractProblems, runHeadless } from '../../sim/headless';
 import { FACTION_IDS } from '../../sim/ids';
 import { diningSim, MAX_QUESTIONS, ROUND_SECONDS, START_AHEAD, mistakes, slipBar, slipTicks, starGrade } from './sim';
-import { DISHES, NAME_CONTRADICTS, REVIEWED_DISHES, fairDishOptions, hasMeat, NEED_LABEL, ONE_NEEDS, PROC_KINDS, TWO_NEEDS, dishByName, dishQuestion, fails, fits, procQuestion, type DiningQuestion, type Need } from './questions';
+import { DISHES, nearMiss, hasPork, NAME_CONTRADICTS, REVIEWED_DISHES, fairDishOptions, hasMeat, NEED_LABEL, ONE_NEEDS, PROC_KINDS, TWO_NEEDS, dishByName, dishQuestion, fails, fits, procQuestion, type DiningQuestion, type Need } from './questions';
 import { createRng } from '../../sim/rng';
 import { LAYOUT, GOOD_GAP_TICKS, type DiningState } from './sim';
 import { createContext } from '../../sim/headless';
 import { bots } from './bots';
 import { meta } from './meta';
-import { wrapText } from '../../view/render/font';
+import { textWidth, wrapText } from '../../view/render/font';
 
 describe('dining sim', () => {
   it('meets the minigame contract', () => {
@@ -84,7 +84,7 @@ describe('dining sim', () => {
   it('only emits moments it declares, and they are all reachable', () => {
     const declared = Object.keys(meta.moments).map((k) => `dining:${k}`);
     const seen = new Set<string>();
-    for (const bot of [bots.win, bots.fail, bots.human]) {
+    for (const bot of [bots.win, bots.fail, bots.human, bots.wait6]) {
       for (let seed = 1; seed <= 6; seed++) {
         for (const m of runHeadless(diningSim, { seed, bot }).result.moments ?? []) {
           expect(declared).toContain(m);
@@ -101,8 +101,9 @@ describe('dining sim', () => {
     for (let seed = 1; seed <= 400; seed++) {
       const rng = createRng(seed);
       for (const kind of PROC_KINDS) {
-        const q: DiningQuestion = procQuestion(rng, kind, 'x');
-        expect(new Set(q.options).size).toBe(3);
+        const four = seed % 2 === 0;
+        const q: DiningQuestion = procQuestion(rng, kind, 'x', four);
+        expect(new Set(q.options).size).toBe(four ? 4 : 3);
         expect(q.prompt.length).toBeLessThanOrEqual(80);
         expect(wrapText(q.prompt, 160).length).toBeLessThanOrEqual(2); // at most 2 short lines (same at 320 px: the stage scales)
         // Worked out from the words on screen, not from the answer key.
@@ -114,11 +115,12 @@ describe('dining sim', () => {
           ans = Math.ceil((2 * ns[0]!) / 3);
         }
         else if (kind === 'quorum') {
-          expect(ns[0]! % 2).toBe(0); // "half plus one" is unambiguous
-          ans = ns[0]! / 2 + 1;
+          expect(ns[0]! % 2).toBe(1); // odd membership: "more than half" needs a step, no tie
+          expect(q.prompt).toMatch(/more than half/);
+          ans = (ns[0]! + 1) / 2;
         } else if (kind === 'abstain') {
           expect((ns[0]! - ns[1]!) % 2).toBe(0); // even voters: "more than half" has no tie
-          expect(q.prompt).toMatch(/over half of votes cast/);
+          expect(q.prompt).toMatch(/Over half of votes cast\. Fewest yes to pass\?$/);
           ans = (ns[0]! - ns[1]!) / 2 + 1;
         } else if (kind === 'change2') {
           expect(q.prompt).toMatch(/^[A-Z][a-z ]+ \$\d+ \+ [a-z ]+ \$\d+\. Paid \$\d+\. Change\?$/); // both fees, plainly summed
@@ -130,21 +132,43 @@ describe('dining sim', () => {
         for (const v of vals) {
           expect(v).toBeGreaterThan(0);
           // Close together: within two steps, or (abstentions) the count-everyone trap.
-          expect(Math.abs(v - ans)).toBeLessThanOrEqual(kind === 'abstain' ? Math.max(2, 0.35 * ans) : 2);
+          expect(Math.abs(v - ans), `${q.prompt} ${q.options} ${four}`).toBeLessThanOrEqual(kind === 'abstain' ? Math.max(2, 0.35 * ans) : four ? 3 : 2);
         }
       }
     }
   });
 
-  it('difficulty: a careful first-timer (2.5-3.5 s a read, 88% right) gets 1-2 stars on 80%+ of seeds', () => {
+  it('difficulty: a careful first-timer (1.2-2.2 s; 6% / 14% wrong) gets 1-2 stars on 75%+ of seeds, 3 on at most 20%', () => {
     const grades: Record<string, number> = {};
     for (let seed = 1; seed <= 100; seed++) {
       const run = runHeadless(diningSim, { seed, bot: bots.human });
-      expect(run.state.deck.slice(0, 2).some((q) => q.hard)).toBe(false);
+      expect(run.state.deck.slice(0, 2).some((q) => q.options.length === 4)).toBe(false);
       grades[run.result.grade] = (grades[run.result.grade] ?? 0) + 1;
       if (run.result.grade === 'unanimous') expect(mistakes(run.state)).toBe(0);
     }
-    expect((grades.amended ?? 0) + (grades.carried ?? 0)).toBeGreaterThanOrEqual(80);
+    expect((grades.amended ?? 0) + (grades.carried ?? 0)).toBeGreaterThanOrEqual(75);
+    expect(grades.unanimous ?? 0).toBeLessThanOrEqual(20);
+  });
+
+  it('from the third question every order has four options with two near misses; three needs only from the sixth', () => {
+    for (let seed = 1; seed <= 60; seed++) {
+      const deck = runHeadless(diningSim, { seed, bot: bots.idle }).state.deck;
+      deck.forEach((q, i) => {
+        expect(q.options.length).toBe(i >= 2 ? 4 : 3);
+        if (q.kind !== 'dish') return;
+        if ((q.needs?.length ?? 0) === 3) expect(i).toBeGreaterThanOrEqual(5);
+        const ds = q.options.map((o) => dishByName.get(o)!);
+        expect(fairDishOptions(ds, q.needs!)).toBe(true);
+        if (i >= 2) expect(ds.filter((d) => nearMiss(d, q.needs!)).length).toBeGreaterThanOrEqual(2);
+      });
+    }
+  });
+
+  it('four answers fit: at least 44 CSS px tall at 320 px wide, labels fit at scale 1', () => {
+    const k = Math.min(320 / 180, 568 / 288);
+    for (const b of LAYOUT.buttons4) expect(b.h * k).toBeGreaterThanOrEqual(44);
+    expect(LAYOUT.buttons4[3]!.y + LAYOUT.buttons4[3]!.h).toBeLessThanOrEqual(288);
+    for (const d of DISHES) expect(textWidth(d.name)).toBeLessThanOrEqual(LAYOUT.buttons4[0]!.w - 24);
   });
 
   it('stars come from the outcome: 3 clean, 2 at most two mistakes, 1 reached, 0 not reached', () => {
@@ -185,7 +209,7 @@ describe('dining sim', () => {
       expect(slow.state.slips).toBeGreaterThanOrEqual(3);
       expect(runHeadless(diningSim, { seed, bot: bots.win }).state.slips).toBe(0);
     }
-    // Doing nothing: the first person slips past at 4.5 s, and the gap tightens to 3.2 s.
+    // Doing nothing: the first person slips past at about 4 s, and the gap tightens to 2.8 s.
     const ctx = createContext(4, 'unity', { extraTime: false, onFx: () => {} });
     const s: DiningState = diningSim.init(ctx);
     const at: number[] = [];
@@ -194,9 +218,9 @@ describe('dining sim', () => {
       diningSim.step(s, [], ctx);
       if (s.slips > before) at.push(s.tick);
     }
-    expect(at[0]!).toBeGreaterThanOrEqual(3.9 * 60); // 4.5 s at the start, already tightening
-    expect(at[0]!).toBeLessThanOrEqual(4.5 * 60);
-    expect(slipTicks(s)).toBe(Math.round(3.2 * 60));
+    expect(at[0]!).toBeGreaterThanOrEqual(3.6 * 60); // 4 s at the start, already tightening
+    expect(at[0]!).toBeLessThanOrEqual(4 * 60);
+    expect(slipTicks(s)).toBe(Math.round(2.8 * 60));
     expect(s.ahead).toBe(s.line.length - 1); // never past the back of the line
   });
 
@@ -228,17 +252,17 @@ describe('dining sim', () => {
     }
   });
 
-  it('a careful first-timer takes 35-50 s; a quick clean one well inside the clock', () => {
+  it('a careful first-timer takes 25-45 s; a quick clean one well inside the clock', () => {
     const secs: number[] = [];
     for (let seed = 1; seed <= 40; seed++) secs.push(runHeadless(diningSim, { seed, bot: bots.human }).seconds);
     secs.sort((a, b) => a - b);
-    expect(secs[20]!).toBeGreaterThanOrEqual(35);
-    expect(secs[20]!).toBeLessThanOrEqual(50);
+    expect(secs[20]!).toBeGreaterThanOrEqual(25);
+    expect(secs[20]!).toBeLessThanOrEqual(45);
     const mean = secs.reduce((a, b) => a + b, 0) / secs.length;
-    expect(mean).toBeGreaterThanOrEqual(35);
-    expect(mean).toBeLessThanOrEqual(50);
-    expect(secs.filter((x) => x >= 30).length).toBeGreaterThanOrEqual(24); // only clean runs are quicker
-    expect(runHeadless(diningSim, { seed: 3, bot: bots.win }).seconds).toBeLessThan(15);
+    expect(mean).toBeGreaterThanOrEqual(25);
+    expect(mean).toBeLessThanOrEqual(45);
+    expect(secs.filter((x) => x >= 22).length).toBeGreaterThanOrEqual(24); // only clean runs are quicker
+    expect(runHeadless(diningSim, { seed: 3, bot: bots.win }).seconds).toBeLessThan(25);
   });
 
   it('dish table: every false tag says why in at most four words; names fit a button', () => {
@@ -278,7 +302,7 @@ describe('dining sim', () => {
     for (let seed = 1; seed <= 40; seed++) {
       const deck = runHeadless(diningSim, { seed, bot: bots.idle }).state.deck;
       expect(deck[0]!.needs!.length).toBe(1);
-      expect(deck.slice(2).filter((q) => q.kind === 'dish').every((q) => q.needs!.length === 2)).toBe(true);
+      expect(deck.slice(2).filter((q) => q.kind === 'dish').every((q) => q.needs!.length >= 2)).toBe(true);
       expect(deck.filter((q) => q.needs?.length === 1).every((q) => q.needs![0] !== 'halalOk')).toBe(true);
     }
   });
@@ -340,9 +364,10 @@ describe('dining sim', () => {
 
   it('every two-need HALAL question has a non-pork distractor that fails the other need', () => {
     for (let seed = 1; seed <= 100; seed++) {
-      const q = dishQuestion(createRng(seed), ['halalOk', 'glutenFree'], 'x');
+      const q = dishQuestion(createRng(seed), ['halalOk', 'glutenFree'], 'x', seed % 2 === 0);
       const ds = q.options.map((o) => dishByName.get(o)!);
-      expect(ds.some((d, i) => i !== q.answer && d.tags.halalOk === true && d.tags.glutenFree === false)).toBe(true);
+      expect(ds.some((d, i) => i !== q.answer && !hasPork(d) && d.tags.glutenFree === false)).toBe(true);
+      expect(ds.filter(hasPork).length).toBeLessThanOrEqual(1);
     }
   });
 });

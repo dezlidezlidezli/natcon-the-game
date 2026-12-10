@@ -13,7 +13,7 @@ import {
   LowResPipeline, OUTLINE, TEX, blobShadow, box, col, flat, groundPlane, makeCharacter, propId, step, tex, worldTex, rect, px, youRing,
   placeLabel, type Character, type TagRect,
 } from '../../view/render';
-import { LAYOUT, START_AHEAD, TRAYS, slipBar, traysLeft, type DiningInput, type DiningState, type Person } from './sim';
+import { START_AHEAD, buttonsFor, TRAYS, slipBar, traysLeft, type DiningInput, type DiningState, type Person } from './sim';
 
 
 // ------------------------------------------------------------------ world layout (metres)
@@ -358,8 +358,9 @@ export function createDiningView(host: ViewHost): MinigameView<DiningState, Dini
     const opts = p ? p.options : showLast ? last.options : null;
     void t;
     if (!opts) return;
-    const allBig = opts.every((o) => textWidth(fitText(o, LAYOUT.buttons[0]!.w - 24)) * 2 <= LAYOUT.buttons[0]!.w - 20);
-    LAYOUT.buttons.forEach((r0, i) => {
+    const rects = buttonsFor(opts.length);
+    const allBig = opts.every((o) => textWidth(fitText(o, rects[0]!.w - 24)) * 2 <= rects[0]!.w - 20);
+    rects.forEach((r0, i) => {
       let r = r0;
       let face: string = PAL.paper;
       let fg: string = INK;
@@ -398,16 +399,20 @@ export function createDiningView(host: ViewHost): MinigameView<DiningState, Dini
       const scale = allBig ? 2 : 1;
       const x = r.x + ((r.w - textWidth(label) * scale) >> 1);
       drawText(ctx, label, x, y + ((r.h - 7 * scale) >> 1), fg, { scale });
-      if (showLast && last && i === last.answer) drawText(ctx, '✓', r.x + r.w - 14, y + 10, PAL.paper);
-      if (showLast && last && i === last.picked && i !== last.answer) drawText(ctx, '✗', r.x + r.w - 14, y + 10, PAL.paper);
+      const my = y + ((r.h - 7) >> 1);
+      if (showLast && last && i === last.answer) drawText(ctx, '✓', r.x + r.w - 14, my, PAL.paper);
+      if (showLast && last && i === last.picked && i !== last.answer) drawText(ctx, '✗', r.x + r.w - 14, my, PAL.paper);
     });
   }
 
-  /** The ghost hand: one hand, still, beside the button row, on question one until the first touch. */
+  /** The ghost hand: one hand, still, its fingertip on the centre of the right answer, on question
+   *  one until the first touch (play-test: it used to point between two options). */
   function ghostHand(ctx: Ctx, s: Readonly<DiningState>): void {
-    if (!s.puzzle || !s.demo || s.puzzlesDealt !== 1) return;
-    const b = LAYOUT.buttons[1]!;
-    drawSprite(ctx, HAND, b.x + b.w - 20, b.y - 10, { scale: 2 });
+    const p = s.puzzle;
+    if (!p || !s.demo || s.puzzlesDealt !== 1) return;
+    const b = buttonsFor(p.options.length)[p.answer]!;
+    // the fingertip is sprite pixel (3.5, 0), x2
+    drawSprite(ctx, HAND, b.x + (b.w >> 1) - 7, b.y + (b.h >> 1) - 1, { scale: 2 });
   }
 
   const TOP_Y = 5;
@@ -446,10 +451,11 @@ export function createDiningView(host: ViewHost): MinigameView<DiningState, Dini
   /** Three lines of question, then the 8 px queue bar along the bottom. */
   const BAR_H = 8;
   const Q_H = 3 * 11 + 8 + BAR_H + 4;
-  const Q_RECT: TagRect = { x: 4, y: LAYOUT.buttons[0]!.y - 6 - Q_H, w: 172, h: Q_H };
+  /** Directly above whichever button stack is up (three or four answers). */
+  const qRect = (n: number): TagRect => ({ x: 4, y: buttonsFor(n)[0]!.y - 6 - Q_H, w: 172, h: Q_H });
 
   function questionPanel(ctx: Ctx, s: Readonly<DiningState>): void {
-    const r = Q_RECT;
+    const r = qRect(s.puzzle?.options.length ?? s.last?.options.length ?? 3);
     panel(ctx, r, PAL.paper, { hi: PAL.path[3], lo: PAL.path[1], shadow: true });
     const last = s.last;
     if (s.puzzle) {
@@ -502,7 +508,7 @@ export function createDiningView(host: ViewHost): MinigameView<DiningState, Dini
       // Labels never cover labels: the pinned guide and counters own their slots, then the
       // puzzle bubble, the tag of the person ahead and the YOU tag are placed around them.
       const placed: TagRect[] = [counterRect(s)];
-      const bounds: TagRect = { x: 2, y: 0, w: 176, h: Q_RECT.y - 2 };
+      const bounds: TagRect = { x: 2, y: 0, w: 176, h: qRect(s.puzzle?.options.length ?? s.last?.options.length ?? 3).y - 2 };
       const me = actors.get(0);
       if (me) {
         const pt = toStage(me.ch.anchor);
@@ -530,7 +536,7 @@ export function createDiningView(host: ViewHost): MinigameView<DiningState, Dini
       }
     },
 
-    fx(name, data) {
+    fx(name, data, st) {
       const k = host.kit;
       const at = { x: Math.max(44, Math.min(136, youStage.x + 30)), y: Math.max(70, Math.min(166, youStage.y + 34)) };
       if (name === 'good') {
@@ -541,7 +547,7 @@ export function createDiningView(host: ViewHost): MinigameView<DiningState, Dini
         // The red X, the green answer and the "It was ..." caption say it; no popup on top.
         k.haptic('medium');
       } else if (name === 'stray') {
-        k.popup(90, LAYOUT.buttons[0]!.y - 8, 'Tap an answer', 'info');
+        k.popup(90, buttonsFor(st.puzzle?.options.length ?? 3)[0]!.y - 8, 'Tap an answer', 'info');
       } else if (name === 'passed') {
         // The queue moved on: the overtaker steps past in 3D and the count eases down; no popup.
         k.haptic('light');

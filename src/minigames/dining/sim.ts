@@ -13,19 +13,19 @@
 import { STEP_HZ, roundTicks, type Grade, type MinigameContext, type MinigameResult, type MinigameSim, type HudState } from '../../sim/minigame';
 import type { FactionId, MomentKey } from '../../sim/ids';
 import { MINIGAMES } from '../../data/content/minigames';
-import { EASY_PROC, ONE_NEEDS, PROC_KINDS, TWO_NEEDS, dishQuestion, procQuestion, type DiningKind, type DiningQuestion, type Need, type ProcKind } from './questions';
+import { EASY_PROC, ONE_NEEDS, PROC_KINDS, THREE_NEEDS, TWO_NEEDS, dishQuestion, procQuestion, type DiningKind, type DiningQuestion, type Need, type ProcKind } from './questions';
 
 // ------------------------------------------------------------------ tuning
 
 /** The clock: a careful round ends at the bain-marie in 35-45 s, a slow one runs out. */
 export const ROUND_SECONDS = 60;
-/** Someone slips past you after this long on one question: 4.5 s at first, shrinking to 3.2 s
- *  across the round. The bar is full whenever a new question shows (and only then). */
-export const SLIP_START = 4.5;
-export const SLIP_END = 3.2;
+/** Someone slips past you after this long on one question: 4 s at first, shrinking to 2.8 s
+ *  by 20 s in. The bar is full whenever a new question shows (and only then). */
+export const SLIP_START = 4;
+export const SLIP_END = 2.8;
 export const SLIP_TIGHTEN_SECONDS = 20;
 /** People ahead of you at the start, and behind you (so a bump is visible). */
-export const START_AHEAD = 8;
+export const START_AHEAD = 12;
 export const BEHIND = 3;
 /** Never more than this many questions in a round. */
 export const MAX_QUESTIONS = 20;
@@ -61,14 +61,21 @@ export interface Rect {
 export const BTN_W = 164;
 export const BTN_H = 28;
 export const BTN_GAP = 6;
+/** Four stacked answers (later dish orders): 26 px tall = 46 CSS px even on a 320 px screen. */
+export const BTN4_H = 26;
+export const BTN4_GAP = 5;
 export const LAYOUT = {
   buttons: [0, 1, 2].map((i): Rect => ({ x: 8, y: 288 - 6 - BTN_H - (2 - i) * (BTN_H + BTN_GAP), w: BTN_W, h: BTN_H })),
+  buttons4: [0, 1, 2, 3].map((i): Rect => ({ x: 8, y: 288 - 6 - BTN4_H - (3 - i) * (BTN4_H + BTN4_GAP), w: BTN_W, h: BTN4_H })),
 } as const;
 
-/** Which button (0..2) a stage point hits, with a small forgiving margin, or -1. */
-export function buttonAt(x: number, y: number): number {
-  const m = 3;
-  return LAYOUT.buttons.findIndex((b) => x >= b.x - m && x < b.x + b.w + m && y >= b.y - m && y < b.y + b.h + m);
+/** The answer buttons for a question with `n` options (3 or 4). */
+export const buttonsFor = (n: number): readonly Rect[] => (n === 4 ? LAYOUT.buttons4 : LAYOUT.buttons);
+
+/** Which button a stage point hits (for `n` options), with a small forgiving margin, or -1. */
+export function buttonAt(x: number, y: number, n = 3): number {
+  const m = 2;
+  return buttonsFor(n).findIndex((b) => x >= b.x - m && x < b.x + b.w + m && y >= b.y - m && y < b.y + b.h + m);
 }
 
 // ------------------------------------------------------------------ state
@@ -188,7 +195,7 @@ function addMoment(s: DiningState, ctx: MinigameContext, slug: 'hot-lunch' | 'bu
 
 function deal(s: DiningState, ctx: MinigameContext): void {
   const p = s.deck[s.deckPos++ % s.deck.length] as DiningQuestion;
-  const order = ctx.rng.shuffle([0, 1, 2]);
+  const order = ctx.rng.shuffle(p.options.map((_o, k) => k));
   s.puzzle = {
     id: p.id,
     kind: p.kind,
@@ -304,17 +311,19 @@ export const diningSim: MinigameSim<DiningState, DiningInput> = {
         let needs: Need[] = [];
         for (let k = 0; k < 4; k++) {
           // only the round's first question may need one thing; every later order needs two
-          needs = i < 2 ? [ctx.rng.pick(ONE_NEEDS)] : [...ctx.rng.pick(TWO_NEEDS)];
+          // from the sixth question, about half the cards state three needs
+          needs = i < 2 ? [ctx.rng.pick(ONE_NEEDS)] : i >= 5 && ctx.rng.chance(0.5) ? [...ctx.rng.pick(THREE_NEEDS)] : [...ctx.rng.pick(TWO_NEEDS)];
           if (needs.join() !== lastNeeds) break;
         }
         lastNeeds = needs.join();
-        deck.push(dishQuestion(ctx.rng, needs, `dish-${i}`));
+        // from the third question on, four options with two near misses
+        deck.push(dishQuestion(ctx.rng, needs, `dish-${i}`, i >= 2));
         continue;
       }
       if (!procs.length) procs = ctx.rng.shuffle([...PROC_KINDS]);
       const j = i === 1 ? procs.findIndex((k) => EASY_PROC.includes(k)) : 0;
       const kind = procs.splice(Math.max(0, j), 1)[0] as ProcKind;
-      deck.push(procQuestion(ctx.rng, kind, `${kind}-${i}`));
+      deck.push(procQuestion(ctx.rng, kind, `${kind}-${i}`, i >= 2));
     }
     const s: DiningState = {
       tick: 0,
@@ -367,11 +376,11 @@ export const diningSim: MinigameSim<DiningState, DiningInput> = {
       s.touched = true;
       s.demo = false;
       if (!s.puzzle) {
-        if (inp.t === 'down' && buttonAt(inp.x, inp.y) >= 0) ctx.fx('tap');
+        if (inp.t === 'down' && buttonAt(inp.x, inp.y, s.last?.options.length ?? 3) >= 0) ctx.fx('tap');
         continue;
       }
-      const i = buttonAt(inp.x, inp.y);
-      if (i >= 0 && i <= 2) answer(s, ctx, i);
+      const i = buttonAt(inp.x, inp.y, s.puzzle.options.length);
+      if (i >= 0) answer(s, ctx, i);
       else ctx.fx('stray'); // a miss of every button: hint, no penalty
       if (s.phase !== 'play') break;
     }
