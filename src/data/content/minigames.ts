@@ -433,8 +433,8 @@ export const MINIGAMES = {
     title: 'Dining Hall Rush',
     doorSign: 'FUNCTION RM 3',
     tutorial: [
-      'Tap the right answer over the person ahead to slip past them.',
-      'Wrong, and you are bumped back a place. Reach the bain-marie.',
+      'Match the dish to the dietary need on your card (or do the quick sum).',
+      "Right answers jump the queue. Reach the bain-marie while it's hot.",
     ],
     win: [
       'Still-hot lunch. Historians will hear of this.',
@@ -674,18 +674,19 @@ export const MINIGAMES = {
     title: 'Key AND Towel',
     doorSign: 'FEDLIVING',
     tutorial: [
-      'Find your room key AND your towel. Tap spots to search them.',
-      "Tap the door to hand both in before the 12:30 bus. Key alone won't do.",
+      'Watch where the key and towel go as your roommate shuffles the covers.',
+      'Tap the covers hiding them both, five rooms, before the 12:30 bus.',
     ],
+    // keytowel/sim.ts picks by outcome: 0-2 any, 3 clean, 4 time to spare, 5-6 a few wrong, 7 close
     win: [
       'Key AND towel. Deposit returned. Weep with joy.',
       'Both handed in. FedLiving nods, almost warmly.',
       '$50 back. The full $50. Not three twenties.',
-      'Towel was in the wardrobe. Folded? No. Present? Yes.',
-      'Handed in with minutes to spare. The bus driver nods.',
+      'Not one wrong cover. FedLiving is quietly impressed.',
+      'Both handed in early. First in line for the bus.',
       'Key, towel, lanyard, dignity. Most of them returned.',
-      'You found a second towel. Not yours. Handed it in anyway.',
-      'On the bus at 12:29. Legend.',
+      'A few wrong covers. Key AND towel all the same.',
+      'Handed in at 12:29. Straight onto the bus. Legend.',
     ],
     lose: [
       'No towel, no $50.',

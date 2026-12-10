@@ -265,7 +265,8 @@ export function dishQuestion(rng: PickRng, needs: readonly Need[], id: string, f
     id,
     kind: 'dish',
     hard: needs.length > 1,
-    prompt: `Your card says ${card}. Which dish?`,
+    // three needs: the short form, so every prompt fits two lines on the card
+    prompt: needs.length > 2 ? `Card: ${card}. Which dish?` : `Your card says ${card}. Which dish?`,
     options: opts.map((d) => d.name),
     answer: opts.indexOf(right),
     needs,

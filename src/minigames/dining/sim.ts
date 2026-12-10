@@ -176,6 +176,17 @@ export function starGrade(s: Readonly<DiningState>): Grade {
   return m === 0 ? 'unanimous' : m <= 2 ? 'carried' : 'amended';
 }
 
+/**
+ * What the next star needs, in a few words that fit the result card at 320 px ("Next star" row):
+ * the front for 1, at most two mistakes for 2, none for 3. Slow = the bar ran out on a question.
+ */
+export function nextStar(s: Readonly<DiningState>): string {
+  if (s.arrivedAt < 0) return 'Reach the front';
+  if (mistakes(s) > 2) return 'At most 2 wrong or slow';
+  if (s.wrong > 0 && s.slips > 0) return 'No wrong or slow answers';
+  return s.wrong > 0 ? 'No wrong answers' : 'Nobody slipping past';
+}
+
 /** How full the queue bar on the card is (1 = just refilled, 0 = someone slips past). */
 export const slipBar = (s: Readonly<DiningState>): number => Math.max(0, 1 - s.wait / slipTicks(s));
 
@@ -440,10 +451,13 @@ export const diningSim: MinigameSim<DiningState, DiningInput> = {
     else if (s.bumps + s.slips > 0) pool = [copy.lose[0], copy.lose[1], copy.lose[6]];
     else pool = [copy.lose[0], copy.lose[2], copy.lose[4]];
     const quip = pool[s.quipRoll % pool.length] as string;
+    // A question the bar ran out on (someone slipped past) counts as a missed answer.
     const stats = [
-      { label: 'Places gained', value: String(Math.max(0, START_AHEAD - s.bestAhead)) },
-      { label: 'Right answers', value: `${s.correct} / ${s.correct + s.wrong}` },
-      { label: reached ? 'Lunch' : 'Still ahead', value: reached ? (hot ? 'Hot' : 'Lukewarm') : String(s.ahead) },
+      { label: 'Places gained', value: `${Math.max(0, START_AHEAD - s.bestAhead)} of ${START_AHEAD}` },
+      { label: 'Right answers', value: `${s.correct} / ${s.correct + s.wrong + s.slips}` },
+      grade === 'unanimous'
+        ? { label: 'Reached the front', value: `${s.secondsLeftOnArrival} s left` }
+        : { label: 'Next star', value: nextStar(s) },
     ];
     return { score, grade, quip, stats, moments: [...s.moments] };
   },

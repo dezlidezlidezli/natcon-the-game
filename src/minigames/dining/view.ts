@@ -24,7 +24,9 @@ const COUNTER_Z = -1.5;
 const slotX = (_k: number, seed: number): number => ((seed % 7) - 3) * 0.04;
 const slotZ = (k: number): number => k * SLOT;
 /** Stage y the camera's look point lands on (between you and the person ahead). */
-const LOOK_STAGE_Y = 100;
+const LOOK_STAGE_Y = 86;
+/** With four answers the card sits higher: the camera looks a little higher too, so you stay in view. */
+const LOOK_STAGE_Y4 = 72;
 const CAM_OFF = new THREE.Vector3(0, 15, 16);
 
 // A pointing hand for the ghost demo (o outline, p skin, s cuff).
@@ -248,6 +250,7 @@ export function createDiningView(host: ViewHost): MinigameView<DiningState, Dini
   const camera = new THREE.PerspectiveCamera(44, 1, 0.5, 80);
   const look = new THREE.Vector3();
   let camZ = slotZ(START_AHEAD);
+  let lookY = -1;
   let lastT = -1;
   const v = new THREE.Vector3();
   let youStage = { x: 90, y: 140 };
@@ -337,7 +340,10 @@ export function createDiningView(host: ViewHost): MinigameView<DiningState, Dini
     look.set(0, 0.6, camZ - SLOT * 0.7);
     camera.position.copy(look).add(CAM_OFF);
     camera.lookAt(look);
-    const py = (f.stage.y + LOOK_STAGE_Y) * f.ui.css;
+    const n = s.puzzle?.options.length ?? s.last?.options.length ?? 3;
+    const target = n === 4 ? LOOK_STAGE_Y4 : LOOK_STAGE_Y;
+    lookY = lookY < 0 || host.settings.reduceMotion ? target : lookY + (target - lookY) * Math.min(1, dt * 4);
+    const py = (f.stage.y + lookY) * f.ui.css;
     camera.setViewOffset(f.cssW, f.cssH, 0, f.cssH / 2 - py, f.cssW, f.cssH);
     camera.updateProjectionMatrix();
     gl.render(scene, camera);
@@ -405,14 +411,14 @@ export function createDiningView(host: ViewHost): MinigameView<DiningState, Dini
     });
   }
 
-  /** The ghost hand: one hand, still, its fingertip on the centre of the right answer, on question
-   *  one until the first touch (play-test: it used to point between two options). */
+  /** The ghost hand: one hand, still, on question one until the first touch. Its fingertip is on
+   *  the right answer's bottom-right corner, beside the label, never over its words (play-test). */
   function ghostHand(ctx: Ctx, s: Readonly<DiningState>): void {
     const p = s.puzzle;
     if (!p || !s.demo || s.puzzlesDealt !== 1) return;
     const b = buttonsFor(p.options.length)[p.answer]!;
     // the fingertip is sprite pixel (3.5, 0), x2
-    drawSprite(ctx, HAND, b.x + (b.w >> 1) - 7, b.y + (b.h >> 1) - 1, { scale: 2 });
+    drawSprite(ctx, HAND, b.x + b.w - 14, b.y + b.h - 8, { scale: 2 });
   }
 
   const TOP_Y = 5;
@@ -421,10 +427,13 @@ export function createDiningView(host: ViewHost): MinigameView<DiningState, Dini
     return s.ahead >= 2 ? `${s.ahead} people ahead` : s.ahead === 1 ? '1 person ahead' : "You're next!";
   }
 
-  /** The one pinned line: "5 people ahead" down to "You're next!". */
+  /**
+   * The one pinned line: "5 people ahead" down to "You're next!". A compact chip in the top-left
+   * corner, beside the queue lane, so it never hides the people ahead of you (play-test).
+   */
   function counterRect(s: Readonly<DiningState>): TagRect {
-    const w = textWidth(counterText(s)) * 2 + 14 <= 172 ? textWidth(counterText(s)) * 2 + 14 : 172;
-    return { x: 90 - (w >> 1), y: TOP_Y, w, h: 22 };
+    const w = textWidth(counterText(s)) + 6;
+    return { x: 2, y: TOP_Y, w, h: 14 };
   }
 
   /** When the count changes the chip eases in from 3 px (down when you lose a place): no flash. */
@@ -442,15 +451,15 @@ export function createDiningView(host: ViewHost): MinigameView<DiningState, Dini
     const r = { ...r0, y: r0.y - Math.round(changeDir * 3 * (1 - k) * (1 - k)) };
     panel(ctx, r, PAL.ui.chip, { hi: PAL.ui.chipHi });
     const txt = counterText(s);
-    const scale = textWidth(txt) * 2 <= r.w - 6 ? 2 : 1;
-    const t = fitText(txt, (r.w - 6) / scale);
+    const scale = 1;
+    const t = fitText(txt, r.w - 6);
     drawText(ctx, t, r.x + ((r.w - textWidth(t) * scale) >> 1), r.y + ((r.h - 7 * scale) >> 1), PAL.paper, { scale });
   }
 
   /** The question panel, directly above the buttons (never over the queue). */
-  /** Three lines of question, then the 8 px queue bar along the bottom. */
+  /** Two lines of question (every prompt fits two: dining.test.ts), then the 8 px queue bar. */
   const BAR_H = 8;
-  const Q_H = 3 * 11 + 8 + BAR_H + 4;
+  const Q_H = 2 * 11 + 6 + 7 + BAR_H + 5;
   /** Directly above whichever button stack is up (three or four answers). */
   const qRect = (n: number): TagRect => ({ x: 4, y: buttonsFor(n)[0]!.y - 6 - Q_H, w: 172, h: Q_H });
 
@@ -459,8 +468,10 @@ export function createDiningView(host: ViewHost): MinigameView<DiningState, Dini
     panel(ctx, r, PAL.paper, { hi: PAL.path[3], lo: PAL.path[1], shadow: true });
     const last = s.last;
     if (s.puzzle) {
-      const lines = wrapText(s.puzzle.prompt, r.w - 12).slice(0, 3);
-      const y0 = r.y + ((r.h - BAR_H - 4 - lines.length * 11 + 4) >> 1);
+      const lines = wrapText(s.puzzle.prompt, r.w - 12).slice(0, 2);
+      // centred in the space above the bar, at least 7 px clear of it
+      const room = r.h - BAR_H - 5 - 7;
+      const y0 = r.y + Math.max(5, (room - (lines.length * 11 - 4)) >> 1);
       lines.forEach((l, i) => drawText(ctx, l, r.x + ((r.w - textWidth(l)) >> 1), y0 + i * 11, INK));
       // The one quiet pressure cue: an 8 px bar that drains until someone behind slips past.
       // Calm green, then a steady amber in its last third (no flashing, no pulse).
@@ -485,11 +496,14 @@ export function createDiningView(host: ViewHost): MinigameView<DiningState, Dini
       const fg = last.kind === 'slip' ? PAL.ui.good : PAL.ui.bad;
       if (last.kind === 'bump' && last.why) {
         // A wrong dish says why (e.g. "Naan has gluten"), then which dish it was.
+        // The two lines sit together as one block, centred on the card.
         const ws = textWidth(last.why) * 2 <= r.w - 12 ? 2 : 1;
         const why = fitText(last.why, (r.w - 12) / ws);
-        drawText(ctx, why, r.x + ((r.w - textWidth(why) * ws) >> 1), r.y + 7, PAL.ui.bad, { scale: ws });
+        const blockH = 7 * ws + 6 + 7;
+        const by = r.y + ((r.h - blockH) >> 1);
+        drawText(ctx, why, r.x + ((r.w - textWidth(why) * ws) >> 1), by, PAL.ui.bad, { scale: ws });
         const sub = fitText(`It was ${last.options[last.answer]}`, r.w - 12);
-        drawText(ctx, sub, r.x + ((r.w - textWidth(sub)) >> 1), r.y + r.h - 14, INK);
+        drawText(ctx, sub, r.x + ((r.w - textWidth(sub)) >> 1), by + 7 * ws + 6, INK);
       } else drawText(ctx, txt, r.x + ((r.w - textWidth(txt) * scale) >> 1), r.y + ((r.h - 7 * scale) >> 1), fg, { scale });
     }
   }

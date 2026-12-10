@@ -8,7 +8,7 @@ export const meta: MinigameMeta = {
   location: 'L9',
   seconds: 48,
   tutorial: {
-    body: 'Tap the right answer to slip past.',
+    body: 'Match the dish to the dietary need.\nRight answers jump the queue.',
     controls: ['tap'],
   },
   moments: {

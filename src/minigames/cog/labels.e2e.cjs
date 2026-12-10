@@ -45,12 +45,12 @@ function overlaps(recs) {
   return out;
 }
 
-/** Stage mapping from two known labels: the pinned line (stage 36,4) and the cog's x/3 (stage y 141). */
+/** Stage mapping from two known labels: the pinned line (stage 36,4) and the cog's "sheets" caption (stage y 130). */
 function stageMap(f) {
-  const g = f.recs.find((r) => r.text.startsWith('Drag matches'));
-  const c = f.recs.find((r) => /^\d\/3$/.test(r.text));
+  const g = f.recs.find((r) => r.text.startsWith('Drag matches') || r.text.startsWith('Not on a sign'));
+  const c = f.recs.find((r) => r.text === 'sheets');
   if (!g || !c) return null;
-  const k = (c.y - g.y) / (141 - 4);
+  const k = (c.y - g.y) / (130 - 4);
   return { k, x0: g.x - 36 * k, y0: g.y - 4 * k };
 }
 
@@ -102,7 +102,7 @@ const toPage = (f, x, y) => ({ x: f.left + x * f.sx, y: f.top + y * f.sy });
       await page.touchscreen.tap(p.x, p.y);
     }
     await check('3-taps');
-    // drag cards to the cog one by one until a sheet counts (cog reads 1/3): 1 match left
+    // drag cards to the cog one by one until a sheet counts (a sheet tick lights): 1 match left
     const m0 = stageMap(f0);
     const placards = f0.recs.filter((r) => m0 && (r.y - m0.y0) / m0.k > 16 && (r.y - m0.y0) / m0.k < 50).map((r) => r.text.toLowerCase());
     const order = cs.map((c, i) => ({ c, i, hit: c && placards.includes(c.text.split(' ')[0].toLowerCase()) ? 0 : 1 }))

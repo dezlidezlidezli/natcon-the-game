@@ -16,7 +16,7 @@ import {
 } from '../../view/render';
 import { noise, tone } from '../../audio/index';
 import {
-  COG_MOTIONS, GOAL, LAYOUT, inCog, signText, wanted,
+  COG_MOTIONS, GOAL, LAYOUT, PTS, inCog, signText, wanted,
   type CogInput, type CogState, type Ghost, type Sheet,
 } from './sim';
 
@@ -312,11 +312,20 @@ export function createCogView(host: ViewHost): MinigameView<CogState, CogInput> 
     void r0;
   }
 
-  /** The pinned guide: a tiny sheet -> cog picture and one line, the whole round. */
+  /**
+   * The pinned guide: a tiny sheet -> cog picture and one line, the whole round, with the cog count
+   * on the right ("Cog 2/3": which of the three cogs this is). On the first cog, once a match has
+   * gone in, the line says the other sheets are meant to be left alone (they go to recycling).
+   */
   function guideBar(ctx: Ctx, s: Readonly<CogState>): void {
     const g = LAYOUT.guide;
     panel(ctx, { x: g.x - 10, y: g.y, w: g.w + 20, h: g.h }, PAL.ui.chip, { border: INK, hi: PAL.ui.chipHi });
-    void s;
+    // while a cog is being signed it is still that cog's number
+    const chip = `Cog ${Math.min(GOAL, s.phase === 'signing' ? s.cogs : s.cogs + 1)}/${GOAL}`;
+    const cw = textWidth(chip) + 6;
+    // right of the line (the guide panel runs to stage x 190; 186 is on screen at 390 and 320)
+    panel(ctx, { x: 186 - cw, y: 2, w: cw, h: 11 }, PAL.marker[1], { border: INK });
+    drawText(ctx, chip, 189 - cw, 4, INK);
     // mini sheet
     panel(ctx, { x: 4, y: 3, w: 9, h: 10 }, PAL.paper, { border: INK });
     fill(ctx, 5, 4, 7, 3, PAL.path[2]);
@@ -325,7 +334,26 @@ export function createCogView(host: ViewHost): MinigameView<CogState, CogInput> 
     disc(ctx, 27, 8, 5, INK);
     disc(ctx, 27, 8, 4, PAL.marker[0]);
     disc(ctx, 27, 8, 1, PAL.paper);
-    drawText(ctx, 'Drag matches to the cog', 36, 4, PAL.paper);
+    drawText(ctx, decoyHint(s) ? 'Not on a sign? Leave it' : 'Drag matches to the cog', 36, 4, PAL.paper);
+  }
+
+  /** First cog only, after the first match: sheets nobody holds up are meant to be left. */
+  const decoyHint = (s: Readonly<CogState>): boolean => s.cogs === 0 && s.correct >= 1;
+
+  /**
+   * This cog's sheets: a "sheets" caption and three tick boxes, one per delegate (left to right,
+   * edged in their sign's colour), each ticked the moment that delegate's sheet goes in.
+   */
+  function sheetTicks(ctx: Ctx, s: Readonly<CogState>, cogX: number, cogY: number, caption = true): void {
+    const cap = 'sheets';
+    if (caption) drawText(ctx, cap, cogX - Math.floor(textWidth(cap) / 2), cogY - 10, PAL.metal[0]);
+    s.seats.forEach((st, k) => {
+      const px0 = cogX - 18 + k * 13;
+      const tab = TAB[st.colour] as { c: string; d: string };
+      panel(ctx, { x: px0, y: cogY + 1, w: 11, h: 10 }, st.filled ? PAL.ui.good : PAL.paper, { border: st.filled ? INK : tab.d });
+      if (!st.filled) fill(ctx, px0 + 1, cogY + 2, 9, 2, tab.c);
+      else drawText(ctx, '✓', px0 + 2, cogY + 2, PAL.paper);
+    });
   }
 
   // ------------------------------------------------------------ render
@@ -392,35 +420,16 @@ export function createCogView(host: ViewHost): MinigameView<CogState, CogInput> 
     const g = gear(spin);
     if (hover) disc(ctx, cogX, cogY, R + 10, PAL.marker[2]);
     drawSprite(ctx, g, cogX - (g.width >> 1), cogY - (g.height >> 1));
-    // three sockets, one per placard colour
-    s.seats.forEach((st, i) => {
-      const a = -Math.PI / 2 + ((i - 1) * Math.PI) / 2.6;
-      const sx = Math.round(cogX + Math.cos(a) * (R - 15));
-      const sy = Math.round(cogY + Math.sin(a) * (R - 14)) - 1;
-      const tab = TAB[st.colour] as { c: string; d: string };
-      panel(ctx, { x: sx - 6, y: sy - 6, w: 12, h: 12 }, st.filled ? tab.c : PAL.path[2], { border: st.filled ? INK : tab.d });
-      if (st.filled) drawText(ctx, '✓', sx - 3, sy - 3, INK);
-    });
-    // The one counter: cogs signed, and three pips that fill one per signed cog.
-    const label = `${s.cogs}/${GOAL}`;
-    drawText(ctx, label, cogX - (textWidth(label) * 2) / 2, cogY + 1, INK, { scale: 2 });
-    // Per-sheet progress right under the counter: three ticks, one per sign on this cog, each
-    // lit (green with a ✓) the moment its sheet is accepted; all three reset for the next cog.
-    // (play-test: a pip filling by thirds went unseen, "0/3" looked stuck after the first sheet)
-    for (let k = 0; k < 3; k++) {
-      const px0 = cogX - 17 + k * 12;
-      const on = k < filled;
-      panel(ctx, { x: px0, y: cogY + 16, w: 10, h: 9 }, on ? PAL.ui.good : PAL.path[2], { border: on ? INK : PAL.metal[1] });
-      if (on) drawText(ctx, '✓', px0 + 2, cogY + 17, PAL.paper);
-    }
+    // This cog's sheets (the cog count is in the guide bar): redrawn above a held sheet too.
+    sheetTicks(ctx, s, cogX, cogY);
     if (signing) {
       const k = s.phaseTick;
       const show = k > 4;
       if (show) {
-        const txt = 'SIGNED!';
+        const txt = s.cogs >= GOAL ? 'ALL SIGNED!' : `SIGNED! +${PTS.cog}`;
         const w = textWidth(txt) * 2 + 10;
-        // above the cog, so its x/3 counter stays readable
-        const by = cogY - R - 24;
+        // under the cog, over the (idle) tray: clear of the delegates' faces, signs and the ticks
+        const by = cogY + R + 8;
         panel(ctx, { x: cogX - w / 2, y: by, w, h: 22 }, PAL.ui.good, { border: INK, hi: PAL.flyer[4] });
         drawText(ctx, txt, cogX - w / 2 + 5, by + 5, PAL.paper, { scale: 2 });
       }
@@ -469,6 +478,8 @@ export function createCogView(host: ViewHost): MinigameView<CogState, CogInput> 
     if (s.grab) {
       const sh = s.tray[s.grab.slot];
       if (sh) sheet(ctx, sheetRect(s, s.grab.slot, sh), sh, { lift: true });
+      // the sheet ticks stay readable while a sheet is held over the cog
+      if (hover) sheetTicks(ctx, s, cogX, cogY, false); // just the boxes: the sheet's words stay clear
     }
 
     // ---- ghost hand: hangs under the wanted card (never over its words), slow 1 Hz nudge
@@ -500,12 +511,16 @@ export function createCogView(host: ViewHost): MinigameView<CogState, CogInput> 
       const y = typeof data?.y === 'number' ? data.y : s.ptr.y;
       if (name === 'start') started = true;
       if (name === 'good') {
-        if (!data?.last) host.kit.popup(x, y, `+${data?.pts ?? 10}`, 'good');
+        // beside the cog (by the seat it went to), never where the SIGNED! banner goes
+        void y;
+        const side = Number(data?.seat ?? 1) === 0 ? -1 : 1;
+        if (!data?.last) host.kit.popup(LAYOUT.cog.x + side * (R + 22), LAYOUT.cog.y + 4, `+${data?.pts ?? 10}`, 'good');
+        void x;
         host.kit.haptic('light');
       } else if (name === 'bad') {
         // drawn in render as a dark chip over the card (one at a time: the last nudge only)
       } else if (name === 'score') {
-        host.kit.popup(LAYOUT.cog.x, LAYOUT.pop.y, data?.last ? 'All signed!' : 'Signed +40', 'good');
+        // the SIGNED! banner (drawn in render) carries the points: no second popup on top of it
         tone({ freq: 520, to: 780, dur: 0.12, type: 'square', gain: 0.12 });
         noise({ dur: 0.18, freq: 2400, q: 0.8, gain: 0.08, at: 0.12 });
       } else if (name === 'forged') {
@@ -514,6 +529,10 @@ export function createCogView(host: ViewHost): MinigameView<CogState, CogInput> 
         // One short bubble under the delegate who changed their motion (cog 3's gag).
         const r = LAYOUT.placards[Number(data?.seat ?? 1)] as Rect | undefined;
         if (r) host.kit.popup(Math.max(30, Math.min(150, r.x + r.w / 2)), r.y + r.h + 24, String(data?.text ?? 'New motion!'), 'info');
+      } else if (name === 'recycle' && s.cogs === 0) {
+        // first cog: a sheet nobody wanted goes quietly (the guide says to leave them)
+        const r = LAYOUT.tray[Number(data?.slot ?? 0)] as Rect | undefined;
+        if (r) host.kit.popup(r.x + r.w / 2, r.y + 8, 'Recycled', 'info');
       } else if (name === 'copier') {
         const now = performance.now() / 1000;
         if (now - lastCopy > 0.5) noise({ dur: 0.18, freq: 900, q: 1.4, gain: 0.04 });

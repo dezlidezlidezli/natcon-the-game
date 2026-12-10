@@ -156,6 +156,8 @@ export const COVERS: readonly Cover[] = ['doona', 'bags', 'pizza', 'laundry'];
 export interface Spot {
   item: Item;
   cover: Cover;
+  /** 0, or 1 for the second of a look-alike pair (same kind, a slightly different shade and trim). */
+  variant: 0 | 1;
   slot: number;
   open: boolean;
   /** Tick the cover was lifted, -1 before. */
@@ -316,13 +318,21 @@ function buildRoom(s: KeytowelState, ctx: MinigameContext): void {
   for (let i = pairs; covers.length < n; i++) covers.push(kinds[i % kinds.length] as Cover);
   const coverOrder = ctx.rng.shuffle(covers);
   const decoy = s.room === ROOMS - 1;
-  s.spots = order.map((slot, i) => ({
-    slot,
-    item: i === 0 ? 'key' : i === 1 ? 'towel' : decoy && i === 2 ? 'pillow' : (gags[i - 2] as Item),
-    cover: coverOrder[i % coverOrder.length] as Cover,
-    open: false,
-    openTick: -1,
-  }));
+  const seen = new Set<Cover>();
+  s.spots = order.map((slot, i) => {
+    const cover = coverOrder[i % coverOrder.length] as Cover;
+    // the second of a look-alike pair is its twin: same kind, its own shade and trim
+    const variant: 0 | 1 = seen.has(cover) ? 1 : 0;
+    seen.add(cover);
+    return {
+      slot,
+      item: i === 0 ? 'key' : i === 1 ? 'towel' : decoy && i === 2 ? 'pillow' : (gags[i - 2] as Item),
+      cover,
+      variant,
+      open: false,
+      openTick: -1,
+    };
+  });
   s.swaps = planSwaps(s.room, slots, order[0] as number, order[1] as number, ctx);
   s.swapsDone = 0;
   s.hasKey = false;
@@ -440,15 +450,22 @@ function applyDueSwaps(s: KeytowelState): void {
 
 /** How far a shoved cover bows out from the straight line (stage px): the two pass side by side. */
 export const SWAP_ARC = 16;
+/**
+ * Where a cover's centre may go while it is shoved (stage px): never further out than the outer
+ * slots, so a bowing cover never leaves the room or the screen (keytowel.test.ts projects it).
+ */
+export const COVER_PLAY = { x0: 33, x1: 147, y0: 108, y1: 194 };
 const smooth = (k: number): number => k * k * (3 - 2 * k);
 
 /**
  * Where a spot's cover is on the stage right now (pure, shared by the view and the tests): at its
  * slot, or part-way along a shove's arc. `moving` is the shove's progress 0..1, or -1 when still.
+ * `hop` (0..1) is how high it is lifted: of each shoved pair the cover from slot `a` hops over and
+ * the other slides along the floor, so the two never merge into one shape as they pass.
  */
-export function coverPos(s: Readonly<KeytowelState>, sp: Readonly<Spot>, tickOffset = 0): { x: number; y: number; moving: number } {
+export function coverPos(s: Readonly<KeytowelState>, sp: Readonly<Spot>, tickOffset = 0): { x: number; y: number; moving: number; hop: number } {
   const home = slotCentre(sp.slot);
-  if (s.phase !== 'swap') return { ...home, moving: -1 };
+  if (s.phase !== 'swap') return { ...home, moving: -1, hop: 0 };
   const t = s.phaseTick + tickOffset;
   for (let i = s.swapsDone; i < s.swaps.length; i++) {
     const w = s.swaps[i] as Swap;
@@ -461,10 +478,21 @@ export function coverPos(s: Readonly<KeytowelState>, sp: Readonly<Spot>, tickOff
     const dx = to.x - from.x;
     const dy = to.y - from.y;
     const len = Math.hypot(dx, dy) || 1;
-    const bow = Math.sin(Math.PI * k) * SWAP_ARC;
-    return { x: from.x + dx * k + (-dy / len) * bow, y: from.y + dy * k + (dx / len) * bow, moving: k };
+    const arc = Math.sin(Math.PI * k);
+    const bow = arc * SWAP_ARC;
+    // The pair bows apart side by side; if either would bow out past the outer slots, the pair
+    // moves inward together (it stays the same distance apart, and stays in the room).
+    const mine = { x: from.x + dx * k + (-dy / len) * bow, y: from.y + dy * k + (dx / len) * bow };
+    const other = { x: to.x - dx * k + (dy / len) * bow, y: to.y - dy * k + (-dx / len) * bow };
+    const shift = (a: number, b: number, lo: number, hi: number): number =>
+      Math.min(a, b) < lo ? lo - Math.min(a, b) : Math.max(a, b) > hi ? hi - Math.max(a, b) : 0;
+    // mid-shove the bounds draw in a little more (a hopping cover looks bigger), easing in from 0
+    const inset = 4 * arc;
+    const x = mine.x + shift(mine.x, other.x, COVER_PLAY.x0 + inset, COVER_PLAY.x1 - inset);
+    const y = mine.y + shift(mine.y, other.y, COVER_PLAY.y0, COVER_PLAY.y1);
+    return { x, y, moving: k, hop: sp.slot === w.a ? arc : 0 };
   }
-  return { ...home, moving: -1 };
+  return { ...home, moving: -1, hop: 0 };
 }
 
 export function stepKeytowel(s: KeytowelState, inputs: readonly KeytowelInput[], ctx: MinigameContext): void {
@@ -521,8 +549,32 @@ export function liveScore(s: Readonly<KeytowelState>): number {
   return Math.max(0, Math.round(s.points + s.timeBonus));
 }
 
-/** Win quips that are always true (some pool lines name a specific spot or a second towel). */
-const WIN_QUIPS = [0, 1, 2, 4, 5, 7].map((i) => COPY.win[i] as string);
+/**
+ * Win quips by outcome (indices into the copy's win pool): a close finish, time to spare, a clean
+ * run and a run with a few wrong covers each get lines that are true of them.
+ */
+const QUIPS = { any: [0, 1, 2], close: [7], spare: [4], clean: [3], messy: [5, 6] } as const;
+export const SPARE_SECONDS = 20;
+export const CLOSE_SECONDS = 8;
+
+export function winQuip(wrong: number, secondsLeft: number, pick: number): string {
+  const pool: number[] = [];
+  if (secondsLeft < CLOSE_SECONDS) pool.push(...QUIPS.close);
+  else if (secondsLeft >= SPARE_SECONDS) pool.push(...QUIPS.spare);
+  if (wrong === 0) pool.push(...QUIPS.clean);
+  else if (wrong >= 2) pool.push(...QUIPS.messy);
+  if (!pool.length) pool.push(...QUIPS.any);
+  return COPY.win[pool[pick % pool.length] as number] as string;
+}
+
+/** The result row that says why the room deposit dropped (the card's own deposit row gives no reason). */
+export function depositRow(docks: readonly DepositDock[]): { label: string; value: string } | null {
+  if (!docks.length) return null;
+  const total = docks.reduce((n, d) => n + d.amount, 0);
+  const bus = docks.length > 1 ? 'bus' : 'missed bus';
+  const why = docks.map((d) => (d.reason.startsWith('Missed') ? bus : d.reason.startsWith('Towel') ? 'no towel' : 'no key'));
+  return { label: `Deposit: ${why.join(', ')}`, value: `-$${total}` };
+}
 
 /** Finishing is a pass; stars come from wrong spots (and a little time to spare for 3). */
 export function gradeKeytowel(wrong: number): Grade {
@@ -537,9 +589,12 @@ export function resultKeytowel(s: Readonly<KeytowelState>): MinigameResult {
     { label: 'Rooms done', value: `${s.roomsDone} of ${ROOMS}` },
     { label: 'Wrong spots', value: String(s.wasted) },
   ];
+  const docked = depositRow(s.docks);
+  if (docked) stats.push(docked);
   const base = { score, stats, moments: [...s.moments], depositDocks: [...s.docks] };
   if (s.allDone) {
-    return { ...base, grade: gradeKeytowel(s.wasted), quip: WIN_QUIPS[s.quipIndex % WIN_QUIPS.length] as string };
+    const left = timeLeftTicks({ ...s, tick: s.finishTick }) / STEP_HZ;
+    return { ...base, grade: gradeKeytowel(s.wasted), quip: winQuip(s.wasted, left, s.quipIndex) };
   }
   return { ...base, grade: 'lapsed', quip: `The bus left. ${s.roomsDone} of ${ROOMS} rooms done.` };
 }

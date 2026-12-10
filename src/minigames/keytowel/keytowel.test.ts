@@ -9,6 +9,9 @@ import {
   type KeytowelState,
 } from './sim';
 import { bots, makeTracker } from './bots';
+import * as THREE from 'three';
+import { computeFrame } from '../../view/frame';
+import { HOP_METRES, coverScreenBox, fitRoomCamera } from './camera';
 import { meta } from './meta';
 
 const words = (s: string): number => s.trim().split(/\s+/).length;
@@ -287,11 +290,98 @@ describe('keytowel sim', () => {
     expect(run.result.depositDocks?.some((d) => d.amount === 25)).toBe(true);
   });
 
-  it('result rows are Rooms done and Wrong spots', () => {
+  it('result rows are Rooms done and Wrong spots, plus why the deposit dropped', () => {
     const run = runHeadless(keytowelSim, { seed: 4, bot: (s, rng, tick) => (s.roomsDone >= 2 ? [] : bots.win(s, rng, tick)) });
     expect(run.result.grade).toBe('lapsed');
     expect(run.result.quip).toBe('The bus left. 2 of 5 rooms done.');
-    expect(run.result.stats?.map((r) => r.label)).toEqual(['Rooms done', 'Wrong spots']);
+    expect(run.result.stats?.map((r) => r.label)).toEqual(['Rooms done', 'Wrong spots', 'Deposit: missed bus']);
+    expect(run.result.stats?.[2]?.value).toBe('-$10');
+    const fail = runHeadless(keytowelSim, { seed: 3, bot: bots.fail });
+    expect(fail.result.stats?.[2]).toEqual({ label: 'Deposit: bus, no towel', value: '-$35' });
+    expect(runHeadless(keytowelSim, { seed: 3, bot: bots.win }).result.stats).toHaveLength(2);
+  });
+
+  it('win quips fit the outcome: no "spare" line on a close finish, no "clean" line after wrong covers', () => {
+    for (let seed = 1; seed <= 40; seed++) {
+      for (const bot of [bots.win, bots.careful, makeTracker()]) {
+        const run = runHeadless(keytowelSim, { seed, bot });
+        if (!run.state.allDone) continue;
+        const q = run.result.quip;
+        if (run.state.wasted > 0) expect(q).not.toMatch(/Not one wrong/);
+        if (run.state.wasted < 2) expect(q).not.toMatch(/A few wrong|Most of them/);
+        if (/early/.test(q)) expect(run.result.score).toBeGreaterThan(0);
+      }
+    }
+  });
+
+  it('covers never overlap at rest, and never leave the room or the screen, at 390 and 320 wide (200 seeds)', () => {
+    const frames = [computeFrame(390, 844, 3, { top: 47, right: 0, bottom: 34, left: 0 }), computeFrame(320, 568, 2, { top: 20, right: 0, bottom: 0, left: 0 })];
+    const cams = frames.map((f) => {
+      const c = new THREE.PerspectiveCamera(40, 1, 0.5, 120);
+      fitRoomCamera(c, f);
+      return c;
+    });
+    const hit = (a: { x0: number; y0: number; x1: number; y1: number }, b: typeof a): boolean => a.x0 < b.x1 && b.x0 < a.x1 && a.y0 < b.y1 && b.y0 < a.y1;
+    const rooms = new Set<number>();
+    let restChecks = 0;
+    let swapChecks = 0;
+    for (let seed = 1; seed <= 200; seed++) {
+      walk(seed, bots.win, (s) => {
+        const rest = (s.phase === 'drop' && s.phaseTick === DROP_TICKS - 1) || (s.phase === 'fetch' && s.phaseTick === 1);
+        const moving = s.phase === 'swap';
+        if (!rest && !moving) return;
+        rooms.add(s.room);
+        frames.forEach((f, i) => {
+          const cam = cams[i]!;
+          const boxes = s.spots.map((sp) => {
+            const p = coverPos(s, sp);
+            return { b: coverScreenBox(cam, f, sp.cover, p, p.hop * HOP_METRES), sp };
+          });
+          for (const { b } of boxes) {
+            // inside the room (the stage is the room between its side walls) and on screen
+            expect(b.x0).toBeGreaterThanOrEqual(0);
+            expect(b.x1).toBeLessThanOrEqual(STAGE_W);
+            expect(b.y0).toBeGreaterThanOrEqual(36);
+            expect(b.y1).toBeLessThanOrEqual(STAGE_H);
+            expect((f.stage.x + b.x0) * f.ui.css).toBeGreaterThanOrEqual(0);
+            expect((f.stage.x + b.x1) * f.ui.css).toBeLessThanOrEqual(f.cssW);
+          }
+          if (rest) {
+            restChecks++;
+            for (let a = 0; a < boxes.length; a++) for (let c = a + 1; c < boxes.length; c++) expect(hit(boxes[a]!.b, boxes[c]!.b), `seed ${seed} room ${s.room}`).toBe(false);
+          } else swapChecks++;
+        });
+      });
+    }
+    expect(rooms.size).toBe(ROOMS);
+    expect(restChecks).toBeGreaterThan(200 * ROOMS * 2 * 2 - 1);
+    expect(swapChecks).toBeGreaterThan(1000);
+  });
+
+  it('a shoved pair passes side by side and one hops over: never one merged shape', () => {
+    for (let seed = 1; seed <= 60; seed++) {
+      walk(seed, bots.win, (s) => {
+        if (s.phase !== 'swap') return;
+        const moving = s.spots.map((sp) => ({ sp, p: coverPos(s, sp) })).filter((m) => m.p.moving > 0.3 && m.p.moving < 0.7);
+        if (moving.length !== 2) return;
+        const [a, b] = moving as [(typeof moving)[0], (typeof moving)[0]];
+        expect(Math.hypot(a.p.x - b.p.x, a.p.y - b.p.y)).toBeGreaterThan(20);
+        expect(Math.max(a.p.hop, b.p.hop)).toBeGreaterThan(0.8);
+        expect(Math.min(a.p.hop, b.p.hop)).toBe(0);
+      });
+    }
+  });
+
+  it('look-alike twins are told apart by variant', () => {
+    for (let seed = 1; seed <= 30; seed++) {
+      walk(seed, bots.win, (s) => {
+        if (s.phase !== 'look' || s.phaseTick !== 1) return;
+        for (const c of new Set(s.spots.map((p) => p.cover))) {
+          const same = s.spots.filter((p) => p.cover === c);
+          expect(new Set(same.map((p) => p.variant)).size).toBe(same.length);
+        }
+      });
+    }
   });
 
   it('extra time stretches the clock by half', () => {

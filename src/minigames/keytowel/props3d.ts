@@ -43,43 +43,52 @@ function finish(g: THREE.Group, shadowW: number, shadowD: number): THREE.Group {
 
 /**
  * One cover the roommate throws over a spot. About 1.9 m across so it hides the spot fully; each
- * kind has its own silhouette and colour (rooms 1-2 tell them apart; later rooms use one kind).
+ * kind has its own silhouette and colour. Rooms 4-5 repeat a kind (look-alike pairs): the twin
+ * (variant 1) is the same kind in a slightly different shade with its own trim, so the two read as
+ * two separate things that look alike, never as one shape. Extents stay inside camera.ts's
+ * COVER_EXTENT.
  */
-export function coverProp(kind: Cover): THREE.Group {
+export function coverProp(kind: Cover, variant: 0 | 1 = 0): THREE.Group {
   const g = new THREE.Group();
+  const twin = variant === 1;
   switch (kind) {
     case 'doona': {
-      box(1.9, 0.32, 1.6, col(PAL.flyer[2]), 0, 0.16, 0, g);
-      box(1.7, 0.18, 1.3, col(PAL.flyer[2]), 0.05, 0.4, -0.05, g);
-      box(1.92, 0.06, 0.18, col(PAL.paper), 0, 0.33, 0.35, g);
-      box(1.92, 0.06, 0.18, col(PAL.paper), 0, 0.33, -0.35, g);
+      const body = col(twin ? PAL.liberal[0] : PAL.flyer[2]);
+      const trim = col(twin ? PAL.marker[2] : PAL.paper);
+      box(1.9, 0.32, 1.6, body, 0, 0.16, 0, g);
+      box(1.7, 0.18, 1.3, body, 0.05, 0.4, -0.05, g);
+      box(1.92, 0.06, 0.18, trim, 0, 0.33, 0.35, g);
+      box(1.92, 0.06, 0.18, trim, 0, 0.33, -0.35, g);
+      if (twin) box(0.18, 0.06, 1.3, trim, 0.55, 0.5, -0.05, g); // a cross stripe: plaid, not plain
       box(0.9, 0.24, 0.6, col(PAL.paper), -0.4, 0.55, -0.35, g); // a pillow
       return finish(g, 1.1, 0.95);
     }
     case 'bags': {
-      box(1.7, 0.7, 0.9, col(PAL.unity[0]), 0, 0.35, 0.25, g); // duffel
+      box(1.7, 0.7, 0.9, col(twin ? PAL.unity[1] : PAL.unity[0]), 0, 0.35, 0.25, g); // duffel
       box(1.2, 0.08, 0.08, col(PAL.metal[0]), 0, 0.74, 0.25, g);
-      box(1.0, 0.9, 0.5, col(PAL.grassroots[2]), -0.2, 0.75, -0.35, g); // tote
-      box(0.08, 0.4, 0.06, col(PAL.grassroots[2]), -0.55, 1.35, -0.35, g);
-      box(0.08, 0.4, 0.06, col(PAL.grassroots[2]), 0.15, 1.35, -0.35, g);
-      box(0.78, 0.08, 0.06, col(PAL.grassroots[2]), -0.2, 1.55, -0.35, g);
+      const tote = col(twin ? PAL.grassroots[1] : PAL.grassroots[2]);
+      box(1.0, 0.9, 0.5, tote, -0.2, 0.75, -0.35, g); // tote
+      box(0.08, 0.4, 0.06, tote, -0.55, 1.35, -0.35, g);
+      box(0.08, 0.4, 0.06, tote, 0.15, 1.35, -0.35, g);
+      box(0.78, 0.08, 0.06, tote, -0.2, 1.55, -0.35, g);
+      if (twin) box(0.3, 0.36, 0.06, col(PAL.marker[1]), 0.55, 0.45, 0.71, g); // a luggage tag
       return finish(g, 1.1, 0.8);
     }
     case 'pizza': {
-      const card = col(PAL.wood[3]);
+      const card = col(twin ? PAL.wood[2] : PAL.wood[3]);
       const lid = col(PAL.path[3]);
       box(1.7, 0.16, 1.7, card, 0, 0.08, 0, g);
       box(1.6, 0.16, 1.6, card, 0.05, 0.24, 0.04, g).rotation.y = 0.12;
       box(1.6, 0.16, 1.6, card, -0.04, 0.4, -0.02, g).rotation.y = -0.1;
       box(1.0, 0.02, 1.0, lid, -0.04, 0.49, -0.02, g).rotation.y = -0.1;
-      box(0.5, 0.03, 0.18, col(PAL.ui.cupRed), -0.04, 0.5, 0.25, g).rotation.y = -0.1;
+      box(0.5, 0.03, 0.18, col(twin ? PAL.grassroots[1] : PAL.ui.cupRed), -0.04, 0.5, 0.25, g).rotation.y = -0.1;
       return finish(g, 1.05, 1.05);
     }
     case 'laundry':
     default: {
-      box(1.8, 0.4, 1.5, col(PAL.flyer[3]), 0, 0.2, 0, g);
+      box(1.8, 0.4, 1.5, col(twin ? PAL.media[2] : PAL.flyer[3]), 0, 0.2, 0, g);
       box(1.2, 0.35, 1.0, col(PAL.paper), -0.25, 0.55, -0.1, g);
-      box(0.9, 0.3, 0.8, col(PAL.you[1]), 0.4, 0.5, 0.25, g);
+      box(0.9, 0.3, 0.8, col(twin ? PAL.marker[1] : PAL.you[1]), 0.4, 0.5, 0.25, g);
       box(0.7, 0.25, 0.6, col(PAL.flyer[0]), 0.1, 0.82, -0.15, g);
       box(0.25, 0.08, 0.7, col(PAL.paper), 0.75, 0.42, -0.4, g); // a sleeve
       return finish(g, 1.1, 0.95);

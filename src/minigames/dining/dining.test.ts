@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { contractProblems, runHeadless } from '../../sim/headless';
 import { FACTION_IDS } from '../../sim/ids';
-import { diningSim, MAX_QUESTIONS, ROUND_SECONDS, START_AHEAD, mistakes, slipBar, slipTicks, starGrade } from './sim';
+import { diningSim, MAX_QUESTIONS, ROUND_SECONDS, START_AHEAD, mistakes, slipBar, slipTicks, starGrade, nextStar } from './sim';
 import { DISHES, nearMiss, hasPork, NAME_CONTRADICTS, REVIEWED_DISHES, fairDishOptions, hasMeat, NEED_LABEL, ONE_NEEDS, PROC_KINDS, TWO_NEEDS, dishByName, dishQuestion, fails, fits, procQuestion, type DiningQuestion, type Need } from './questions';
 import { createRng } from '../../sim/rng';
 import { LAYOUT, GOOD_GAP_TICKS, type DiningState } from './sim';
@@ -360,6 +360,35 @@ describe('dining sim', () => {
       prev = s.puzzle;
     }
     expect(deals).toBeGreaterThan(4);
+  });
+
+  it('every prompt fits two lines on the question card (three-need cards use the short form)', () => {
+    for (let seed = 1; seed <= 200; seed++) {
+      for (const q of runHeadless(diningSim, { seed, bot: bots.idle }).state.deck) {
+        expect(wrapText(q.prompt, 160).length, q.prompt).toBeLessThanOrEqual(2);
+        if ((q.needs?.length ?? 0) > 2) expect(q.prompt.startsWith('Card: ')).toBe(true);
+      }
+    }
+  });
+
+  it('result: timed-out questions count against right answers; a Next star row says what was missing', () => {
+    const idle = runHeadless(diningSim, { seed: 3, bot: bots.idle });
+    const right = idle.result.stats!.find((r) => r.label === 'Right answers')!;
+    expect(right.value).toBe(`0 / ${idle.state.slips}`);
+    expect(idle.state.slips).toBeGreaterThan(0);
+    expect(idle.result.stats!.find((r) => r.label === 'Next star')?.value).toBe('Reach the front');
+    for (let seed = 1; seed <= 30; seed++) {
+      for (const bot of [bots.win, bots.human, bots.dawdle, bots.idle]) {
+        const run = runHeadless(diningSim, { seed, bot });
+        const rows = run.result.stats!;
+        expect(rows.length).toBeLessThanOrEqual(3);
+        for (const r of rows) expect(textWidth(r.label) + 6 + textWidth(r.value), `${r.label} ${r.value}`).toBeLessThanOrEqual(156);
+        const next = rows.find((r) => r.label === 'Next star');
+        if (run.result.grade === 'unanimous') expect(next).toBeUndefined();
+        else expect(next?.value).toBe(nextStar(run.state));
+        if (run.result.grade === 'carried' && run.state.slips === 0) expect(next?.value).toBe('No wrong answers');
+      }
+    }
   });
 
   it('every two-need HALAL question has a non-pork distractor that fails the other need', () => {

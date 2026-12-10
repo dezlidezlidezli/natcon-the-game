@@ -12,8 +12,9 @@ import {
 } from '../../view/kit';
 import { makeCharacter, pixelPanel, placeLabel, youRing, blobShadow, type Character, type TagRect } from '../../view/render';
 import { coverProp, disposeTree, roomShell } from './props3d';
+import { COVER_DROP_PX, HOP_METRES, fitRoomCamera, stageToFloorAt, worldToStageAt } from './camera';
 import {
-  DROP_FALL_SECONDS, LAYOUT, MATE_BACK_SECONDS, ROOMS, coverPos, dropDelayTicks, matePos, slotCentre,
+  DROP_FALL_SECONDS, FIND_POINTS, LAYOUT, MATE_BACK_SECONDS, ROOM_POINTS, ROOMS, coverPos, dropDelayTicks, matePos, slotCentre,
   type Item, type KeytowelInput, type KeytowelState, type Spot,
 } from './sim';
 
@@ -23,13 +24,8 @@ const KEY_ROWS = ['.ooo.........', 'oyyyo........', 'oy.yoooooooo.', 'oy.yyyyyyy
 const TOWEL_ROWS = ['oooooooooooo', 'owwwwwwwwwwo', 'obbbbbbbbbbo', 'owwwwwwwwwwo', 'owwwwwwwwwwo', 'obbbbbbbbbbo', 'owwwwwwwwwwo', 'oddddddddddo', 'oooooooooooo'];
 const KEY = sprite(KEY_ROWS, { o: INK, y: PAL.marker[1] });
 const TOWEL = sprite(TOWEL_ROWS, { o: INK, w: PAL.paper, b: PAL.flyer[2], d: PAL.path[1] });
-/** Greyed pictures: shown in the guide until each is found (never an empty box). */
-const KEY_DIM = sprite(KEY_ROWS, { o: PAL.metal[0], y: PAL.metal[2] });
-const TOWEL_DIM = sprite(TOWEL_ROWS, { o: PAL.metal[0], w: PAL.metal[2], b: PAL.metal[1], d: PAL.metal[1] });
-const HAND = sprite(
-  ['...oo....', '..owwo...', '..owwo...', '..owwooo.', '..owwwwwo', 'ooowwwwwo', 'owwwwwwwo', 'owwwwwwwo', '.owwwwwo.', '..owwwo..', '..ooooo..'],
-  { o: INK, w: PAL.paper },
-);
+/** A tick stamped on a guide picture once that thing is found (the picture keeps its colours). */
+const TICK = sprite(['......oo', '.....ogo', 'oo..ogo.', 'ogooogo.', '.ogogo..', '..ogo...', '...o....'], { o: INK, g: PAL.ui.good });
 const ITEM_ART: Record<Item, HTMLCanvasElement> = {
   key: KEY,
   towel: TOWEL,
@@ -59,8 +55,6 @@ const ITEM_ART: Record<Item, HTMLCanvasElement> = {
 };
 
 const STAGE_BOUNDS = { x: 1, y: 36, w: 178, h: 220 };
-const STAGE_METRES = 10.5; // floor metres across the stage width at its centre
-const ELEVATION = (58 * Math.PI) / 180;
 const FOV = 40;
 const ease = (k: number): number => k * k * (3 - 2 * k);
 const clamp01 = (k: number): number => Math.max(0, Math.min(1, k));
@@ -73,9 +67,6 @@ export function createKeytowelView(host: ViewHost): MinigameView<KeytowelState, 
   sun.position.set(-6, 12, 8);
   scene.add(sun);
   const camera = new THREE.PerspectiveCamera(FOV, 1, 0.5, 120);
-  const ray = new THREE.Raycaster();
-  const floor = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
-  const ndc = new THREE.Vector2();
 
   const shell = roomShell();
   scene.add(shell.root);
@@ -107,39 +98,20 @@ export function createKeytowelView(host: ViewHost): MinigameView<KeytowelState, 
   const frameNow = (): ReturnType<ViewHost['frame']> => host.frame();
 
   /** Stage point -> floor point (y = 0). */
-  function stageToFloor(x: number, y: number, out = new THREE.Vector3()): THREE.Vector3 {
-    const f = frameNow();
-    const cssX = (f.stage.x + x) * f.ui.css;
-    const cssY = (f.stage.y + y) * f.ui.css;
-    ndc.set((cssX / f.cssW) * 2 - 1, -((cssY / f.cssH) * 2 - 1));
-    ray.setFromCamera(ndc, camera);
-    if (!ray.ray.intersectPlane(floor, out)) out.set(0, 0, 0);
-    return out;
-  }
+  const stageToFloor = (x: number, y: number, out = new THREE.Vector3()): THREE.Vector3 => stageToFloorAt(camera, frameNow(), x, y, out);
 
   /** World object -> stage point. */
   function worldToStage(o: THREE.Object3D): { x: number; y: number } {
-    const f = frameNow();
     o.getWorldPosition(tmp);
-    tmp.project(camera);
-    return { x: Math.round(((tmp.x * 0.5 + 0.5) * f.cssW) / f.ui.css - f.stage.x), y: Math.round(((-tmp.y * 0.5 + 0.5) * f.cssH) / f.ui.css - f.stage.y) };
+    const p = worldToStageAt(camera, frameNow(), tmp);
+    return { x: Math.round(p.x), y: Math.round(p.y) };
   }
 
   function fit(): void {
     const f = frameNow();
     if (f.rev === fitRev) return;
     fitRev = f.rev;
-    camera.aspect = f.cssW / f.cssH;
-    const frac = (180 * f.ui.css) / f.cssW;
-    const d = STAGE_METRES / (frac * 2 * Math.tan(((FOV / 2) * Math.PI) / 180) * camera.aspect);
-    camera.position.set(0, Math.sin(ELEVATION) * d, Math.cos(ELEVATION) * d);
-    camera.lookAt(0, 0, 0);
-    camera.updateProjectionMatrix();
-    camera.updateMatrixWorld(true);
-    const c = stageToFloor(90, 150);
-    camera.position.x -= c.x;
-    camera.position.z -= c.z;
-    camera.updateMatrixWorld(true);
+    fitRoomCamera(camera, f);
     shell.place(stageToFloor(90, LAYOUT.wallY).z, stageToFloor(-3, 150).x, stageToFloor(183, 150).x, stageToFloor(90, 300).z);
   }
 
@@ -152,7 +124,7 @@ export function createKeytowelView(host: ViewHost): MinigameView<KeytowelState, 
     }
     covers = new Map();
     for (const sp of s.spots) {
-      const g = coverProp(sp.cover);
+      const g = coverProp(sp.cover, sp.variant);
       g.scale.setScalar(1.45); // a cover hides its whole spot
       g.visible = false;
       scene.add(g);
@@ -193,9 +165,14 @@ export function createKeytowelView(host: ViewHost): MinigameView<KeytowelState, 
 
   // ------------------------------------------------------------ 2D helpers
 
-  /** The pinned one-line instruction (static), with small pictures of the two things. */
-  function guide(ctx: Ctx, s: Readonly<KeytowelState>): void {
-    panel(ctx, { x: 1, y: 1, w: 178, h: 15 }, PAL.paper, { hi: PAL.path[3] });
+  /**
+   * The pinned one-line instruction, with small pictures of the two things (always in their own
+   * colours; a tick once found). Room 1's find step, until the first tap: the banner pulses.
+   */
+  function guide(ctx: Ctx, s: Readonly<KeytowelState>, t: number): void {
+    const pulse = s.room === 0 && s.phase === 'fetch' && s.taps === 0 && s.phaseTick >= 0.6 * STEP_HZ;
+    const on = pulse && (host.settings.reduceMotion || Math.floor(t * 2.5) % 2 === 0);
+    panel(ctx, { x: 1, y: 1, w: 178, h: 15 }, on ? PAL.marker[2] : PAL.paper, { hi: on ? PAL.marker[1] : PAL.path[3] });
     if (s.phase === 'drop' || s.phase === 'swap') {
       centredText(ctx, 'Watch the covers.', 90, 5, INK);
       return;
@@ -205,16 +182,18 @@ export function createKeytowelView(host: ViewHost): MinigameView<KeytowelState, 
       return;
     }
     const look = s.phase === 'look';
-    const lead = look ? 'Remember' : 'Find';
+    const lead = look ? 'Remember' : 'Tap to find';
     const w = textWidth(lead) + 4 + 17 + textWidth('AND') + 4 + 12;
     let x = 90 - Math.floor(w / 2);
     drawText(ctx, lead, x, 5, INK);
     x += textWidth(lead) + 4;
-    drawSprite(ctx, look || s.hasKey ? KEY : KEY_DIM, x, 5, { scale: 1 });
+    drawSprite(ctx, KEY, x, 5, { scale: 1 });
+    if (!look && s.hasKey) drawSprite(ctx, TICK, x + 4, 2, { scale: 1 });
     x += 17;
     drawText(ctx, 'AND', x, 5, INK);
     x += textWidth('AND') + 4;
-    drawSprite(ctx, look || s.hasTowel ? TOWEL : TOWEL_DIM, x, 4, { scale: 1 });
+    drawSprite(ctx, TOWEL, x, 4, { scale: 1 });
+    if (!look && s.hasTowel) drawSprite(ctx, TICK, x + 3, 2, { scale: 1 });
   }
 
   /** The one progress counter. */
@@ -232,25 +211,16 @@ export function createKeytowelView(host: ViewHost): MinigameView<KeytowelState, 
     drawSprite(ctx, art, Math.round(x - w / 2), Math.round(y - h / 2), { scale: 2 });
   }
 
-  /**
-   * Room 1's fetch phase only, until the first tap: a slow, neutral "tap" press in the middle of
-   * the room. It never points at a cover (that would give the answer away).
-   */
-  function ghostHand(ctx: Ctx, s: Readonly<KeytowelState>, t: number): void {
-    if (s.room !== 0 || s.phase !== 'fetch' || s.taps > 0 || s.phaseTick < 0.6 * STEP_HZ) return;
-    const tx = 90;
-    const ty = 142;
-    const k = (t % 2) / 2; // one press every two seconds
-    let x = tx;
-    let y = ty;
-    if (!host.settings.reduceMotion) {
-      if (k < 0.5) {
-        const e = Math.round((k / 0.5) * 4) / 4;
-        x = tx + 22 * (1 - e);
-        y = ty + 24 * (1 - e);
-      } else y = ty + (k < 0.75 ? 2 : 0);
-    }
-    drawSprite(ctx, HAND, Math.round(x - 7), Math.round(y), { scale: 2 });
+  /** The roommate's speech bubble while they burst in and cover everything (who they are, why). */
+  function mateBubble(ctx: Ctx): void {
+    const head = worldToStage(mate.anchor);
+    const txt = 'Roomie: tidy-up time!';
+    const w = textWidth(txt) + 6;
+    const x = Math.max(2, Math.min(178 - w, head.x - Math.round(w / 2)));
+    const y = Math.max(34, head.y - 15);
+    pixelPanel(ctx, x, y, w, 11, PAL.paper);
+    drawText(ctx, txt, x + 3, y + 2, INK);
+    fill(ctx, head.x - 1, y + 11, 3, 2, PAL.paper);
   }
 
   // ------------------------------------------------------------ render
@@ -271,12 +241,13 @@ export function createKeytowelView(host: ViewHost): MinigameView<KeytowelState, 
         const g = covers.get(sp.item);
         if (!g) return;
         const p = coverPos(s, sp);
-        g.position.copy(stageToFloor(p.x, p.y + 10));
+        g.position.copy(stageToFloor(p.x, p.y + COVER_DROP_PX));
         g.rotation.set(0, 0, 0);
         let h: number | null = 0;
         if (s.phase === 'look') h = null;
         else if (s.phase === 'drop') h = dropOf(s, sp).h;
-        else if (s.phase === 'swap') h = !reduce && p.moving >= 0 ? Math.sin(Math.PI * p.moving) * 0.25 : 0;
+        // the shoved pair: one hops over (never a merged shape), the other slides on the floor
+        else if (s.phase === 'swap') h = p.moving >= 0 ? p.hop * HOP_METRES : 0;
         else if (s.phase === 'fetch' || s.phase === 'outro' || s.phase === 'done') h = sp.open ? liftOf(s.tick - sp.openTick) : 0;
         else if (s.phase === 'clear') h = sp.open ? null : liftOf(s.phaseTick);
         g.visible = h !== null;
@@ -363,9 +334,9 @@ export function createKeytowelView(host: ViewHost): MinigameView<KeytowelState, 
 
       // YOU tag above your head (not while the covers drop and slide: nothing over a cover then)
       if (s.phase !== 'drop' && s.phase !== 'swap') youTagDraw(ctx);
-      guide(ctx, s);
+      guide(ctx, s, t);
       counter(ctx, s);
-      ghostHand(ctx, s, t);
+      if (mp && s.phase === 'drop') mateBubble(ctx);
     },
     fx(name, data, s) {
       fxImpl(name, data, s);
@@ -390,8 +361,12 @@ export function createKeytowelView(host: ViewHost): MinigameView<KeytowelState, 
     const k = host.kit;
     const x = typeof data?.x === 'number' ? data.x : s.ptr.x;
     const y = typeof data?.y === 'number' ? data.y : s.ptr.y;
-    if (name === 'good') k.popup(x, y, data?.item === 'key' ? 'Key!' : 'Towel!', 'good');
-    else if (name === 'nope') k.popup(x, y, String(data?.text ?? 'Not it'), 'bad');
+    // above the cover's top edge, clear of your YOU tag (you stand just in front of the cover)
+    const py = y - 18;
+    const what = data?.item === 'key' ? 'Key!' : 'Towel!';
+    // the second find also finishes the room: one popup for both (+50 find, +100 room)
+    if (name === 'good') k.popup(x, py, s.hasKey && s.hasTowel ? `Both! +${FIND_POINTS + ROOM_POINTS}` : `${what} +${FIND_POINTS}`, 'good');
+    else if (name === 'nope') k.popup(x, py, String(data?.text ?? 'Not it'), 'bad');
     else if (name === 'wait') k.popup(x, y - 8, 'Wait', 'info');
     else if (name === 'checked') k.popup(s.ptr.x, s.ptr.y - 8, 'Checked that', 'info');
     else if (name === 'burst') tone({ freq: 150, dur: 0.12, type: 'triangle', gain: 0.12 });
