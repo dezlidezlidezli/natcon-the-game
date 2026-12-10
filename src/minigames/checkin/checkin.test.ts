@@ -3,7 +3,7 @@ import { contractProblems, createContext, runHeadless } from '../../sim/headless
 import { createRng } from '../../sim/rng';
 import { FACTION_IDS } from '../../sim/ids';
 import type { Bot } from '../../sim/minigame';
-import { BEAT_TICKS, ROUND_SECONDS, SET_ASIDE_TICKS, TABLE, setAsidePos, COVERS, GOAL, LATE_FROM, LAYOUT, MAX_IN_BAG, MAX_IN_DEEP_BAG, THREE_STAR_LEFT, centre, featureRect, timeLeftTicks, liveScore, pileStats, checkinSim, isClutter, itemAt, coversOf, target, visibleItems, type CheckinInput, type CheckinState } from './sim';
+import { BEAT_TICKS, PENALTY_SECONDS, ROUND_SECONDS, SET_ASIDE_TICKS, TABLE, setAsidePos, COVERS, GOAL, LATE_FROM, LAYOUT, MAX_IN_BAG, MAX_IN_DEEP_BAG, THREE_STAR_LEFT, centre, featureRect, timeLeftTicks, liveScore, pileStats, checkinSim, isClutter, itemAt, coversOf, target, visibleItems, type CheckinInput, type CheckinState } from './sim';
 import { bots, makeCareful } from './bots';
 import { meta } from './meta';
 
@@ -96,8 +96,8 @@ describe('checkin sim', () => {
     }
   });
 
-  it('six asks, the $50 first, never the same twice running; later bags bury deeper with look-alikes', () => {
-    const lookAlikes: Record<string, string[]> = { fifty: ['n5g'], code: ['code-blank'], ticket: ['tix25'], id: ['sleeve', 'buspass'] };
+  it('six different asks, the $50 first, none repeated; later bags bury deeper with look-alikes', () => {
+    const lookAlikes: Record<string, string[]> = { fifty: ['n5g', 'n5'], code: ['code-blank'], ticket: ['tix25'], id: ['sleeve', 'buspass'], pass: ['id', 'sleeve'], five: ['n50'] };
     for (let seed = 1; seed <= 40; seed++) {
       runHeadless(checkinSim, {
         seed,
@@ -105,7 +105,8 @@ describe('checkin sim', () => {
           if (tick === 0) {
             expect(s.requests.length).toBe(GOAL);
             expect(s.requests[0]).toBe('fifty');
-            for (let i = 1; i < s.requests.length; i++) expect(s.requests[i]).not.toBe(s.requests[i - 1]);
+            // play-test: the signed Code came up twice in one round; no ask repeats now
+            expect(new Set(s.requests).size).toBe(GOAL);
           }
           if (s.reqTick === 0 && s.beat === 0 && s.phase === 'dig' && s.reqIdx >= LATE_FROM) {
             const req = s.requests[s.reqIdx]!;
@@ -185,7 +186,7 @@ describe('checkin sim', () => {
       seed: 2,
       bot: (s, rng, tick) => {
         if (s.progress > 0) return [];
-        if (hits < 14) {
+        if (hits < 8) {
           const n5 = s.items.find((i) => i.kind === 'n5' && i.state === 'ready');
           if (tick % 20 === 0 && n5) {
             hits++;
@@ -198,7 +199,7 @@ describe('checkin sim', () => {
         return bots.win(s, rng, tick);
       },
     });
-    expect(run.state.mistakes).toBeGreaterThanOrEqual(10);
+    expect(run.state.mistakes).toBeGreaterThanOrEqual(6);
     expect(run.state.progress).toBe(1);
     expect(run.result.grade).toBe('lapsed');
     expect(run.result.score).toBeGreaterThanOrEqual(100);
@@ -334,9 +335,20 @@ describe('checkin sim', () => {
     }
   });
 
-  it('wrong notes cost no time in the first ten seconds', () => {
-    const run = runHeadless(checkinSim, { seed: 3, bot: bots.fail });
-    expect(run.state.penaltyTicks).toBe(0);
+  it('every wrong offer costs the same time, and the clock shows exactly that cost', () => {
+    // play-test: one wrong drop was free and silent, another showed -3s; now each is the same
+    const pens: number[] = [];
+    const ctx = createContext(3, 'unity', { onFx: (n, d) => { if (n === 'bad') pens.push(Number(d?.penalty)); } });
+    const s = checkinSim.init(ctx);
+    const rng = createRng(4);
+    for (let tick = 0; !checkinSim.done(s); tick++) {
+      checkinSim.step(s, bots.fail(s, rng, tick), ctx);
+      if (s.penaltyTick === s.tick - 1) expect(checkinSim.hud(s).status).toBe(`-${PENALTY_SECONDS} s`);
+    }
+    expect(s.mistakes).toBeGreaterThan(0);
+    expect(pens).toEqual(Array(s.mistakes).fill(PENALTY_SECONDS));
+    expect(s.penaltyTicks).toBe(s.mistakes * PENALTY_SECONDS * 60);
+    expect(s.msg.length).toBeGreaterThan(0);
   });
 
   it('three twenties finish with the joke grade and a Deposit dock', () => {

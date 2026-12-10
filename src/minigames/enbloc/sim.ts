@@ -7,11 +7,11 @@
  * mismatched tab or a CONTESTED sheet (costs time): a contested sheet goes to the DEBATE tray on
  * its own. Two word-for-word duplicates dropped together merge into one.
  *
- * Four waves of 5, 7, 8 and 9 sheets. From wave 2 a wave comes down in two drops (the second
+ * Four waves of 5, 7, 11 and 12 sheets. From wave 2 a wave comes down in two drops (the second
  * lands while you work) and the desk holds only 6 piles, so bundles must go up to make room.
- * Wave 2 brings a contested sheet with a big CONTESTED band; from wave 3 contested sheets carry
- * only a small red C stamp, two tabs share a similar colour (told apart by their letter and
- * word) and a twin pair turns up. Clearing wave 4 ends the round; the 60 s clock binds.
+ * From wave 2 every wave brings a contested sheet, always with the same big red CONTESTED band;
+ * from wave 3 four tabs share the desk and a twin pair (the same motion twice) turns up.
+ * Clearing wave 4 ends the round; the 55 s clock binds.
  *
  * Content: every title is conference business (logistics, paper, catering, the floor), never the
  * substance of a policy chapter. Coordinates are stage pixels (STAGE_W x STAGE_H, origin top-left).
@@ -30,7 +30,7 @@ export type EnblocInput =
 
 // ---------------------------------------------------------------- tuning
 
-export const ROUND_SECONDS = 60;
+export const ROUND_SECONDS = 55;
 /** A send-back costs this much time off the clock. */
 export const SENDBACK_SECONDS = 3;
 /** Most piles on the desk at once (the desk has this many places). */
@@ -41,8 +41,8 @@ export const DEAL_GAP = 6;
 export const DROP2_TICKS = 150;
 /** Pause between waves (the instruction line changes). */
 export const WAVE_GAP = 24;
-/** 3 stars: finished with at most one send-back and this many seconds left. 2: finished. */
-export const STAR3_LEFT = 20;
+/** 3 stars: finished with no send-back and this many seconds left (a practised pace). 2: finished. */
+export const STAR3_LEFT = 16;
 export const STAR3_MAX_SENDBACKS = 0;
 /** 2 stars: finished with at most this many send-backs. */
 export const STAR2_MAX_SENDBACKS = 2;
@@ -53,12 +53,12 @@ export const PENALTY_SHOW_TICKS = 70;
 
 /**
  * Area tabs: a word (at most 6 characters) and a unique letter, so a tab never relies on colour
- * alone. Every tab has its own colour.
+ * alone. Every tab has its own, clearly different colour (red is kept for CONTESTED).
  */
 export const TABS = ['AGENDA', 'PRINT', 'TRAVEL', 'FOOD', 'ORDER', 'VENUE'] as const;
 export const TAB_LETTERS = ['A', 'P', 'T', 'F', 'O', 'V'] as const;
 export type TabId = 0 | 1 | 2 | 3 | 4 | 5;
-/** The similar-coloured pair. */
+/** AGENDA and PRINT: the pair that once shared a colour. From wave 3 both are on the desk. */
 export const SIMILAR: readonly [TabId, TabId] = [0, 1];
 
 /**
@@ -83,8 +83,6 @@ export const CONTESTED_TITLES: readonly string[] = ['Rename BizComm', 'The duck'
 export interface WaveRecipe {
   groups: readonly number[];
   contested: boolean;
-  /** Contested sheets show only a small red C stamp (not the big band). */
-  stamp: boolean;
   dupGroup: number;
   /** Both similar-coloured tabs are in this wave. */
   similar: boolean;
@@ -92,10 +90,10 @@ export interface WaveRecipe {
   first: number;
 }
 export const WAVES: readonly WaveRecipe[] = [
-  { groups: [3, 2], contested: false, stamp: false, dupGroup: -1, similar: false, first: 5 },
-  { groups: [3, 2, 1], contested: true, stamp: false, dupGroup: -1, similar: false, first: 4 },
-  { groups: [3, 2, 2, 1], contested: true, stamp: true, dupGroup: 1, similar: true, first: 5 },
-  { groups: [3, 3, 2, 1], contested: true, stamp: true, dupGroup: 1, similar: true, first: 6 },
+  { groups: [3, 2], contested: false, dupGroup: -1, similar: false, first: 5 },
+  { groups: [3, 2, 1], contested: true, dupGroup: -1, similar: false, first: 4 },
+  { groups: [3, 3, 2, 1], contested: true, dupGroup: 1, similar: true, first: 6 },
+  { groups: [4, 3, 2, 1], contested: true, dupGroup: 1, similar: true, first: 6 },
 ];
 /** Motions the round can pass (contested sheets are debated, not passed). */
 export const ROUND_MOTIONS = WAVES.reduce((n, w) => n + w.groups.reduce((a, b) => a + b, 0) + (w.dupGroup >= 0 ? 1 : 0), 0);
@@ -106,8 +104,7 @@ export const LINES = {
   send: 'Now drag bundles to the Chair',
   play: 'Bundle colours, send them up',
   contested: 'CONTESTED: drag to Debate',
-  stamp: 'Red C is contested: Debate',
-  twins: 'Twins: drop one on the other',
+  twins: 'Same motion twice? Stack them.',
 } as const;
 
 /** Layout (stage px). Exported so the view draws exactly what the sim hit-tests. */
@@ -123,13 +120,14 @@ export const LAYOUT = {
   debate: { x: 6, y: 214, w: 84, h: 50 } as Rect,
   /** The stack the sheets come down from (drawn, not touchable). */
   stack: { x: 116, y: 220, w: 56, h: 40 } as Rect,
+  /** Three columns of 54 px sheets with 7 px gutters (they read as separate cards at 320 wide). */
   slots: [
-    { x: 2, y: 76, w: 56, h: 58 },
-    { x: 62, y: 76, w: 56, h: 58 },
-    { x: 122, y: 76, w: 56, h: 58 },
-    { x: 2, y: 142, w: 56, h: 58 },
-    { x: 62, y: 142, w: 56, h: 58 },
-    { x: 122, y: 142, w: 56, h: 58 },
+    { x: 2, y: 76, w: 54, h: 58 },
+    { x: 63, y: 76, w: 54, h: 58 },
+    { x: 124, y: 76, w: 54, h: 58 },
+    { x: 2, y: 142, w: 54, h: 58 },
+    { x: 63, y: 142, w: 54, h: 58 },
+    { x: 124, y: 142, w: 54, h: 58 },
   ] as readonly Rect[],
   pad: 3,
   /** Fixed labels the popups must keep clear of (the guide line and the Chair's label). */
@@ -140,7 +138,7 @@ export const LAYOUT = {
   chairPopup: { x: 90, y: 62 } as Pt,
   debatePopup: { x: 48, y: 288 } as Pt,
 };
-export const SHEET_W = 56;
+export const SHEET_W = 54;
 export const SHEET_H = 58;
 
 // ---------------------------------------------------------------- state
@@ -197,8 +195,6 @@ export interface EnblocState {
   nextDealTick: number;
   /** Last send-back tick (the clock shows the cost briefly). */
   sendbackTick: number;
-  /** A stamped (small C) contested sheet has been debated: its teaching line is done. */
-  stampDebated: boolean;
   /** The near-miss nudge has been shown. */
   nudged: boolean;
   piles: Pile[];
@@ -426,13 +422,12 @@ function release(s: EnblocState, finger: Pt, ctx: MinigameContext): void {
   if (target.kind === 'debate') {
     const at = LAYOUT.debatePopup;
     if (!contestedSingle(p)) {
-      // Say why in a few words: what makes a sheet contested (the band in wave 2, the red C later).
-      const why = p.sheets.some((sh) => sh.contested) ? 'On its own' : (WAVES[s.wave] as WaveRecipe).stamp ? 'Not contested: no C' : 'Not marked CONTESTED';
+      // Say why in a few words: what makes a sheet contested (the red CONTESTED band).
+      const why = p.sheets.some((sh) => sh.contested) ? 'One at a time' : 'Not marked CONTESTED';
       sendBack(s, p, x, y, why, ctx, at);
       return;
     }
     s.debated++;
-    if ((WAVES[s.wave] as WaveRecipe).stamp) s.stampDebated = true;
     s.score += 30;
     removePile(s, p.id);
     s.last = { kind: 'debate', tick: s.tick, x, y, sheets: p.sheets.slice(), text: 'To debate' };
@@ -500,9 +495,7 @@ export function twinsOnDesk(s: Readonly<EnblocState>): boolean {
 /** The one pinned instruction line. Teaching lines show only while their thing is on the desk, once a round. */
 export function guideText(s: Readonly<EnblocState>): string {
   const contested = s.piles.some((p) => p.sheets.some((x) => x.contested));
-  const stamp = (WAVES[s.wave] as WaveRecipe).stamp;
-  if (contested && !stamp && s.debated === 0) return LINES.contested;
-  if (contested && stamp && !s.stampDebated) return LINES.stamp;
+  if (contested && s.debated === 0) return LINES.contested;
   if (twinsOnDesk(s) && s.merges === 0) return LINES.twins;
   if (s.bundlesPassed === 0) return s.piles.some((p) => p.sheets.length > 1) ? LINES.send : LINES.first;
   return LINES.play;
@@ -599,7 +592,6 @@ export const enblocSim: MinigameSim<EnblocState, EnblocInput> = {
       laterTick: 0,
       nextDealTick: 0,
       sendbackTick: -999,
-      stampDebated: false,
       nudged: false,
       piles: [],
       nextId: 1,

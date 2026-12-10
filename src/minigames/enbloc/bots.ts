@@ -61,6 +61,12 @@ function wrongMove(s: Readonly<EnblocState>, rng: Rng): Move | null {
 /** A careful first-timer: 0.9-1.5 s per action (a real first-timer in the stepped play-test moved about 1 s a drag), and one move in ten goes to the wrong place. */
 export const careful: B = player((s, rng) => (rng.chance(0.1) ? wrongMove(s, rng) : bestMove(s)), (rng) => rng.int(54, 90) - DRAG_TICKS);
 
+/**
+ * A first-timer at the pace the blind play-testers really moved (about 1-1.3 s a drag, thinking
+ * included) who gets one move in twenty wrong. The difficulty target: usually 1-2 stars.
+ */
+export const human: B = player((s, rng) => (rng.chance(0.05) ? wrongMove(s, rng) : bestMove(s)), (rng) => rng.int(58, 78) - DRAG_TICKS);
+
 /** Random play: any pile to any target, about once a second. */
 export const random: B = player((s, rng) => {
   if (s.piles.length === 0) return null;
@@ -89,4 +95,4 @@ export const chaos: B = (_s, rng, tick) => {
   return [{ t: 'down', ...a }, { t: 'move', ...b }, { t: 'up', ...b }];
 };
 
-export const bots = { win, careful, random, fail, idle, chaos };
+export const bots = { win, careful, human, random, fail, idle, chaos };

@@ -23,20 +23,26 @@ function ctext(ctx: Ctx, s: string, cx: number, y: number, c: string, scale = 1,
   drawText(ctx, s, Math.round(cx - (textWidth(s) * scale) / 2), y, c, { scale, outline });
 }
 
-function note(ctx: Ctx, x: number, y: number, w: number, h: number, body: string, dark: string, label: string, fg: string, big: boolean): void {
+function note(ctx: Ctx, x: number, y: number, w: number, h: number, body: string, dark: string, label: string, fg: string, big: boolean, twin = true): void {
   panel(ctx, { x, y, w, h }, body, { border: INK });
   fill(ctx, x + 3, y + 3, w - 6, 1, dark);
   fill(ctx, x + 3, y + h - 4, w - 6, 1, dark);
   fill(ctx, x + 3, y + 3, 1, h - 6, dark);
   fill(ctx, x + w - 4, y + 3, 1, h - 6, dark);
-  // a plain oval-ish window on the right (stylised: colour, size, numeral; no real designs)
-  const ww = Math.max(6, Math.round(w * 0.18));
-  const wx = x + w - ww - 6;
-  fill(ctx, wx, y + 6, ww, h - 12, PAL.paper);
-  fill(ctx, wx, y + 6, ww, 1, dark);
-  const sc = big ? 2 : 1;
-  const tw = textWidth(label) * sc;
-  drawText(ctx, label, Math.round(x + (w - ww - 6 - tw) / 2) + 1, Math.round(y + h / 2 - 3.5 * sc), fg, { scale: sc, outline: fg === PAL.paper ? INK : undefined });
+  const outline = fg === PAL.paper ? INK : undefined;
+  if (!big) {
+    drawText(ctx, label, Math.round(x + (w - textWidth(label)) / 2), Math.round(y + h / 2 - 3.5), fg, { outline });
+    return;
+  }
+  // The denomination, big, in BOTH corners (like a real note): whichever side a piece of clutter
+  // covers, the other still shows the whole number (play-test: the sunnies hid the 0 of a $50, and
+  // what was left read "$5"). The note's colour says it too: gold $50, pink $5, red $20.
+  const num = label.replace('$', '');
+  const tw = textWidth(num) * 2;
+  drawText(ctx, num, x + 6, y + 6, fg, { scale: 2, outline });
+  if (twin) drawText(ctx, num, x + w - 6 - tw, y + h - 20, fg, { scale: 2, outline });
+  // a small $ between them
+  drawText(ctx, '$', x + 6, y + h - 13, dark);
 }
 
 const KEY_SPR = sprite(
@@ -56,10 +62,9 @@ export function drawItem(ctx: Ctx, kind: ItemKind | 'lanyard' | 'key' | 'towel',
     case 'n50':
       return note(ctx, x, y, w, h, PAL.marker[1], PAL.marker[0], '$50', INK, big);
     case 'n5':
-      return note(ctx, x, y, w, h, PAL.flyer[3], PAL.media[0], '$5', INK, big);
     case 'n5g':
-      // the late look-alike: the $50's own colour; only the big numeral differs
-      return note(ctx, x, y, w, h, PAL.marker[1], PAL.marker[0], '$5', INK, big);
+      // always pink: a $5 never wears the $50's gold (the two differ by colour and numeral both)
+      return note(ctx, x, y, w, h, PAL.flyer[3], PAL.media[0], '$5', INK, big);
     case 'tix26':
     case 'tix25': {
       const yr = kind === 'tix26' ? '2026' : '2025';
@@ -81,7 +86,7 @@ export function drawItem(ctx: Ctx, kind: ItemKind | 'lanyard' | 'key' | 'towel',
       fill(ctx, x + 8, y + 1, w - 9, h - 8, PAL.ui.badDark);
       fill(ctx, x + 4, y + 3, w - 5, h - 6, INK);
       fill(ctx, x + 5, y + 4, w - 7, h - 8, PAL.flyer[0]);
-      note(ctx, x, y + 6, w - 7, h - 6, PAL.flyer[0], PAL.ui.badDark, '$20', PAL.paper, big);
+      note(ctx, x, y + 6, w - 7, h - 6, PAL.flyer[0], PAL.ui.badDark, '$20', PAL.paper, big, false);
       if (big) {
         panel(ctx, { x: x + w - 20, y: y + h - 13, w: 20, h: 13 }, PAL.paper, { border: INK });
         drawText(ctx, 'x3', x + w - 16, y + h - 10, INK);
@@ -675,14 +680,15 @@ export function createCheckinView(host: ViewHost): MinigameView<CheckinState, Ch
       drawBanner(ctx, s);
     },
     fx(name, data) {
-      const d = { x: LAYOUT.desk.x + LAYOUT.desk.w - 24, y: LAYOUT.desk.y + LAYOUT.desk.h + 6 };
+      // right of the tray, above the bag's handles: never clipped by the bag at any width
+      const d = { x: 160, y: LAYOUT.desk.y + 36 };
       if (name === 'good' && typeof data?.points === 'number') {
         host.kit.popup(d.x, d.y, `+${data.points}`, 'good');
         host.kit.haptic('medium');
       } else if (name === 'bad') {
         // No shake (Calm): the volunteer's words and the wiggle say it.
         const pen = Number(data?.penalty ?? 0);
-        if (pen > 0) host.kit.popup(d.x, d.y, `-${pen}s`, 'bad');
+        if (pen > 0) host.kit.popup(d.x, d.y, `-${pen} s`, 'bad');
       } else if (name === 'gavel' && data?.joke) {
         host.kit.popup(d.x, d.y, '-$10', 'bad');
       }

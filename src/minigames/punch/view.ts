@@ -19,9 +19,8 @@ import {
   type PunchInput, type PunchState, type Verdict,
 } from './sim';
 
-/** The punch (contents classified) and the classified sachet's layer. */
+/** The punch (contents classified). */
 const LIQ = { fill: PAL.flyer[3], hi: PAL.left[1] };
-const CLASSIFIED = { fill: PAL.media[0], hi: PAL.media[1] };
 
 // ---------------------------------------------------------------- layout (stage px)
 
@@ -99,9 +98,32 @@ function buildScene(host: ViewHost): Scene3D {
   owned.push(carpet);
   props.add(groundPlane(60, 60, tex(carpet), 0));
 
-  // Back wall, skirting, window onto the dark courtyard.
+  // Back wall (tall enough to fill the top of a tall phone), skirting, window onto the dark
+  // courtyard, a shelf and a string of bunting (the end-of-conference party, quietly).
   const wall = tex(TEX.concrete());
-  mark(box(40, 7, 0.4, wall, 0, 3.5, -5.2, props));
+  mark(box(40, 16, 0.4, wall, 0, 8, -5.2, props));
+  box(40, 0.35, 0.12, col(PAL.wood[1]), 0, 7.4, -4.96, props);
+  const bunting = new THREE.Group();
+  props.add(bunting);
+  const flags = [PAL.flyer[0], PAL.flyer[1], PAL.flyer[2], PAL.flyer[4], PAL.flyer[3]];
+  for (let i = 0; i < 26; i++) {
+    const x = -10 + i * 0.8;
+    const sag = 0.55 * Math.cos(((x % 5.2) / 5.2) * Math.PI * 2);
+    const y = 6.4 + sag * 0.5;
+    const f = new THREE.Mesh(new THREE.ConeGeometry(0.26, 0.5, 3), col(flags[i % flags.length] as string));
+    f.rotation.z = Math.PI;
+    f.position.set(x, y, -4.9);
+    bunting.add(f);
+  }
+  for (let i = 0; i < 25; i++) box(0.8, 0.04, 0.04, col(INK), -9.6 + i * 0.8, 6.62 + 0.27 * Math.cos(((-9.6 + i * 0.8) % 5.2) / 5.2 * Math.PI * 2), -4.92, bunting);
+  mark(bunting);
+  const shelf = new THREE.Group();
+  props.add(shelf);
+  box(2.4, 0.14, 0.6, col(PAL.wood[2]), -3.4, 3.3, -4.75, shelf);
+  for (const [x, w, h, c] of [[-4.2, 0.36, 0.7, PAL.ui.cupRed], [-3.75, 0.36, 0.55, PAL.ui.cupRed], [-3.1, 0.7, 0.4, PAL.paper], [-2.55, 0.4, 0.8, PAL.flyer[2]]] as const) {
+    box(w, h, 0.4, col(c), x, 3.37 + h / 2, -4.75, shelf);
+  }
+  mark(shelf);
   box(40, 0.3, 0.1, col(PAL.wood[1]), 0, 0.15, -4.96, props);
   const win = new THREE.Group();
   win.position.set(0.8, 3.0, -4.95);
@@ -115,9 +137,12 @@ function buildScene(host: ViewHost): Scene3D {
   // Trestle table, the tub, the stack of red cups.
   const table = new THREE.Group();
   props.add(table);
-  box(7.4, 0.14, 13.6, col(PAL.path[3]), 0, 0.95, 5.2, table);
-  box(7.4, 0.3, 0.06, col(PAL.path[1]), 0, 0.78, 12, table);
-  for (const [x, z] of [[-3.4, -1], [3.4, -1], [-3.4, 8.6], [3.4, 8.6]] as const) box(0.12, 0.9, 0.12, col(PAL.metal[0]), x, 0.45, z, table);
+  // its front edge (a party tablecloth hem) and the carpet show along the bottom of the screen
+  box(7.4, 0.14, 11.4, col(PAL.path[3]), 0, 0.95, 4.1, table);
+  box(7.4, 0.36, 0.06, col(PAL.ui.cupRed), 0, 0.72, 9.83, table);
+  for (let i = 0; i < 12; i++) box(0.3, 0.36, 0.07, col(PAL.paper), -3.4 + i * 0.62, 0.72, 9.84, table);
+  box(7.4, 0.05, 0.08, col(INK), 0, 0.53, 9.84, table);
+  for (const [x, z] of [[-3.4, -1], [3.4, -1], [-3.4, 9.2], [3.4, 9.2]] as const) box(0.12, 0.9, 0.12, col(PAL.metal[0]), x, 0.45, z, table);
   mark(table);
   const tub = new THREE.Group();
   tub.position.set(0, 1.02, -0.6);
@@ -212,8 +237,6 @@ function jug(ctx: Ctx, x: number, y: number, tip: number, full: number): void {
   fill(ctx, x + shear(4) + 1, y + 4, w - 2, 1, INK);
 }
 
-/** Ticks the sachet takes to drop in (the cup then waits, still, with its verdict). */
-const SACHET_DROP = 10;
 
 const BAND = { empty: PAL.grassroots[2], edge: PAL.ui.good } as const;
 
@@ -357,7 +380,6 @@ export function createPunchView(host: ViewHost): MinigameView<PunchState, PunchI
     const wiggle = spilt && !host.settings.reduceMotion && c.phaseTick < 12 ? (Math.floor(t * 12) % 2 ? 1 : -1) : 0;
     const cx = cupX(s) + wiggle;
     const level = Math.min(BRIM, c.level);
-    const classified = c.phase === 'sachet' ? (c.phaseTick > SACHET_DROP ? 5 : 0) : c.phase === 'out' ? 5 : 0;
     fill(ctx, cx - 30, FLOOR + 4, 60, 3, PAL.ui.shade);
     // the good band: exactly the heights that count, drawn on the cup and kept through the verdict
     const line = targetLine(s);
@@ -387,8 +409,7 @@ export function createPunchView(host: ViewHost): MinigameView<PunchState, PunchI
       }
       if (h < level) {
         const top = Math.floor(level) - 1;
-        if (classified && h >= level - classified) inside = h === top ? CLASSIFIED.hi : CLASSIFIED.fill;
-        else inside = h === top ? LIQ.hi : LIQ.fill;
+        inside = h === top ? LIQ.hi : LIQ.fill;
       }
       fill(ctx, cx - hw, y, hw * 2, 1, inside);
     }
@@ -404,12 +425,15 @@ export function createPunchView(host: ViewHost): MinigameView<PunchState, PunchI
       }
       panel(ctx, { x: cx - 40 - Math.round(30 * k), y: FLOOR + 1, w: 80 + Math.round(60 * k), h: 8 }, LIQ.fill);
     }
-    // the line: one dashed line (it stays through the verdict), LINE tab on the first cup only
+    // the line: in front of the cup and the punch, wider than the cup and solid, so the fill can
+    // never hide it (play-test: an overpour looked level because the cup hid the line). It stays
+    // through the verdict; LINE tab on the first cup only.
     {
       const y = FLOOR - Math.round(line);
       const hw = halfW(line);
-      for (let xx = cx - hw - 6; xx < cx + hw + 6; xx += 4) fill(ctx, xx, y - 1, 3, 3, INK);
-      for (let xx = cx - hw - 6; xx < cx + hw + 6; xx += 4) fill(ctx, xx, y, 3, 1, PAL.marker[2]);
+      fill(ctx, cx - hw - 10, y - 2, hw * 2 + 20, 4, INK);
+      fill(ctx, cx - hw - 9, y - 1, hw * 2 + 18, 2, PAL.marker[2]);
+      for (let xx = cx - hw - 7; xx < cx + hw + 8; xx += 6) fill(ctx, xx, y - 1, 3, 2, PAL.marker[1]);
       if (s.served === 0 && (c.phase === 'pour' || c.phase === 'in')) {
         const tx = cx + hw + 10;
         const tw = textWidth('LINE') + 14;
@@ -419,14 +443,13 @@ export function createPunchView(host: ViewHost): MinigameView<PunchState, PunchI
         drawText(ctx, 'LINE', tx + 8, y - 3, INK);
       }
     }
-    if (c.phase === 'sachet') {
-      // the classified part drops in by itself
-      const k = Math.min(1, c.phaseTick / SACHET_DROP);
-      if (k < 1) {
-        const y = Math.round(BRIM_Y - 8 + (FLOOR - level - BRIM_Y - 8) * k * k); // below the verdict chip
-        panel(ctx, { x: cx - 8, y, w: 16, h: 18 }, INK, { hi: PAL.metal[0] });
-        drawText(ctx, '?', cx - 2, y + 6, PAL.marker[2]);
-      }
+    if (c.phase === 'sachet' || c.phase === 'out' || spilt) {
+      // the cup's verdict mark (it leaves with the cup): a green tick or a red cross at the line
+      const ok = c.good;
+      const y = FLOOR - Math.round(line) - 8;
+      const x = cx + halfW(line) + 9;
+      panel(ctx, { x, y, w: 16, h: 16 }, ok ? PAL.ui.good : PAL.ui.bad, { border: INK });
+      drawText(ctx, ok ? '✓' : '✗', x + 5, y + 4, PAL.paper);
     }
   }
 
@@ -459,16 +482,18 @@ export function createPunchView(host: ViewHost): MinigameView<PunchState, PunchI
   function verdictChip(ctx: Ctx, s: PunchState): void {
     if (!verdictOn(s) || !s.verdict) return;
     const v = VERDICT[s.verdict];
-    // just above the cup's rim (the jug is still while it shows); one or two big lines on a dark chip
+    // up on the back wall, under the counter: clear of the punch bowl, the queue and the cup
+    // (play-test: it sat over the bowl and a delegate); one or two big lines on a dark chip
     const lines = v.text.split('|');
     const w = Math.max(...lines.map((l) => textWidth(l))) * 2 + 14;
     const h = lines.length * 18 + 4;
-    const x = 90 - (w >> 1);
-    const y = BRIM_Y - 12 - h;
+    // (on the last cup the "Last cup" tag sits top right: the chip moves left of it)
+    const x = Math.max(2, 90 - (w >> 1) - (isLastCup(s) || s.served >= CUPS - 1 ? 20 : 0));
+    const y = 49;
     blocks.push({ x, y, w, h });
     panel(ctx, { x, y, w, h }, PAL.ui.chip, { hi: PAL.ui.chipHi, shadow: true });
     lines.forEach((l, i) => {
-      drawText(ctx, l, 90 - textWidth(l), y + 4 + i * 18, v.good ? PAL.flyer[4] : PAL.marker[2], { scale: 2 });
+      drawText(ctx, l, x + (w >> 1) - textWidth(l), y + 4 + i * 18, v.good ? PAL.flyer[4] : PAL.marker[2], { scale: 2 });
     });
   }
 

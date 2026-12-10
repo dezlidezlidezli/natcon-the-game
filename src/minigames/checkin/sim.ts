@@ -3,9 +3,10 @@
  *
  * One verb: DRAG. Your open bag is a pile: a few big notes and cards at the bottom, chunky
  * clutter on top. Drag clutter aside (out of the bag, or onto the table round the desk: free) to
- * dig, then drag the asked-for thing onto the check-in desk. Six digs, each in a re-shuffled bag:
- * the first is gentle (it teaches), later ones are buried under 2-5 things with close look-alikes
- * ($5 in the $50's colour, unsigned Codes, last year's ticket) told apart by one named mark.
+ * dig, then drag the asked-for thing onto the check-in desk. Six digs, six different asks, each in
+ * a re-shuffled bag: the first is gentle (it teaches), later ones are buried under 2-5 things with
+ * look-alikes (a $5 by the $50, unsigned Codes, last year's ticket) told apart by one named mark.
+ * Notes differ by colour and by a big numeral: a $5 is never in the $50's gold.
  *
  * Coordinates are stage pixels (STAGE_W x STAGE_H, origin top-left).
  */
@@ -35,9 +36,10 @@ export type CheckinInput =
 export const ROUND_SECONDS = 42;
 /** Three stars: all six handed over, no wrong offer, and this much clock left. */
 export const THREE_STAR_LEFT = 6;
+/** Every wrong offer costs this, always (a play-tester saw one free and one charged: confusing). */
 export const PENALTY_SECONDS = 3;
-/** No time penalties in the first seconds (the guide: the first 10 seconds are easy). */
-export const GRACE_SECONDS = 10;
+/** Ticks the wrong-offer cost shows by the clock. */
+export const PENALTY_SHOW_TICKS = 70;
 /** Pause after a correct hand-over before the next dig. */
 export const BEAT_TICKS = 30;
 /** Where things set aside slide to and fade: the stage below the instruction bar (the HUD sits
@@ -82,7 +84,7 @@ export const NOTE_H = 42;
 export const CLUTTER_W = 80;
 export const CLUTTER_H = 56;
 
-export type Request = 'fifty' | 'id' | 'code' | 'ticket';
+export type Request = 'fifty' | 'id' | 'code' | 'ticket' | 'pass' | 'five';
 
 export type ItemKind =
   // notes and cards (the bottom layer)
@@ -162,6 +164,8 @@ export interface CheckinState {
   msg: string;
   msgTicks: number;
   msgTone: 'good' | 'bad' | 'info';
+  /** Tick of the last wrong offer (its cost shows by the clock). */
+  penaltyTick: number;
   phaseTick: number;
   quip: number;
   moments: MomentKey[];
@@ -177,6 +181,8 @@ export const INSTRUCTION: Record<Request, { lead: string; big: string }> = {
   id: { lead: 'Dig out your', big: 'PHOTO ID' },
   code: { lead: 'Dig out the', big: 'SIGNED CODE' },
   ticket: { lead: 'Dig out the', big: '2026 TICKET' },
+  pass: { lead: 'Dig out your', big: 'BUS PASS' },
+  five: { lead: 'Key deposit: a', big: '$5 NOTE' },
 };
 
 /** The one mark that tells the wanted thing from its look-alikes ($50, the tick, 2026) is drawn
@@ -190,6 +196,9 @@ export const featureRect = (it: Readonly<Rect>): Rect => ({ x: it.x + FEATURE.dx
 export const REJECT: Partial<Record<ItemKind, string>> = {
   n5: "That's a $5.",
   n5g: "That's a $5.",
+  n50: "That's a $50.",
+  n20x3: 'Twenties? No.',
+  id: "That's your ID.",
   tix25: "That's last year's.",
   sleeve: "Sleeve's empty.",
   buspass: "That's a bus pass.",
@@ -204,7 +213,7 @@ export const REJECT: Partial<Record<ItemKind, string>> = {
   flavour: 'Not that.',
 };
 
-const CORRECT: Record<Request, ItemKind> = { fifty: 'n50', id: 'id', code: 'code', ticket: 'tix26' };
+const CORRECT: Record<Request, ItemKind> = { fifty: 'n50', id: 'id', code: 'code', ticket: 'tix26', pass: 'buspass', five: 'n5' };
 export const targetKind = (r: Request): ItemKind => CORRECT[r];
 
 // ---------------------------------------------------------------- set-up
@@ -289,6 +298,10 @@ function bottomsFor(req: Request, late: boolean): ItemKind[] {
       return late ? ['code', 'code-blank', 'code-blank'] : ['code', 'code-blank'];
     case 'ticket':
       return late ? ['tix26', 'tix25', 'tix25'] : ['tix26', 'tix25'];
+    case 'pass':
+      return ['buspass', 'id', 'sleeve'];
+    case 'five':
+      return late ? ['n5', 'n50', 'n20x3'] : ['n5', 'n50'];
   }
 }
 
@@ -385,13 +398,10 @@ function loadFirst(s: CheckinState, ctx: MinigameContext): void {
   }
 }
 
-/** Six asks: the $50 first (it teaches), then ID, Code and ticket in some order, then two more
- * (never the same twice running). */
+/** Six asks, all different: the $50 first (it teaches), then the other five in some order (a
+ * play-tester got the signed Code twice in one round; no ask repeats now). */
 function makeRequests(rng: MinigameContext['rng']): Request[] {
-  const out: Request[] = ['fifty', ...rng.shuffle(['id', 'code', 'ticket'] as Request[])];
-  const more = rng.shuffle(['fifty', 'code', 'ticket'] as Request[]).filter((r) => r !== out[out.length - 1]);
-  out.push(...more.slice(0, GOAL - out.length));
-  return out;
+  return (['fifty', ...rng.shuffle(['id', 'code', 'ticket', 'pass', 'five'] as Request[])] as Request[]).slice(0, GOAL);
 }
 
 export function initCheckin(ctx: MinigameContext): CheckinState {
@@ -428,6 +438,7 @@ export function initCheckin(ctx: MinigameContext): CheckinState {
     msg: '',
     msgTicks: 0,
     msgTone: 'info',
+    penaltyTick: -999,
     phaseTick: 0,
     quip: rng.int(0, MINIGAMES.checkin.win.length - 1),
     moments: [],
@@ -583,6 +594,8 @@ function offer(s: CheckinState, it: Item, ctx: MinigameContext): void {
       moment(s, ctx, 'signed-code');
       say(s, 'Signed. Thank you.', 'good');
     } else if (req === 'ticket') say(s, 'This year. Thanks.', 'good');
+    else if (req === 'pass') say(s, 'Bus pass. Ta.', 'good');
+    else if (req === 'five') say(s, 'Key deposit. Ta.', 'good');
     else say(s, 'ID checked. Sealed.', 'good');
     s.react = { kind: 'good', tick: s.tick };
     accept();
@@ -594,7 +607,7 @@ function offer(s: CheckinState, it: Item, ctx: MinigameContext): void {
     ctx.fx('good', { points: liveScore(s) - before });
     return;
   }
-  if (it.kind === 'n20x3') {
+  if (it.kind === 'n20x3' && req === 'fifty') {
     // Still accepted, as a joke: no score, a $10 dock and the joke grade (PROPOSAL M5).
     s.paid = '3x20';
     s.docks.push({ amount: 10, reason: 'Paid in twenties, no change' });
@@ -617,9 +630,9 @@ function offer(s: CheckinState, it: Item, ctx: MinigameContext): void {
   it.rejected = true;
   s.mistakes++;
   s.points -= 30;
-  const penalty = s.tick < GRACE_SECONDS * STEP_HZ ? 0 : PENALTY_SECONDS;
-  s.penaltyTicks += penalty * STEP_HZ;
-  ctx.fx('bad', { penalty });
+  s.penaltyTicks += PENALTY_SECONDS * STEP_HZ;
+  s.penaltyTick = s.tick;
+  ctx.fx('bad', { penalty: PENALTY_SECONDS });
 }
 
 function releaseSpeed(s: CheckinState): number {
@@ -730,7 +743,10 @@ function onUp(s: CheckinState, p: Pt, ctx: MinigameContext): void {
   // is an offer.
   const drop = LAYOUT.drop;
   const nearDesk = inRect(p, drop, 0) || inRect(c, drop, 0);
-  if (!isClutter(it.kind) && (nearDesk || flickedUp(s))) {
+  // A note or card let go anywhere above the bag is meant for the desk: it is an offer too (a
+  // play-tester's drop beside the tray used to vanish silently as "set aside").
+  const aboveBag = p.y < LAYOUT.bag.y - 6;
+  if (!isClutter(it.kind) && (nearDesk || aboveBag || flickedUp(s))) {
     offer(s, it, ctx);
     return;
   }
@@ -746,7 +762,11 @@ function onUp(s: CheckinState, p: Pt, ctx: MinigameContext): void {
       springBack(s, it);
       say(s, 'Keep that one!', 'info');
       ctx.fx('tap');
-    } else fling(s, it, ctx);
+    } else {
+      fling(s, it, ctx);
+      // a note or card never just vanishes: say where it went (no cost)
+      if (!isClutter(it.kind)) say(s, 'Set aside. No cost.', 'info');
+    }
     return;
   }
   // Dropped inside the bag: it stays where it lands (kept inside), with a settle bounce.
@@ -895,7 +915,9 @@ export function resultCheckin(s: Readonly<CheckinState>): MinigameResult {
 
 export function hudCheckin(s: Readonly<CheckinState>): HudState {
   // No status line: the pinned instruction already says it (Calm rule 2: no duplicates).
-  return { timeLeft: timeLeftTicks(s) / STEP_HZ, score: liveScore(s) };
+  // The one exception: a wrong offer's cost shows by the clock for a moment, the same every time.
+  const pen = s.phase === 'dig' && s.tick - s.penaltyTick < PENALTY_SHOW_TICKS ? { status: `-${PENALTY_SECONDS} s` } : {};
+  return { timeLeft: timeLeftTicks(s) / STEP_HZ, score: liveScore(s), ...pen };
 }
 
 export const checkinSim: MinigameSim<CheckinState, CheckinInput> = {

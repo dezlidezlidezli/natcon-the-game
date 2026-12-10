@@ -187,7 +187,9 @@ describe('punch sim', () => {
         if (g < CUPS) expect(r.quip).not.toMatch(/One cup clinked/);
         const next = r.stats?.find((x) => x.label === 'Next star');
         if (stars(g) < 3) expect(next?.value).toBe(`${[3, 5, 6][stars(g)]} good cups`);
-        else expect(next).toBeUndefined();
+        else expect(next?.value).toBe('All earned');
+        // play-test: a 1-star "A start" card said "Served before midnight. Off to your room, quietly."
+        if (stars(g) < 3) expect(r.quip).not.toMatch(/Served before midnight|Every cup|Six cups|zero spills/);
       }
     }
   });

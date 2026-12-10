@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { contractProblems, createContext, runHeadless } from '../../sim/headless';
 import { FACTION_IDS } from '../../sim/ids';
 import { STEP_HZ } from '../../sim/minigame';
-import { mediaSim, walkable, canSee, GRADES, SPOT_POINTS, LAKE, KNOCKBACK, PAUSE_SECONDS, SPOT_GRACE, CONE_HALF, CONE_RANGE, ROUND_SECONDS, QUIPS, fillHeadline, quipOutcome, ticksLeft, type MediaState } from './sim';
+import { mediaSim, walkable, canSee, GRADES, FRONT_PAGE_AT, TELL_SECONDS, SPOT_POINTS, LAKE, KNOCKBACK, PAUSE_SECONDS, SPOT_GRACE, CONE_HALF, CONE_RANGE, ROUND_SECONDS, QUIPS, fillHeadline, quipOutcome, ticksLeft, type MediaState } from './sim';
 import { HEADLINES } from '../../data/content/minigames';
 import { FACTIONS } from '../../data/content/factions';
 import { wrapText } from '../../view/render/font';
@@ -70,21 +70,72 @@ describe('media sim', () => {
     expect(total / 24).toBeLessThan(1.5);
   }, 120000);
 
-  it('3 stars needs a clean round; one sighting caps a normal-speed walk at 1 star', () => {
-    // clean in 25 s (35 s left) is 3 stars; one sighting with 38 s left (a quick 22 s walk) is 1
-    expect(500 + 35 * 10 + 150).toBeGreaterThanOrEqual(GRADES[2]);
-    expect(500 + 38 * 10 - SPOT_POINTS).toBeLessThan(GRADES[1]);
-    // a clean but slow walk (45 s) still earns 2
-    expect(500 + 15 * 10 + 150).toBeGreaterThanOrEqual(GRADES[1]);
+  it('3 stars needs a clean, quick round; one sighting caps even a quick walk at 1 star', () => {
+    // retuned (play-test: 3 stars came too easily): clean in 21 s (24 s left) is 3 stars, 23 s is not
+    expect(ROUND_SECONDS).toBe(45);
+    expect(500 + 24 * 10 + 150).toBeGreaterThanOrEqual(GRADES[2]);
+    expect(500 + 22 * 10 + 150).toBeLessThan(GRADES[2]);
+    // one sighting on a quick 20 s walk (25 s left) is 1 star
+    expect(500 + 25 * 10 - SPOT_POINTS).toBeLessThan(GRADES[1]);
+    // a clean but slow walk (the whole clock) still earns 2
+    expect(500 + 0 * 10 + 150).toBeGreaterThanOrEqual(GRADES[1]);
   });
 
-  it('being spotted knocks you back a bit, but never ends the round', () => {
+  it('cones matter: walking straight up the middle usually fails; a careful walker mostly gets 1-2 stars', () => {
+    // play-test: a tester held the stick forward for 19 s, ignored every cone and still got a star
+    let dashFails = 0;
+    const careful = [0, 0, 0, 0];
+    const G: Record<string, number> = { lapsed: 0, amended: 1, carried: 2, unanimous: 3 };
+    for (let seed = 1; seed <= 40; seed++) {
+      if (runHeadless(mediaSim, { seed, bot: bots.dash }).result.grade === 'lapsed') dashFails++;
+      careful[G[runHeadless(mediaSim, { seed, bot: bots.careful }).result.grade]!]!++;
+    }
+    expect(dashFails).toBeGreaterThanOrEqual(32);
+    expect(careful[1]! + careful[2]!).toBeGreaterThanOrEqual(22);
+    expect(careful[3]!).toBeLessThanOrEqual(8);
+  }, 60000);
+
+  it('the third sighting is the front page: the round ends there, with a labelled headline', () => {
+    const run = runHeadless(mediaSim, { seed: 1, bot: bots.fail });
+    expect(run.state.spots).toBe(FRONT_PAGE_AT);
+    expect(run.state.frontPage).toBe(true);
+    expect(run.result.gradeLabel).toBe('Front page');
+    expect(run.result.headline!.startsWith('Front page: ')).toBe(true);
+    expect(run.result.stats?.[2]).toEqual({ label: 'Next star', value: `Spotted under ${FRONT_PAGE_AT} times` });
+  });
+
+  it('a reporter shows a tell before the cone goes live', () => {
+    // play-test: cones flicked on with almost no warning
+    let ons = 0;
+    for (const seed of [1, 2, 3, 4]) {
+      const ctx = createContext(seed, 'unity');
+      const s = mediaSim.init(ctx);
+      const run = s.reporters.map(() => ({ scribbling: s.reporters[0]!.scribbling, tell: 0 }));
+      for (let t = 0; t < 40 * 60; t++) {
+        s.x = 0;
+        s.z = 1.5; // behind everyone: never spotted, so the reporters just cycle
+        mediaSim.step(s, [{ t: 'steer', x: 0, y: 0 }], ctx);
+        s.reporters.forEach((r, i) => {
+          const w = run[i]!;
+          if (w.scribbling && !r.scribbling && t > 60) {
+            ons++;
+            expect(w.tell).toBeGreaterThanOrEqual(Math.round(TELL_SECONDS * STEP_HZ) - 2);
+          }
+          w.tell = r.tell ? w.tell + 1 : 0;
+          w.scribbling = r.scribbling;
+        });
+      }
+    }
+    expect(ons).toBeGreaterThan(10);
+  });
+
+  it('being spotted knocks you back; the third sighting ends the round as the front page', () => {
     for (const seed of [1, 2, 3]) {
       const run = runHeadless(mediaSim, { seed, bot: bots.fail });
       expect(run.state.phase).toBe('lapsed');
       expect(run.state.spots).toBeGreaterThan(1);
       expect(run.result.grade).toBe('lapsed');
-      expect(run.result.gradeLabel).toBe('Quoted anonymously');
+      expect(run.result.gradeLabel).toBe('Front page');
       expect(run.result.headline).toBeTruthy();
       expect(run.result.headline!.length).toBeLessThanOrEqual(80);
       expect(run.result.moments).toContain('media:quoted');
@@ -193,9 +244,9 @@ describe('media sim', () => {
 
   it('the result line matches the outcome: reached the doors vs ran out of time', () => {
     const reachedOnly = [...QUIPS.clean, ...QUIPS.glimpsed, ...QUIPS.quoted];
-    const lateOnly = [...QUIPS.unseenLate, ...QUIPS.late, ...QUIPS.lateBridge];
+    const lateOnly = [...QUIPS.unseenLate, ...QUIPS.late, ...QUIPS.lateBridge, ...QUIPS.frontPage];
     for (const q of reachedOnly) expect(q).not.toMatch(/closed|out of time|before you reached|caught/i);
-    for (const q of lateOnly) expect(q).toMatch(/closed|out of time|before you reached/i);
+    for (const q of lateOnly) expect(q).toMatch(/closed|out of time|before you reached|front page/i);
     const seen = new Set<string>();
     for (const bot of Object.values(bots)) {
       for (let seed = 1; seed <= 20; seed++) {
@@ -214,7 +265,7 @@ describe('media sim', () => {
 
   it('the card reports walk time (the clock chip shows only for the last 10 s)', () => {
     const run = runHeadless(mediaSim, { seed: 2, bot: bots.win });
-    expect(run.result.stats?.map((x) => x.label)).toEqual(['Walk time', 'Times spotted']);
+    expect(run.result.stats?.map((x) => x.label)).toEqual(['Walk time', 'Times spotted', 'Next star']);
     const ctx = createContext(2, 'unity');
     const s = mediaSim.init(ctx);
     expect(mediaSim.hud(s).timeLeft).toBeNull();

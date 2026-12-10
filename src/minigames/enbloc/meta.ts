@@ -6,7 +6,7 @@ export const meta: MinigameMeta = {
   code: 'X15',
   title: 'En Bloc Rush',
   location: 'L13',
-  seconds: 60,
+  seconds: 55,
   tutorial: {
     body: 'Stack same colours, drag them to the Chair.',
     controls: ['drag'],

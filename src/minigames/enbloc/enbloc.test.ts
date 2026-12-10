@@ -43,7 +43,7 @@ describe('enbloc sim', () => {
         const tabs = new Set(sheets.filter((x) => !x.contested).map((x) => x.tab));
         const contested = sheets.filter((x) => x.contested);
         const dups = sheets.filter((x) => x.dup);
-        expect(sheets.length).toBe([5, 7, 10, 11][w]);
+        expect(sheets.length).toBe([5, 7, 11, 12][w]);
         const similar = SIMILAR.every((t) => tabs.has(t));
         expect(similar).toBe(w >= 2);
         if (w === 0) {
@@ -86,22 +86,20 @@ describe('enbloc sim', () => {
     }
   });
 
-  it('a careful human (2-3 s an action, 1 in 10 wrong) earns 1-2 stars', () => {
+  it('a first-timer at play-tester pace (1-1.3 s a drag, 1 in 20 wrong) earns 1-2 stars, rarely 3, rarely loses', () => {
+    // Retuned after two blind testers got 3 stars first try: 3 stars now takes a practised pace.
     const counts = [0, 0, 0, 0];
-    const left: number[] = [];
     for (const seed of SEEDS) {
-      for (const faction of ['unity', 'left'] as const) {
-        const { stars, run } = starsOf(bots.careful, seed, faction);
-        counts[stars]!++;
-        expect(run.state.wave).toBeGreaterThanOrEqual(WAVES.length - 2);
-        if (run.state.cleared) left.push(enblocSim.hud(run.state).timeLeft as number);
-      }
+      for (const faction of ['unity', 'left'] as const) counts[starsOf(bots.human, seed, faction).stars]!++;
     }
-    // 1-2 stars on at least 80% of runs, 3 stars on at most 15%
     const n = SEEDS.length * 2;
     expect(counts[1]! + counts[2]!).toBeGreaterThanOrEqual(Math.ceil(n * 0.8));
     expect(counts[3]!).toBeLessThanOrEqual(Math.floor(n * 0.15));
-    void left;
+    expect(counts[0]!).toBeLessThanOrEqual(Math.floor(n * 0.05));
+  });
+
+  it('a slow, careful player (0.9-1.5 s a drag, 1 in 10 wrong) still gets well into the round', () => {
+    for (const seed of SEEDS) expect(starsOf(bots.careful, seed).run.state.wave).toBeGreaterThanOrEqual(WAVES.length - 2);
   });
 
   it('random play earns 0-1 stars', () => {
@@ -193,7 +191,7 @@ describe('enbloc sim', () => {
           expect(s.piles.length).toBeLessThanOrEqual(DESK_SLOTS);
           expect(new Set(s.piles.map((p) => p.slot)).size).toBe(s.piles.length);
           const sheets = s.stack.length + s.piles.reduce((n, p) => n + p.sheets.length, 0);
-          expect(sheets + s.later.length).toBeLessThanOrEqual(11);
+          expect(sheets + s.later.length).toBeLessThanOrEqual(12);
           enblocSim.step(s, bot(s, rng, tick), ctx);
           tick++;
         }
@@ -224,7 +222,8 @@ describe('enbloc sim', () => {
     }
     for (const tab of TABS) expect(textWidth(tab)).toBeLessThanOrEqual(SHEET_W - 18);
     expect(new Set(TAB_LETTERS).size).toBe(TABS.length);
-    expect(textWidth('CONTESTED')).toBeLessThanOrEqual(SHEET_W - 2);
+    // the CONTESTED band runs the full sheet width (over the side borders)
+    expect(textWidth('CONTESTED')).toBeLessThanOrEqual(SHEET_W - 1);
   });
 
   it('drag targets are at least 44 css px at 390 wide (22 stage px at 2x)', () => {
@@ -235,7 +234,7 @@ describe('enbloc sim', () => {
   });
   it('popups have their own lane, clear of every fixed label (stage px, same at 320/375/390)', () => {
     // the host draws a popup's text from 24 px above its point (as it rises) down to 1 px above
-    const texts = ['+9 en bloc', 'Passed', 'Mixed colours', 'Contested inside', 'Debate it', 'On its own', 'Not contested', 'Not contested: no C', 'Not marked CONTESTED', 'To debate'];
+    const texts = ['+9 en bloc', 'Passed', 'Mixed colours', 'Contested inside', 'Debate it', 'One at a time', 'Not contested', 'Not marked CONTESTED', 'To debate'];
     const labels = [LAYOUT.guideLabel, LAYOUT.chairLabel, LAYOUT.debateLabels];
     const hit = (a: { x: number; y: number; w: number; h: number }, b: typeof a) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
     for (const pt of [LAYOUT.chairPopup, LAYOUT.debatePopup]) {
@@ -260,11 +259,10 @@ describe('enbloc sim', () => {
         const line = guideText(s);
         const twins = s.piles.flatMap((p) => p.sheets.filter((x) => x.dup).map((x) => x.dup));
         if (line === LINES.twins) expect(new Set(twins).size).toBeLessThan(twins.length);
-        if (line === LINES.contested || line === LINES.stamp) expect(s.piles.some((p) => p.sheets.some((x) => x.contested))).toBe(true);
+        if (line === LINES.contested) expect(s.piles.some((p) => p.sheets.some((x) => x.contested))).toBe(true);
         // once a round: never again after the thing has been done once
         if (line === LINES.twins) expect(s.merges).toBe(0);
         if (line === LINES.contested) expect(s.debated).toBe(0);
-        if (line === LINES.stamp) expect(s.stampDebated).toBe(false);
         if (line === LINES.twins) seen.twins++;
         enblocSim.step(s, bots.win(s, rng, tick), ctx);
       }

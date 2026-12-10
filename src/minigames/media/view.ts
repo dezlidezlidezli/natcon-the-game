@@ -16,7 +16,7 @@ import {
 } from '../../view/render';
 import { GROUND, mergeStatic, propId } from '../../view/render/props';
 import {
-  CONE_HALF, CONE_RANGE, DOOR_Z, LAKE, SIDE_LAKE, rayDist, spottedNow, type MediaInput, type MediaState,
+  CONE_HALF, CONE_RANGE, DOOR_Z, KNOCKBACK, LAKE, SIDE_LAKE, rayDist, spottedNow, walkable, type MediaInput, type MediaState,
 } from './sim';
 
 /** Enough segments that the drawn arc matches the detection arc to a few millimetres. */
@@ -27,7 +27,8 @@ const DECK_Y = 0.13;
 const STICK_FULL = 16;
 const STICK_DRAW = 11;
 const STICK_DEAD = 0.12;
-const CAPTION = 'Spotted! Back a bit.';
+/** Says exactly how far a sighting sends you (a marker on the path shows where). */
+const CAPTION = `Spotted! Back ${KNOCKBACK} m`;
 
 /** A pointing hand for the ghost demo (ink outline, paper fill). */
 const HAND = sprite(
@@ -112,7 +113,9 @@ export function createMediaView(host: ViewHost): MinigameView<MediaState, MediaI
   let door!: ReturnType<typeof doorMarker>;
   const coneCalm = new THREE.MeshBasicMaterial({ color: hex(PAL.marker[0]), transparent: true, opacity: 0.4, depthWrite: false, fog: false, side: THREE.DoubleSide });
   const coneHot = new THREE.MeshBasicMaterial({ color: hex(PAL.flyer[0]), transparent: true, opacity: 0.55, depthWrite: false, fog: false, side: THREE.DoubleSide });
-  disposables.push(coneCalm, coneHot);
+  // the tell: a faint preview of where the cone will be when the reporter looks up
+  const coneTell = new THREE.MeshBasicMaterial({ color: hex(PAL.marker[1]), transparent: true, opacity: 0.24, depthWrite: false, fog: false, side: THREE.DoubleSide });
+  disposables.push(coneCalm, coneHot, coneTell);
 
   // own floating stick (stage px)
   const stick = { active: false, cx: 0, cy: 0, kx: 0, ky: 0 };
@@ -308,9 +311,9 @@ export function createMediaView(host: ViewHost): MinigameView<MediaState, MediaI
     const r = s.reporters[i];
     const m = cones[i];
     if (!r || !m) return;
-    m.visible = !r.scribbling && s.phase === 'play';
+    m.visible = (!r.scribbling || r.tell) && s.phase === 'play';
     if (!m.visible) return;
-    m.material = r.seeing ? coneHot : coneCalm;
+    m.material = r.scribbling ? coneTell : r.seeing ? coneHot : coneCalm;
     const pos = m.geometry.attributes.position as THREE.BufferAttribute;
     pos.setXYZ(0, r.x, CONE_Y, r.z);
     for (let k = 0; k <= CONE_SEGS; k++) {
@@ -373,15 +376,74 @@ export function createMediaView(host: ViewHost): MinigameView<MediaState, MediaI
     ctx.restore();
   }
 
-  /** Ghost hand: once at the start, back only after 5 s stuck. Below the player, never over the path. */
+  /** Ghost hand: once at the start, back only after 5 s stuck. Below the player, never over the
+   *  path. It shows the floating stick itself (ring and knob, the knob pushed up by the hand), so it
+   *  is clear the stick sits wherever you touch and pulling below that point walks you back. */
   function ghostHand(t: number): void {
     const k = (t % 1.5) / 1.5;
-    const cx = 132;
-    const cy = 262;
-    const dy = Math.round(Math.min(1, k * 1.6) * -14);
-    drawSprite(ctx, HAND, cx - 6, cy + dy - 2, { scale: 2 });
-    const w = textWidth('Drag up to walk');
-    drawText(ctx, 'Drag up to walk', Math.min(178 - w, cx - (w >> 1) + 6), 279, PAL.paper, { outline: INK });
+    const cx = 138;
+    const cy = 254;
+    const push = Math.round(Math.min(1, k * 1.6) * STICK_DRAW);
+    // the stick: a dark ring where the thumb lands and a knob pushed up by the thumb
+    ctx.save();
+    ctx.globalAlpha = 0.45;
+    for (let yy = -STICK_DRAW; yy <= STICK_DRAW; yy++) {
+      const hw = Math.round(Math.sqrt(STICK_DRAW * STICK_DRAW - yy * yy));
+      fill(ctx, cx - hw, cy + yy, hw * 2 + 1, 1, INK);
+    }
+    ctx.restore();
+    for (let a = 0; a < 40; a++) {
+      const ang = (a / 40) * Math.PI * 2;
+      fill(ctx, Math.round(cx + Math.cos(ang) * STICK_DRAW), Math.round(cy + Math.sin(ang) * STICK_DRAW), 1, 1, PAL.paper);
+    }
+    fill(ctx, cx - 5, cy - push - 5, 11, 11, INK);
+    fill(ctx, cx - 4, cy - push - 4, 9, 9, PAL.paper);
+    drawSprite(ctx, HAND, cx - 2, cy - push + 3, { scale: 2 });
+    const label = 'Touch anywhere, drag to walk';
+    const w = textWidth(label);
+    drawText(ctx, label, Math.max(2, Math.min(178 - w, cx - (w >> 1))), 280, PAL.paper, { outline: INK });
+  }
+
+  /** While spotted: a dotted red line down the path to where you will land, so "back" has a size
+   *  (it runs off the bottom of the screen for a long slide: then an arrow marks the edge). */
+  function knockbackMarker(s: Readonly<MediaState>, px: number, py: number, pz: number): void {
+    if (s.pause <= 0) return;
+    let lz = pz;
+    for (let d = 0; d < KNOCKBACK && walkable(px, lz + 0.25); d += 0.25) lz += 0.25;
+    let last = { x: 0, y: 0, ok: false };
+    // the screen's bottom edge in stage px (the stage can end above it on a tall phone)
+    const f = host.frame();
+    const bottom = Math.floor(f.cssH / f.ui.css - f.stage.y) - 6;
+    for (let z = pz + 0.6; z <= lz; z += 0.5) {
+      if (!toStage(px, py + 0.05, z) || sp.y > bottom) break;
+      fill(ctx, sp.x - 1, sp.y - 1, 3, 3, INK);
+      fill(ctx, sp.x, sp.y, 1, 1, PAL.ui.bad);
+      last = { x: sp.x, y: sp.y, ok: true };
+    }
+    if (!last.ok) return;
+    if (toStage(px, py + 0.05, lz) && sp.y <= bottom) {
+      // the landing spot: a red bar across the path
+      fill(ctx, sp.x - 6, sp.y - 2, 13, 4, INK);
+      fill(ctx, sp.x - 5, sp.y - 1, 11, 2, PAL.ui.bad);
+    } else {
+      // off screen: a down arrow at the edge
+      for (let k = 0; k < 4; k++) fill(ctx, last.x - 3 + k, last.y + k, 7 - k * 2, 1, PAL.ui.bad);
+    }
+  }
+
+  /** The tell: a "!" over a reporter who is about to look up from the notepad. */
+  function tellMarks(s: Readonly<MediaState>): void {
+    if (s.phase !== 'play') return;
+    for (const r of s.reporters) {
+      if (!r.tell) continue;
+      // only for a reporter standing on screen (feet in view)
+      if (!toStage(r.x, 0, r.z) || sp.y < 8 || sp.y > 284) continue;
+      if (!toStage(r.x, 2.6, r.z)) continue;
+      const x = clampX(sp.x - 6, 13);
+      const y = Math.max(2, sp.y - 20);
+      pixelPanel(ctx, x, y, 13, 18, PAL.marker[1]);
+      drawText(ctx, '!', x + 4, y + 2, INK, { scale: 2 });
+    }
   }
 
   function steerFrom(x: number, y: number): MediaInput {
@@ -436,8 +498,11 @@ export function createMediaView(host: ViewHost): MinigameView<MediaState, MediaI
         const c = reporters[i];
         if (!c) continue;
         c.root.rotation.y = r.facing;
-        c.head.rotation.x = r.scribbling ? 0.45 : 0;
+        // head down while scribbling; up again (with the notepad raised) for the tell
+        c.head.rotation.x = r.scribbling && !r.tell ? 0.45 : 0;
         c.update(t, 0);
+        // the tell: the notepad (and pen-camera) comes up
+        if (r.tell) c.armR.rotation.x = -1.5;
         updateCone(s, i);
       }
       for (const g of fadeable) {
@@ -465,6 +530,8 @@ export function createMediaView(host: ViewHost): MinigameView<MediaState, MediaI
       host.gl().render(scene, camera);
 
       // ---- 2D layer (stage coordinates)
+      tellMarks(s);
+      if (caught) knockbackMarker(s, px, py, pz);
       if (toStage(px, py + 2.75, pz)) {
         const top = tag('YOU', sp.x, sp.y, PAL.you[1], INK);
         if (caught) caption(CAPTION, sp.x, top);

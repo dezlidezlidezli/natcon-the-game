@@ -3,9 +3,11 @@
  *
  * One verb: steer. Walk from the food court (z = 0) up the lake path, over the footbridge and on
  * to the Auditorium doors (the No Camera Zone, z = DOOR_Z). Student reporters sweep vision cones
- * and stop to scribble now and then. Standing inside a drawn cone for a quarter of a second gets you
- * spotted: a short calm pause ("Spotted! Back a bit."), then a slide back down the path while that
- * reporter writes it up. Gums and noticeboards block line of sight.
+ * and stop to scribble now and then; before a reporter looks up again there is a short tell
+ * (head up, camera raised, a faint dashed cone) so a cone never flicks on unannounced. Standing
+ * inside a live cone for a quarter of a second gets you spotted: a calm pause ("Spotted! Back 6 m"),
+ * then a slide well back down the path while that reporter writes it up. Spotted a third time and
+ * you are the front page: the round is lost. Gums and noticeboards block line of sight.
  *
  * Coordinates are world metres on the ground plane: x across (right +), z along the route
  * (the doors are at negative z, "up" the screen). Headings use (sin a, cos a) so a = 0 faces +z
@@ -33,8 +35,8 @@ export type MediaInput = { t: 'steer'; x: number; y: number };
 
 // ---------------------------------------------------------------- tuning
 
-/** Backstop clock: a typical round reaches the doors in 30-45 s. */
-export const ROUND_SECONDS = 60;
+/** The clock: a careful walk reaches the doors in 25-40 s; every sighting eats into it. */
+export const ROUND_SECONDS = 45;
 export const SPEED = 4.0; // m/s at full stick
 export const PLAYER_R = 0.35;
 export const START = { x: 0, z: 0 };
@@ -50,15 +52,20 @@ export const SIDE_LAKE = { from: -6, to: -30, edge: -4.2 } as const;
 export const CONE_RANGE = 7.5;
 export const CONE_HALF = 0.5; // radians
 /** Seconds inside a drawn cone before it counts as being spotted. */
-export const SPOT_GRACE = 0.25;
+export const SPOT_GRACE = 0.2;
 /** Idle sweep turn-rate cap (rad/s). */
 export const SWEEP_TURN = 0.9;
 /** After spotting you, a reporter writes it down for this long (cone off). */
 export const WRITE_UP_SECONDS = 3;
-/** Being spotted: a calm pause (caption shows), then a slide back down the path. */
-export const PAUSE_SECONDS = 0.5;
-export const BACK_SECONDS = 0.5;
-export const KNOCKBACK = 3;
+/** Being spotted: a calm pause (caption shows), then a slide back down the path. A sighting costs
+ * real ground and time (a play-tester ignored every cone and still arrived). */
+export const PAUSE_SECONDS = 0.8;
+export const BACK_SECONDS = 0.8;
+export const KNOCKBACK = 14;
+/** The third sighting is the front page: the round is lost there and then. */
+export const FRONT_PAGE_AT = 3;
+/** Before a reporter looks up from the notepad, this long a tell (no cone flicks on unannounced). */
+export const TELL_SECONDS = 0.6;
 /** Nobody can spot you for this long after the slide back. */
 export const AFTER_GRACE_SECONDS = 1;
 export const SPOT_POINTS = 150;
@@ -99,6 +106,8 @@ export interface Reporter {
   spotted: number;
   /** Ticks left writing up a sighting (cone off). */
   writing: number;
+  /** Still scribbling, but about to look up (the tell: head up, camera raised, dashed cone). */
+  tell: boolean;
 }
 
 export type Phase = 'play' | 'won' | 'lapsed';
@@ -136,6 +145,8 @@ export interface MediaState {
   spotTick: number;
   seen: boolean;
   noComment: boolean;
+  /** Lost on the third sighting: tomorrow's front page. */
+  frontPage: boolean;
   reporters: Reporter[];
   covers: Cover[];
   moments: MomentKey[];
@@ -217,6 +228,9 @@ function updateReporter(r: Reporter, tick: number): void {
   const c = (tick + r.offset) % cyc;
   if (r.writing > 0) r.writing--;
   r.scribbling = r.writing > 0 || c >= r.watchTicks;
+  // the tell: scribbling now, live within TELL_SECONDS (watch spans are far longer than the tell)
+  const k = Math.round(TELL_SECONDS * STEP_HZ);
+  r.tell = r.scribbling && r.writing <= k && (tick + k + r.offset) % cyc < r.watchTicks;
   if (r.scribbling) return;
   r.facing = turnTo(r.facing, r.base + r.amp * Math.sin((r.w * tick) / STEP_HZ + r.ph), SWEEP_TURN * STEP_DT);
 }
@@ -280,6 +294,7 @@ function build(ctx: MinigameContext): MediaState {
       passed: false,
       spotted: 0,
       writing: 0,
+      tell: false,
     });
   };
   // R1: lake path, slow and forgiving.
@@ -322,6 +337,7 @@ function build(ctx: MinigameContext): MediaState {
     spotTick: -1000,
     seen: false,
     noComment: false,
+    frontPage: false,
     reporters,
     covers,
     moments: [],
@@ -385,6 +401,10 @@ function spotted(s: MediaState, ctx: MinigameContext, by: number): void {
     addMoment(s, ctx, 'no-comment');
   }
   if (s.spots >= QUOTED_AT) addMoment(s, ctx, 'quoted');
+  if (s.spots >= FRONT_PAGE_AT) {
+    s.frontPage = true;
+    finish(s, ctx, 'lapsed');
+  }
 }
 
 function step(s: MediaState, inputs: readonly MediaInput[], ctx: MinigameContext): void {
@@ -482,7 +502,7 @@ function step(s: MediaState, inputs: readonly MediaInput[], ctx: MinigameContext
 
   if (s.z <= DOOR_Z) return finish(s, ctx, 'won');
   if (s.seen && s.watchTicks >= Math.round(SPOT_GRACE * STEP_HZ)) spotted(s, ctx, seenBy);
-  if (s.tick >= s.end) return finish(s, ctx, 'lapsed');
+  if (s.phase === 'play' && s.tick >= s.end) return finish(s, ctx, 'lapsed');
 }
 
 // ---------------------------------------------------------------- score and result
@@ -513,6 +533,7 @@ export const QUIPS = {
     'You made the doors. The quote made the front page.',
   ],
   unseenLate: ['The gossip account had it before you reached the doors.'],
+  frontPage: ["Spotted three times. You're tomorrow's front page.", 'Third sighting. The front page writes itself.'],
   late: ['The doors closed before you reached them.', 'Out of time on the way. The notepads are full.', 'Still walking when the doors closed. Noted.'],
   lateBridge: ['Out of time on the footbridge. Nowhere to go but the lake.'],
 } as const;
@@ -520,6 +541,7 @@ export const QUIPS = {
 export type QuipOutcome = keyof typeof QUIPS;
 
 export function quipOutcome(s: Readonly<MediaState>): QuipOutcome {
+  if (s.frontPage) return 'frontPage';
   if (s.phase === 'won') return s.spots === 0 ? 'clean' : s.spots < QUOTED_AT ? 'glimpsed' : 'quoted';
   if (s.spots === 0) return 'unseenLate';
   return s.z <= LAKE.near && s.z >= LAKE.far ? 'lateBridge' : 'late';
@@ -531,9 +553,20 @@ function quipFor(s: Readonly<MediaState>): string {
   return pool[roll % pool.length] as string;
 }
 
-/** Stars: 3 = a clean, steady walk (no sighting, doors inside about 25 s);
- *  2 = clean, or one sighting on a very quick walk; 1 = reached the doors. */
-export const GRADES: [number, number, number] = [300, 780, 1000];
+/** Stars: 3 = a clean, quick walk (no sighting, doors inside about 23 s: it takes practice);
+ *  2 = a clean walk; 1 = reached the doors though spotted. Spotted three times is a loss. */
+export const GRADES: [number, number, number] = [300, 640, 890];
+
+/** Walk time (s) a clean walk needs for 3 stars (from the score: 500 + 10/s left + 150 clean). */
+export const STAR3_WALK = ROUND_SECONDS - (GRADES[2] - 650) / 10;
+
+/** What the next star needs, in a few words (the card's last row). */
+export function nextStar(s: Readonly<MediaState>, grade: string): string {
+  if (grade === 'unanimous') return 'All earned';
+  if (grade === 'carried') return `Unseen, under ${Math.floor(STAR3_WALK)} s`;
+  if (grade === 'amended') return 'Reach the doors unseen';
+  return s.frontPage ? `Spotted under ${FRONT_PAGE_AT} times` : 'Reach the doors';
+}
 
 function result(s: Readonly<MediaState>): MinigameResult {
   const score = finalScore(s);
@@ -545,11 +578,14 @@ function result(s: Readonly<MediaState>): MinigameResult {
     // The clock only shows for its last 10 s, so the card reports the walk itself.
     { label: won ? 'Walk time' : 'Distance', value: won ? walk : `${Math.round(progress(s) * ROUTE_LEN)} of ${ROUTE_LEN.toFixed(0)} m` },
     { label: 'Times spotted', value: String(s.spots) },
+    { label: 'Next star', value: nextStar(s, grade) },
   ];
   const quip = quipFor(s);
   const out: MinigameResult = { score, grade, quip, stats, moments: [...s.moments] };
-  if (!won && s.spots > 0) out.gradeLabel = 'Quoted anonymously';
-  if (s.headline) out.headline = s.headline;
+  if (s.frontPage) out.gradeLabel = 'Front page';
+  else if (!won && s.spots > 0) out.gradeLabel = 'Quoted anonymously';
+  // the mock headline is labelled as one, so it never reads as a stray heading on the card
+  if (s.headline) out.headline = `Front page: ${s.headline}`;
   return out;
 }
 
@@ -562,7 +598,8 @@ export const mediaSim: MinigameSim<MediaState, MediaInput> = {
       // the clock is only a backstop: it shows for the last 10 s
       timeLeft: left <= 10 ? left : null,
       score: null,
-      status: s.phase === 'won' ? 'No Camera Zone' : `Sneak to the doors: ${metresLeft(s)}m`,
+      // short, and gone for the last stretch (the doors' sign and glow take over up there)
+      status: s.phase === 'won' ? 'No Camera Zone' : metresLeft(s) > 14 ? `Doors: ${metresLeft(s)} m` : undefined,
     } satisfies HudState;
   },
   done: (s) => s.phase !== 'play',

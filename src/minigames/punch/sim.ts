@@ -289,7 +289,8 @@ export const punchSim: MinigameSim<PunchState, PunchInput> = {
     const grade: Grade = gradeFor(g, [GOALS.amended, GOALS.carried, GOALS.unanimous]);
     const stats = [{ label: 'Good cups', value: `${g} of ${CUPS}` }];
     const next = g < GOALS.amended ? GOALS.amended : g < GOALS.carried ? GOALS.carried : g < GOALS.unanimous ? GOALS.unanimous : 0;
-    if (next) stats.push({ label: 'Next star', value: `${next} good cups` });
+    // always a Next star row (a steady card): what the next star needs, or that all are earned
+    stats.push({ label: 'Next star', value: next ? `${next} good cups` : 'All earned' });
     stats.push({ label: 'Spills', value: `${s.spills}` });
     const docks: DepositDock[] = [];
     if (s.spills > 0) docks.push({ amount: Math.min(10, 5 * s.spills), reason: 'Punch on the carpet' });
@@ -319,8 +320,12 @@ const W = COPY.win;
 const L = COPY.lose;
 const ONE_ON_LINE = 'One good cup. The band is wider than it looks.';
 const NONE_ON_LINE = 'Not one cup on the line. Watch the shaded band.';
+/** One star ("A start"): never a line that sounds like a finished, tidy job. */
+const ONE_STAR = ['Half the cups on the line. The queue is patient.', 'Some cups on the line. The rest were close.'];
+const TWO_STAR = 'Five on the line. One cup got away.';
 
-/** Pick a flavour line that is true of this round and fits its outcome (<= 12 words only). */
+/** Pick a flavour line that is true of this round and fits its outcome (<= 12 words only): the
+ *  finished-job lines ("Served before midnight...") only for three stars. */
 export function quipFor(s: Readonly<PunchState>): string {
   const pool: string[] = [];
   const add = (...lines: (string | undefined)[]): void => {
@@ -328,12 +333,12 @@ export function quipFor(s: Readonly<PunchState>): string {
   };
   const stars = starsFor(s.goodCups);
   if (stars === 3) {
-    add(W[0], W[4], L[5]);
+    add(W[0], W[4], W[5]);
     if (s.spills === 0) add(W[1], W[6]);
-  } else if (stars === 2) add(s.spills === 0 ? W[6] : W[5]);
+  } else if (stars === 2) add(s.spills === 0 ? TWO_STAR : L[6]);
   else if (s.over === 'midnight') add(L[7]);
   else if (s.spills > 0) add(L[1], L[6]);
-  else if (stars === 1) add(W[5]);
+  else if (stars === 1) add(...ONE_STAR);
   if (pool.length === 0) pool.push(s.goodCups === 1 ? ONE_ON_LINE : NONE_ON_LINE);
   return pool[s.quipRoll % pool.length] as string;
 }

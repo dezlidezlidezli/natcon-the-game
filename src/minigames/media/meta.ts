@@ -6,7 +6,7 @@ export const meta: MinigameMeta = {
   code: 'M4',
   title: 'Avoid Student Media',
   location: 'L7',
-  seconds: 60,
+  seconds: 45,
   tutorial: {
     body: 'Sneak to the doors, out of the cones.',
     controls: ['stick'],

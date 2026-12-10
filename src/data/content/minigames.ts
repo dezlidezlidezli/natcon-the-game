@@ -474,7 +474,7 @@ export const MINIGAMES = {
     doorSign: 'FOOTBRIDGE',
     tutorial: [
       'Steer from the food court to the Auditorium doors, unquoted.',
-      "Keep out of the reporters' cones. Gums and noticeboards hide you.",
+      'Keep out of the cones; gums hide you. Spotted 3 times: front page.',
     ],
     win: [
       'Reached the No Camera Zone. Not one sighting.',
