@@ -6,9 +6,9 @@ export const meta: MinigameMeta = {
   code: 'M2',
   title: 'Business Committee',
   location: 'L11',
-  seconds: 60,
+  seconds: 56,
   tutorial: {
-    body: 'Drag red sheets to the bin. Stop when the Chair looks up.',
+    body: 'Bin the crosses. Let ticks reach the Chair. Hands off when it looks up.',
     controls: ['drag'],
   },
   moments: {

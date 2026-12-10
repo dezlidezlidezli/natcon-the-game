@@ -392,8 +392,8 @@ export const MINIGAMES = {
     title: 'Business Committee',
     doorSign: 'BIZCOMM',
     tutorial: [
-      'Drag the red sheets to the bin while the Chair is reading.',
-      "When the Chair looks up, hands off. Three slips and you're out.",
+      'Bin the sheets with a cross. Let the ticked ones reach the Chair.',
+      "When the Chair looks up, hands off. Three slips and you're named.",
     ],
     win: [
       'Order paper: 3 of 418 reached. Masterful.',
@@ -415,11 +415,11 @@ export const MINIGAMES = {
       "Their sheet got through. It's on the floor now.",
       'Carried. You could have eaten that. You chose not to.',
     ],
-    jokeGrade: 'Ruled out of order',
+    jokeGrade: 'Named by the Chair',
     flavour: {
-      left: 'Some red sheets are from a rival splinter. Bin them gently.',
+      left: 'Some crossed sheets are from a rival splinter. Bin them gently.',
       unity: 'You put your feet up between sheets.',
-      salt: 'You keep offering the red sheets a flyer. Bin them instead.',
+      salt: 'You keep offering the crossed sheets a flyer. Bin them instead.',
       grassroots: "You're the whole committee's crossbench. Bin accordingly.",
       regional: 'Your motion is on page 498. Guard it with your life.',
       observer: 'Someone told you this is normal. It is not. Bin anyway.',

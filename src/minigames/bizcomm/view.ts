@@ -1,10 +1,11 @@
 /**
- * M2 Business committee view (clarity pass): the committee room in the 3D retro pipeline (table,
- * Chair, two committee members, the player marked YOU with a ring) and, on top, the few 2D things
- * the player touches or reads: the red sheets, one big BIN, the one-line instruction and one "Slips"
- * counter. The Chair is the cue, big at the top: head down over its papers (safe); head lifting with
- * a 1 s countdown ring (about to look); head up with big open eyes and a calm red rim on the table
- * and bin (looking: hands off). One caption at a time. Nothing covers a sheet.
+ * M2 Business committee view: the committee room in the 3D retro pipeline (table, Chair, two
+ * committee members, the player marked YOU with a ring) and, on top, the few 2D things the player
+ * touches or reads: the sheets (red with a white cross: theirs, bin it; red with a white tick: ours,
+ * let it reach the Chair), one big BIN, the one-line instruction and one "Slips" counter. The Chair
+ * is the cue, big at the top: head down over its papers (safe); head lifting with an amber "!"
+ * (about to look, 0.42-0.8 s; sometimes a fake-out); head up with big open eyes and a calm red rim
+ * on the table and bin (looking: hands off). One caption at a time. Nothing covers a sheet.
  * Reads state; never mutates it. Rebuildable from state at any time.
  */
 import * as THREE from 'three';
@@ -16,7 +17,7 @@ import {
   type Character,
 } from '../../view/render';
 import { tone } from '../../audio/index';
-import { BIN, MAX_SLIPS, TABLE, tellSeconds, dropZone, heldSheet, inIntro, type BizcommInput, type BizcommState, type Sheet } from './sim';
+import { BIN, MAX_SLIPS, TABLE, tellSeconds, dropZone, heldSheet, type BizcommInput, type BizcommState, type Sheet } from './sim';
 
 // ------------------------------------------------------------------ camera (stage-locked)
 
@@ -156,7 +157,7 @@ export function createBizcommView(host: ViewHost): MinigameView<BizcommState, Bi
   };
 
   // ---------------------------------------------------------------- 2D painters
-  /** Red sheets: fully red with a big ✗. */
+  /** Sheets: fully red with a big white mark, a cross (theirs) or a tick (ours). Same size and weight. */
   function drawSheet(ctx: Ctx, sh: Sheet, lifted: boolean): void {
     const x = Math.round(sh.x - sh.w / 2);
     const y = Math.round(sh.y - sh.h / 2 - (lifted ? 3 : 0));
@@ -164,6 +165,12 @@ export function createBizcommView(host: ViewHost): MinigameView<BizcommState, Bi
     panel(ctx, { x, y, w: sh.w, h: sh.h }, PAL.ui.bad, { shadow: !lifted, lo: PAL.ui.badDark });
     const cx = x + sh.w / 2;
     const cy = y + sh.h / 2;
+    if (sh.kind === 'ours') {
+      // The tick: a short stroke down to the right, then a long one up to the right.
+      for (let i = 0; i <= 7; i++) fill(ctx, cx - 12 + i - 2, cy + i - 2, 4, 4, PAL.paper);
+      for (let i = 0; i <= 16; i++) fill(ctx, cx - 5 + i - 2, cy + 7 - i - 2, 4, 4, PAL.paper);
+      return;
+    }
     for (let i = -11; i <= 11; i++) {
       fill(ctx, cx + i - 2, cy + i - 2, 4, 4, PAL.paper);
       fill(ctx, cx - i - 2, cy + i - 2, 4, 4, PAL.paper);
@@ -184,7 +191,7 @@ export function createBizcommView(host: ViewHost): MinigameView<BizcommState, Bi
     drawText(ctx, label, Math.round(x + w / 2 - lw / 2) + 4, y + 13, INK, { scale: 2 });
   }
 
-  /** The one counter: slips (seen by the Chair, or a red sheet got through). Three ends the round. */
+  /** The one counter: slips (seen by the Chair, a cross got through, or a tick binned). Three ends the round. */
   function drawCounter(ctx: Ctx, s: BizcommState): void {
     const w = 64;
     const x = STAGE_W - w - 2;
@@ -210,7 +217,7 @@ export function createBizcommView(host: ViewHost): MinigameView<BizcommState, Bi
 
   function drawGuide(ctx: Ctx): void {
     pixelPanel(ctx, 0, 0, STAGE_W, 14, PAL.paper, PAL.path[3], PAL.path[1]);
-    const line = fitText('Drag red to the BIN. Stop if Chair looks.', STAGE_W - 8);
+    const line = fitText('Bin crosses, not ticks. Chair looks: stop.', STAGE_W - 8);
     drawText(ctx, line, Math.round(STAGE_W / 2 - textWidth(line) / 2), 3, INK);
   }
 
@@ -223,7 +230,7 @@ export function createBizcommView(host: ViewHost): MinigameView<BizcommState, Bi
   }
 
   /**
-   * The Chair cue, drawn on the Chair itself. About to look: the head lifts over the 1 s tell and an
+   * The Chair cue, drawn on the Chair itself. About to look: the head lifts over the tell and an
    * amber "!" shows beside it. Looking: big open eyes on the face and a calm red rim on the table.
    */
   function drawChairCue(ctx: Ctx, s: BizcommState, k: number): { x: number; y: number } {
@@ -253,14 +260,8 @@ export function createBizcommView(host: ViewHost): MinigameView<BizcommState, Bi
   /** Opening demo: a hand beside the first red sheet sliding to the BIN. Gone after the first input; back after 5 s stuck. */
   function drawGhost(ctx: Ctx, s: BizcommState, t: number): void {
     if (s.firstBin) return; // the demo stops for good after the first successful bin
-    if (s.lesson && s.chair === 'look') {
-      // Guided look-up: the hand lifts off, beside the waiting sheet.
-      const sh = s.sheets[0];
-      if (sh) drawSprite(ctx, HAND, Math.round(sh.x - sh.w / 2 - 26), Math.round(sh.y - 30), { scale: 2 });
-      return;
-    }
     if (s.held || s.ptr.down || s.chair !== 'read') return;
-    const stuck = !inIntro(s) && s.tick - Math.max(s.lastBinTick, s.start) > 5 * STEP_HZ * s.k;
+    const stuck = s.tick - Math.max(s.lastBinTick, s.start) > 5 * STEP_HZ * s.k;
     if (s.touched && !stuck) return;
     const first = s.sheets.filter((x) => x.kind === 'theirs').sort((a, b) => a.y - b.y)[0];
     if (!first) return;
@@ -293,7 +294,7 @@ export function createBizcommView(host: ViewHost): MinigameView<BizcommState, Bi
     render(s, _alpha, t) {
       lastT = t;
       const k = fitCamera();
-      // The Chair reads head-down; during the 0.7 s tell its head rises; then it looks at the room.
+      // The Chair reads head-down; during the tell its head rises; then it looks at the room.
       if (s.chair !== chairPhase) {
         chairPhase = s.chair;
         phaseAt = t;
@@ -322,7 +323,7 @@ export function createBizcommView(host: ViewHost): MinigameView<BizcommState, Bi
       const head = drawChairCue(ctx, s, k);
       // The hands-off caption shows on every one of the round's first 3 look-ups, then the rim alone.
       if (s.slips > 0 && prevSlips === 0 && !slipCaption) {
-        slipCaption = s.seen > 0 ? 'Slip: the Chair saw you' : 'Slip: a red sheet got past';
+        slipCaption = s.lastSlip === 'seen' ? 'Slip: the Chair saw you' : s.lastSlip === 'wrong' ? 'Slip: that tick was ours' : 'Slip: a cross got past';
         slipCaptionUntil = t + 2.2;
       }
       const capY = Math.max(50, Math.min(150, head.y + 30));
@@ -358,12 +359,18 @@ export function createBizcommView(host: ViewHost): MinigameView<BizcommState, Bi
       } else if (name === 'refuse' || name === 'seen') {
         if (typeof data?.id === 'number') wiggle.set(data.id, lastT + 0.35);
         lastPopup = -9;
-        if (s.lesson || (s.chair === 'look' && s.looks <= 3 && name === 'refuse')) return; // the caption already says it
+        if (s.chair === 'look' && s.looks <= 3 && name === 'refuse') return; // the caption already says it
         popup(x, y, typeof data?.text === 'string' ? data.text : 'Wait!', name === 'seen' ? 'bad' : 'info');
         tone({ freq: 220, to: 180, dur: 0.1, type: 'triangle', gain: 0.12 });
       } else if (name === 'through') {
         lastPopup = -9;
         popup(x, y, 'Missed', 'bad');
+      } else if (name === 'wrong') {
+        lastPopup = -9;
+        popup(x, y - 30, 'Ours! Slip', 'bad');
+        tone({ freq: 220, to: 160, dur: 0.14, type: 'triangle', gain: 0.12 });
+      } else if (name === 'tabled') {
+        popup(x, y, 'Tabled', 'good');
       } else if (name === 'tell') {
         tone({ freq: 330, to: 392, dur: 0.12, type: 'sine', gain: 0.08 });
       } else if (name === 'pickup') {
