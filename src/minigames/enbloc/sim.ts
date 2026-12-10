@@ -42,8 +42,10 @@ export const DROP2_TICKS = 150;
 /** Pause between waves (the instruction line changes). */
 export const WAVE_GAP = 24;
 /** 3 stars: finished with at most one send-back and this many seconds left. 2: finished. */
-export const STAR3_LEFT = 17;
-export const STAR3_MAX_SENDBACKS = 1;
+export const STAR3_LEFT = 20;
+export const STAR3_MAX_SENDBACKS = 0;
+/** 2 stars: finished with at most this many send-backs. */
+export const STAR2_MAX_SENDBACKS = 2;
 /** Out of time: one star with at least this share of the round's motions passed, else lapsed. */
 export const MIN_SHARE = 0.7;
 /** The send-back cost shows by the clock for this long. */
@@ -92,8 +94,8 @@ export interface WaveRecipe {
 export const WAVES: readonly WaveRecipe[] = [
   { groups: [3, 2], contested: false, stamp: false, dupGroup: -1, similar: false, first: 5 },
   { groups: [3, 2, 1], contested: true, stamp: false, dupGroup: -1, similar: false, first: 4 },
-  { groups: [2, 2, 1, 1], contested: true, stamp: true, dupGroup: 1, similar: true, first: 5 },
-  { groups: [3, 2, 1, 1], contested: true, stamp: true, dupGroup: 1, similar: true, first: 5 },
+  { groups: [3, 2, 2, 1], contested: true, stamp: true, dupGroup: 1, similar: true, first: 5 },
+  { groups: [3, 3, 2, 1], contested: true, stamp: true, dupGroup: 1, similar: true, first: 6 },
 ];
 /** Motions the round can pass (contested sheets are debated, not passed). */
 export const ROUND_MOTIONS = WAVES.reduce((n, w) => n + w.groups.reduce((a, b) => a + b, 0) + (w.dupGroup >= 0 ? 1 : 0), 0);
@@ -116,8 +118,8 @@ export const LAYOUT = {
   chairMargin: 16,
   /** A stray release with the finger above this line springs back with a nudge. */
   nearMissY: 124,
-  /** Where new sheets come from: off the right edge of the stage, level with their place. */
-  spawnX: 184,
+  /** New sheets slide in this far from the right along their own row (never past the stage edge). */
+  spawnSlide: 24,
   debate: { x: 6, y: 214, w: 84, h: 50 } as Rect,
   /** The stack the sheets come down from (drawn, not touchable). */
   stack: { x: 116, y: 220, w: 56, h: 40 } as Rect,
@@ -135,7 +137,7 @@ export const LAYOUT = {
   chairLabel: { x: 50, y: 23, w: 80, h: 12 } as Rect,
   debateLabels: { x: 6, y: 214, w: 84, h: 40 } as Rect,
   /** Popup anchor points (the host draws text up to 24 px above the point as it rises). */
-  chairPopup: { x: 90, y: 68 } as Pt,
+  chairPopup: { x: 90, y: 62 } as Pt,
   debatePopup: { x: 48, y: 288 } as Pt,
 };
 export const SHEET_W = 56;
@@ -330,7 +332,7 @@ function deal(s: EnblocState): void {
   if (slot < 0) return;
   const sheet = s.stack.shift() as Sheet;
   // slides in from off the right edge along its own row: never over the tray, the stack or a label
-  s.piles.push({ id: s.nextId++, slot, sheets: [sheet], landTick: s.tick, fromX: LAYOUT.spawnX, fromY: slotRect(slot).y });
+  s.piles.push({ id: s.nextId++, slot, sheets: [sheet], landTick: s.tick, fromX: spawnX(slot), fromY: slotRect(slot).y });
   s.nextDealTick = s.tick + DEAL_GAP;
 }
 
@@ -340,6 +342,9 @@ function settle(s: EnblocState, p: Pile, x: number, y: number): void {
   p.fromX = x;
   p.fromY = y;
 }
+
+/** Where a new sheet starts its short slide: right of its place, inside the stage. */
+export const spawnX = (slot: number): number => Math.min(slotRect(slot).x + LAYOUT.spawnSlide, 180 - SHEET_W - 2);
 
 function removePile(s: EnblocState, id: number): void {
   s.piles = s.piles.filter((p) => p.id !== id);
@@ -446,8 +451,8 @@ function release(s: EnblocState, finger: Pt, ctx: MinigameContext): void {
   }
   q.sheets = merged;
   removePile(s, p.id);
-  const r = slotRect(q.slot);
-  const at = { x: r.x + r.w / 2, y: r.y - 2 };
+  // every popup uses a lane: merges show in the Chair's lane, never over the sheets
+  const at = LAYOUT.chairPopup;
   if (didMerge) {
     s.merges++;
     s.score += 20;
@@ -456,7 +461,7 @@ function release(s: EnblocState, finger: Pt, ctx: MinigameContext): void {
     moment(s, ctx, 'merged-duplicate');
   } else {
     s.last = { kind: 'combine', tick: s.tick, x, y, sheets: p.sheets.slice(), text: '' };
-    ctx.fx('tap', at);
+    ctx.fx('tap');
   }
   if (cleanPile(q)) good(s);
 }
@@ -554,7 +559,8 @@ export function targetRect(s: Readonly<EnblocState>, t: Target): Rect {
 export function starsFor(s: Readonly<EnblocState>): number {
   if (s.cleared) {
     const left = ticksLeft(s) / STEP_HZ;
-    return left >= STAR3_LEFT && s.sendbacks <= STAR3_MAX_SENDBACKS ? 3 : 2;
+    if (left >= STAR3_LEFT && s.sendbacks <= STAR3_MAX_SENDBACKS) return 3;
+    return s.sendbacks <= STAR2_MAX_SENDBACKS ? 2 : 1;
   }
   return s.passed >= Math.round(MIN_SHARE * ROUND_MOTIONS) ? 1 : 0;
 }

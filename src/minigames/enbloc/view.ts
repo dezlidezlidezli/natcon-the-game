@@ -91,15 +91,25 @@ function drawSheet(ctx: Ctx, sh: Sheet, x: number, y: number, stamp: boolean): v
   const h = SHEET_H;
   panel(ctx, { x, y, w, h }, PAL.paper, { border: INK, lo: PAL.path[1] });
   const c = sw(sh.tab);
-  fill(ctx, x + 1, y + 1, w - 2, 12, c.fill);
-  fill(ctx, x + 1, y + 13, w - 2, 1, c.dark);
-  // the letter box, then the word: never colour alone
-  fill(ctx, x + 1, y + 1, 10, 12, c.dark);
-  centred(ctx, TAB_LETTERS[sh.tab], x + 6, y + 3, PAL.paper);
-  centred(ctx, TABS[sh.tab], x + 11 + (w - 12) / 2, y + 3, c.fg);
+  // the tab: a 15 px band with a big letter box. PRINT (the blue that looks like AGENDA's) puts
+  // its letter on the right and has a folded corner, so the pair differs by shape and letter first.
+  const right = sh.tab === 1;
+  fill(ctx, x + 1, y + 1, w - 2, 15, c.fill);
+  fill(ctx, x + 1, y + 16, w - 2, 1, c.dark);
+  const lx = right ? x + w - 16 : x + 1;
+  fill(ctx, lx, y + 1, 15, 15, c.dark);
+  drawText(ctx, TAB_LETTERS[sh.tab], lx + 3, y + 2, PAL.paper, { scale: 2 });
+  centred(ctx, TABS[sh.tab], right ? x + 1 + (w - 17) / 2 : x + 16 + (w - 17) / 2, y + 5, c.fg);
+  if (right) {
+    // folded top-left corner
+    for (let k = 0; k < 7; k++) {
+      fill(ctx, x + 1, y + 1 + k, 7 - k, 1, PAL.path[1]);
+      fill(ctx, x + 7 - k, y + 1 + k, 1, 1, INK);
+    }
+  }
   const band = sh.contested && !stamp;
   const lines = titleLines(sh.title);
-  const ty = y + (band ? 17 : 20) + (3 - lines.length) * 4;
+  const ty = y + (band ? 19 : 22) + (3 - lines.length) * 4;
   lines.forEach((l, i) => centred(ctx, l, x + w / 2, ty + i * 9, INK));
   if (sh.contested && stamp) {
     // a small red C stamp in the bottom-left corner
@@ -132,9 +142,12 @@ function drawPile(ctx: Ctx, sheets: readonly Sheet[], x: number, y: number, lift
     panel(ctx, { x, y: y - off, w: SHEET_W, h: 8 }, sh.contested && !stamp ? PAL.ui.bad : c.fill, { border: INK });
   });
   const top = sheets[n - 1];
-  if (top) drawSheet(ctx, top, x, y, stamp);
+  // a pile of mixed tabs shows it at once: the top sheet sits skewed and the badge shows two letters
+  const tabs = [...new Set(sheets.map((sh) => sh.tab))];
+  const mixed = tabs.length > 1;
+  if (top) drawSheet(ctx, top, mixed ? x + 3 : x, mixed ? y - 1 : y, stamp);
   if (n > 1) {
-    const t = String(n);
+    const t = mixed ? tabs.slice(0, 2).map((k) => TAB_LETTERS[k]).join('') : String(n);
     const bw = textWidth(t) * 2 + 6;
     // the count sits in the empty bottom-right corner, clear of the title
     panel(ctx, { x: x + SHEET_W - bw + 2, y: y + SHEET_H - 16, w: bw, h: 18 }, PAL.ui.chip, { border: INK });
@@ -310,7 +323,7 @@ export function createEnblocView(host: ViewHost): MinigameView<EnblocState, Enbl
     centred(ctx, label, lr.x + lr.w / 2, lr.y + 2, hover ? INK : PAL.paper);
   }
 
-  function drawDebate(ctx: Ctx, s: Readonly<EnblocState>, hover: boolean): void {
+  function drawDebate(ctx: Ctx, s: Readonly<EnblocState>, hover: boolean, t: number): void {
     if (!debateOpen(s)) return;
     const r = LAYOUT.debate;
     fill(ctx, r.x + 3, r.y + 4, r.w, r.h, 'rgba(23,18,14,.4)');
@@ -323,6 +336,10 @@ export function createEnblocView(host: ViewHost): MinigameView<EnblocState, Enbl
     centred(ctx, 'on its own', r.x + r.w / 2, r.y + 25, PAL.paper);
     for (let k = 0; k < s.debated; k++) panel(ctx, { x: r.x + 10 + k * 3, y: r.y + r.h - 13 + k * 2, w: r.w - 26, h: 7 }, PAL.paper, { border: INK });
     if (hover) outline(ctx, r, PAL.marker[2], 2);
+    // the round's first contested sheet: the tray outline pulses (about once a second) until it is placed
+    else if (s.debated === 0 && s.piles.some((p) => p.sheets.some((x) => x.contested)) && (host.settings.reduceMotion || Math.floor(t * 2) % 2 === 0)) {
+      outline(ctx, r, PAL.marker[1], 2);
+    }
   }
 
   /** The stack the sheets come down from, and the one progress counter (the wave). */
@@ -378,7 +395,7 @@ export function createEnblocView(host: ViewHost): MinigameView<EnblocState, Enbl
       const stuck = s.firstDone && tk - s.lastGoodTick > 6 * STEP_HZ;
       guideLine(ctx, s);
       drawChair(ctx, hover?.kind === 'chair', !!held);
-      drawDebate(ctx, s, hover?.kind === 'debate');
+      drawDebate(ctx, s, hover?.kind === 'debate', t);
       drawStack(ctx, s);
       for (const p of s.piles) {
         if (p.id === s.held) continue;

@@ -85,6 +85,7 @@ describe('bizcomm sim', () => {
     }
     expect(n).toBeLessThanOrEqual(60);
     expect(bizcommSim.hud(s).timeLeft).toBeLessThan(60);
+    expect(bizcommSim.hud(s).status).toBe('Binned 1/14');
   });
 
   it('hit areas: at least 56 px plus a 10 px margin; sheets hold still under a finger; grabbable on the first frame', () => {

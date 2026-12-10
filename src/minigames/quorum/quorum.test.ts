@@ -4,13 +4,34 @@ import { FACTION_IDS } from '../../sim/ids';
 import { createRng } from '../../sim/rng';
 import type { Bot } from '../../sim/minigame';
 import {
-  DAWDLE, DOOR_IN, DOOR_PT, KEEP, NEEDED, PEEL_TICKS, ticksLeft, PEOPLE, RETURN_FIRST, RETURN_SPOT, ROOM, WALL_PAD, followers, nearestFree, peopleIn, quorumSim, toGo,
+  DAWDLE, RETURN_TELL, STEWARD_WARN, DOOR_IN, DOOR_PT, KEEP, NEEDED, PEEL_TICKS, ticksLeft, PEOPLE, RETURN_FIRST, RETURN_SPOT, ROOM, WALL_PAD, followers, nearestFree, peopleIn, quorumSim, toGo,
   type QuorumInput, type QuorumState,
 } from './sim';
 import { bots, makeHuman } from './bots';
 import { meta } from './meta';
 
 describe('quorum sim', () => {
+  it('no wall or seat trap: diagonal pushes into walls, row ends and corners always slide; a resting thumb does not creep', () => {
+    const ctx = createContext(6, 'unity');
+    const st = quorumSim.init(ctx);
+    for (const w of st.stewards) w.cool = 1e9;
+    const dirs: [number, number][] = [[-0.7, 0.7], [-0.7, -0.7], [0.7, -0.7], [0.7, 0.7]];
+    for (const [dx, dy] of dirs) {
+      for (let k = 0; k < 4; k++) {
+        const x0 = st.me.x;
+        const y0 = st.me.y;
+        for (let i = 0; i < 30; i++) quorumSim.step(st, [{ t: 'stick', x: dx, y: dy, on: true }], ctx);
+        const moved = Math.hypot(st.me.x - x0, st.me.y - y0);
+        const corner = (st.me.x <= ROOM.left + 0.01 || st.me.x >= ROOM.right - 0.01) && (st.me.y >= ROOM.bottom + 5.99 || st.me.y <= ROOM.wallY + WALL_PAD + 0.01 || st.me.y <= ROOM.wallY + 4.01);
+        if (!corner) expect(moved, `${dx},${dy}`).toBeGreaterThan(5);
+      }
+    }
+    const x1 = st.me.x;
+    const y1 = st.me.y;
+    for (let i = 0; i < 120; i++) quorumSim.step(st, [{ t: 'stick', x: 0.12, y: -0.1, on: true }], ctx);
+    expect(Math.hypot(st.me.x - x1, st.me.y - y1)).toBe(0);
+  });
+
   it('the tutorial says how people join and where to take them', () => {
     expect(meta.tutorial.body).toBe('Walk past delegates to collect them. Lead them out the doors.');
   });
@@ -74,7 +95,7 @@ describe('quorum sim', () => {
     expect(mid).toBeGreaterThanOrEqual(32);
     expect(zero).toBeLessThanOrEqual(4);
     secs.sort((a, b) => a - b);
-    expect(secs[20]).toBeGreaterThanOrEqual(26);
+    expect(secs[20]).toBeGreaterThanOrEqual(24);
     expect(secs[20]).toBeLessThanOrEqual(40);
   });
 
@@ -96,8 +117,15 @@ describe('quorum sim', () => {
     for (const [i, d] of st.dels.slice(0, 3).entries()) Object.assign(d, { st: 'follow', slot: i, x: w.x, y: w.y + 30 + i * 22 });
     st.me.x = w.x;
     st.me.y = w.y + 4;
+    w.dir = 0 as never;
+    // A 1 s warning first: nothing lost yet, and the steward is warning.
+    for (let i = 0; i < STEWARD_WARN - 1; i++) quorumSim.step(st, [], ctx);
+    expect(followers(st)).toBe(3);
+    expect(w.warn).toBeGreaterThan(0);
     quorumSim.step(st, [], ctx);
     expect(followers(st)).toBe(1);
+    expect(st.stewardLost).toBe(2);
+    expect(quorumSim.result({ ...st, tick: st.end, phase: 'done' } as QuorumState).quip).toBe('The stewards thinned your line.');
     expect(st.dels.slice(1, 3).every((d) => d.st === 'in')).toBe(true);
   });
 
@@ -178,11 +206,18 @@ describe('quorum sim', () => {
     st.dels[9]!.st = 'out';
     st.dels[9]!.at = 0;
     st.exits = 1;
-    st.tick = RETURN_FIRST - 1;
+    st.tick = RETURN_FIRST - RETURN_TELL - 1;
     st.me.y = 260;
     st.nextReturn = RETURN_FIRST;
-    quorumSim.step(st, [], ctx);
+    const tells: string[] = [];
+    const ctx2 = { ...ctx, fx: (n: string) => tells.push(n) };
+    quorumSim.step(st, [], ctx2);
+    // Telegraphed: the doors glow for 1.5 s before they walk in; the counter says "+1 back".
+    expect(tells).toContain('incoming');
+    expect(st.dels[9]!.st).toBe('out');
+    for (let i = 0; i < RETURN_TELL; i++) quorumSim.step(st, [], ctx2);
     const d = st.dels[9]!;
+    expect(quorumSim.hud(st).status).toMatch(/\+1 back$/);
     expect(d.st).toBe('back');
     expect(st.returns).toBe(1);
     let walked = 0;

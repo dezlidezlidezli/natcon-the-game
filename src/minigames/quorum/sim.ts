@@ -73,6 +73,12 @@ export const STEWARD_BEAT = { x0: 58, x1: 122 } as const;
 const STEWARD_SPEED = 9;
 export const STEWARD_R = 12;
 const STEWARD_COOL = 4 * STEP_HZ;
+/** Your line inside a steward's zone this long (the warning ring) sends the last two back. */
+export const STEWARD_WARN = 1 * STEP_HZ;
+/** The doors glow this long before someone walks back in. */
+export const RETURN_TELL = Math.round(1.5 * STEP_HZ);
+/** Stick dead zone (a resting thumb must not creep you into a wall). */
+const DEAD = 0.2;
 /** A returner walks in this slowly, then pauses (with a "?") this long before sitting. */
 const RETURN_SPEED = 16;
 export const RETURN_PAUSE = 2 * STEP_HZ;
@@ -130,7 +136,14 @@ export interface QuorumState {
   won: boolean;
   me: { x: number; y: number; vx: number; vy: number; dir: number };
   /** Door stewards patrolling across the aisle (dir +1 / -1; cool = tick until they can catch again). */
-  stewards: { x: number; y: number; dir: number; cool: number }[];
+  stewards: { x: number; y: number; dir: number; cool: number; warn: number }[];
+  /** Tick a return is announced for (the doors glow until then), or -1. */
+  returnAt: number;
+  /** Tick of the latest return (the counter shows "+1 back" for a moment). */
+  lastBack: number;
+  /** Followers sent back by stewards / drifted off (the result names the cause). */
+  stewardLost: number;
+  drifted: number;
   /** Ticks you have stood about with a line. */
   still: number;
   /** Your recent footsteps (newest first, about 2 px apart): the line walks along them. */
@@ -229,7 +242,11 @@ function init(ctx: MinigameContext): QuorumState {
     won: false,
     me: { x: PLAYER_START.x, y: PLAYER_START.y, vx: 0, vy: 0, dir: Math.PI },
     trail: [{ x: PLAYER_START.x, y: PLAYER_START.y }],
-    stewards: STEWARD_ROWS.map((y, i) => ({ x: i === 0 ? STEWARD_BEAT.x0 + 10 : STEWARD_BEAT.x1 - 10, y, dir: i === 0 ? 1 : -1, cool: 0 })),
+    stewards: STEWARD_ROWS.map((y, i) => ({ x: i === 0 ? STEWARD_BEAT.x0 + 10 : STEWARD_BEAT.x1 - 10, y, dir: i === 0 ? 1 : -1, cool: 0, warn: 0 })),
+    returnAt: -1,
+    lastBack: -999,
+    stewardLost: 0,
+    drifted: 0,
     still: 0,
     stick: { x: 0, y: 0, on: false },
     started: false,
@@ -257,6 +274,10 @@ function handle(s: QuorumState, i: QuorumInput): void {
   s.stick.on = i.on;
   s.stick.x = i.on ? x * k : 0;
   s.stick.y = i.on ? y * k : 0;
+  if (m < DEAD) {
+    s.stick.x = 0;
+    s.stick.y = 0;
+  }
   if (i.on && m > 0.25) s.started = true;
 }
 
@@ -351,6 +372,7 @@ function moveDelegates(s: QuorumState, ctx: MinigameContext): void {
     d.peel = drifting ? d.peel + 1 : 0;
     if (d.peel >= PEEL_TICKS) {
       sendBack(d);
+      s.drifted++;
       ctx.fx('drift', { x: Math.round(d.x), y: Math.round(d.y) });
     }
   }
@@ -359,14 +381,21 @@ function moveDelegates(s: QuorumState, ctx: MinigameContext): void {
     w.x += w.dir * STEWARD_SPEED / STEP_HZ;
     if (w.x > STEWARD_BEAT.x1) (w.x = STEWARD_BEAT.x1), (w.dir = -1);
     if (w.x < STEWARD_BEAT.x0) (w.x = STEWARD_BEAT.x0), (w.dir = 1);
-    if (s.tick < w.cool) continue;
     const cur = line.filter((d) => d.st === 'follow');
-    if (!cur.length) continue;
-    const hit = cur.some((d) => Math.hypot(d.x - w.x, d.y - w.y) < STEWARD_R) || Math.hypot(me.x - w.x, me.y - w.y) < STEWARD_R;
-    if (!hit) continue;
+    const hit = cur.length > 0 && (cur.some((d) => Math.hypot(d.x - w.x, d.y - w.y) < STEWARD_R) || Math.hypot(me.x - w.x, me.y - w.y) < STEWARD_R);
+    if (s.tick < w.cool || !hit) {
+      // Pull the line out during the warning and nothing happens.
+      w.warn = 0;
+      continue;
+    }
+    if (++w.warn < STEWARD_WARN) continue;
+    w.warn = 0;
     w.cool = s.tick + STEWARD_COOL;
-    for (const d of cur.slice(-2)) sendBack(d);
-    ctx.fx('steward', { x: Math.round(w.x), y: Math.round(w.y) });
+    for (const d of cur.slice(-2)) {
+      sendBack(d);
+      s.stewardLost++;
+      ctx.fx('steward', { x: Math.round(d.x), y: Math.round(d.y) });
+    }
   }
   for (let i = line.length - 1; i >= 0; i--) if ((line[i] as Delegate).st !== 'follow') line.splice(i, 1);
   // The line: each walks to their spot on your footsteps, SPACING apart (a conga, not a clump).
@@ -413,7 +442,7 @@ function moveDelegates(s: QuorumState, ctx: MinigameContext): void {
 function returnOne(s: QuorumState, ctx: MinigameContext): void {
   if (s.returns >= RETURN_MAX) return;
   let back: Delegate | null = null;
-  for (const d of s.dels) if (d.st === 'out' && s.tick - d.at >= 3 * STEP_HZ && (!back || d.at < back.at)) back = d;
+  for (const d of s.dels) if (d.st === 'out' && (!back || d.at < back.at)) back = d;
   if (!back) return;
   back.st = 'back';
   back.at = s.tick;
@@ -423,6 +452,7 @@ function returnOne(s: QuorumState, ctx: MinigameContext): void {
   back.vx = 0;
   back.vy = 0;
   s.returns++;
+  s.lastBack = s.tick;
   s.nextReturn = s.tick + RETURN_EVERY;
   ctx.fx('back', { x: Math.round(back.x), y: Math.round(back.y) });
 }
@@ -454,8 +484,19 @@ function step(s: QuorumState, inputs: readonly QuorumInput[], ctx: MinigameConte
     ctx.fx('win');
     return;
   }
-  // A due return waits until someone has been outside for a few seconds.
-  if (s.tick >= s.nextReturn) returnOne(s, ctx);
+  // Returns are telegraphed: the doors glow RETURN_TELL before someone walks back in (they come
+  // in at the scheduled time when announced in good time, else RETURN_TELL after the announcement).
+  if (s.returnAt < 0 && s.returns < RETURN_MAX && s.tick >= s.nextReturn - RETURN_TELL) {
+    const at = Math.max(s.nextReturn, s.tick + RETURN_TELL);
+    if (s.dels.some((d) => d.st === 'out' && at - d.at >= 3 * STEP_HZ)) {
+      s.returnAt = at;
+      ctx.fx('incoming', { first: s.returns === 0 });
+    }
+  }
+  if (s.returnAt >= 0 && s.tick >= s.returnAt) {
+    s.returnAt = -1;
+    returnOne(s, ctx);
+  }
   if (s.tick >= s.end) {
     s.phase = 'done';
     s.schrodinger = p * 2 === PEOPLE;
@@ -479,7 +520,9 @@ export function ledNet(s: Readonly<QuorumState>): number {
 
 export function toGoText(s: Readonly<QuorumState>): string {
   const n = toGo(s);
-  return n === 0 ? 'Done!' : `${n} more to go`;
+  if (n === 0) return 'Done!';
+  // For a moment after someone comes back, say why the number went up.
+  return s.tick - s.lastBack < 2 * STEP_HZ ? `${n} more to go, +1 back` : `${n} more to go`;
 }
 
 function hud(s: Readonly<QuorumState>): HudState {
@@ -494,15 +537,24 @@ const QUIPS = {
   win: ['Quorum broken. The Chair adjourns.', 'The Chair counts again. Still short.', 'Not enough left to vote. Adjourned.'],
   half: ['Exactly half. The Chair checks the rules.'],
   none: ['Nobody followed you out.'],
-  back: ['Too many wandered back in.', 'They came back for the air-con.'],
+  back: ['Too many wandered back in.'],
+  stewards: ['The stewards thinned your line.'],
+  drift: ['Your line drifted off. Shorter trips.'],
   short: ['Still quorate at the bell.', 'Close. The motion goes ahead.'],
 } as const;
 
 function quipFor(s: Readonly<QuorumState>): string {
   if (s.won) return pick(ticksLeft(s) >= FAST_LEFT * STEP_HZ ? QUIPS.fast : QUIPS.win, s.quipPick);
   if (s.schrodinger) return QUIPS.half[0];
-  if (s.exits === 0) return QUIPS.none[0];
-  if (s.returns > 0 && s.exits >= NEEDED) return pick(QUIPS.back, s.quipPick);
+  if (s.exits === 0 && s.stewardLost + s.drifted === 0) return QUIPS.none[0];
+  // Name the biggest cause the round showed.
+  const causes: [number, string][] = [
+    [s.returns, QUIPS.back[0]],
+    [s.stewardLost, QUIPS.stewards[0]],
+    [s.drifted, QUIPS.drift[0]],
+  ];
+  causes.sort((a, b) => b[0] - a[0]);
+  if ((causes[0] as [number, string])[0] > 0) return (causes[0] as [number, string])[1];
   return pick(QUIPS.short, s.quipPick);
 }
 

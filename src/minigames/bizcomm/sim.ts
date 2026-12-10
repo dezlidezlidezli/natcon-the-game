@@ -336,7 +336,7 @@ export const bizcommSim: MinigameSim<BizcommState, BizcommInput> = {
 
   hud(s) {
     // The clock is hidden until it starts (after the guided first sheet and look-up).
-    return { timeLeft: inIntro(s) ? null : timeLeftTicks(s) / STEP_HZ, score: Math.max(0, Math.round(s.score)) };
+    return { timeLeft: inIntro(s) ? null : timeLeftTicks(s) / STEP_HZ, score: null, status: `Binned ${s.binned}/${s.totalTheirs}` };
   },
 
   done: (s) => s.finished,
@@ -481,7 +481,7 @@ function chairStep(s: BizcommState, ctx: MinigameContext): void {
     ctx.fx('tell');
   } else if (s.chair === 'tell') {
     s.chair = 'look';
-    s.chairTicks = sec(s, clockTicks(s) < sec(s, 15) ? ctx.rng.range(2.4, 3.0) : ctx.rng.range(2.6, 3.2));
+    s.chairTicks = sec(s, ctx.rng.range(2.0, 2.4)); // short looks: less hands-off waiting
     s.looks++;
     ctx.fx('look');
     // A drag in flight as the Chair looks up gets a short grace to land in the bin.
