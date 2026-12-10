@@ -4,7 +4,7 @@ import { FACTION_IDS } from '../../sim/ids';
 import { createRng } from '../../sim/rng';
 import type { Bot } from '../../sim/minigame';
 import {
-  DOOR_IN, DOOR_PT, NEEDED, PEOPLE, RETURN_FIRST, RETURN_SPOT, ROOM, WALL_PAD, followers, nearestFree, peopleIn, quorumSim, toGo,
+  DAWDLE, DOOR_IN, DOOR_PT, KEEP, NEEDED, PEEL_TICKS, ticksLeft, PEOPLE, RETURN_FIRST, RETURN_SPOT, ROOM, WALL_PAD, followers, nearestFree, peopleIn, quorumSim, toGo,
   type QuorumInput, type QuorumState,
 } from './sim';
 import { bots, makeHuman } from './bots';
@@ -52,16 +52,66 @@ describe('quorum sim', () => {
     }
   });
 
-  it('a careful human (85% stick, 0.5 s pause per turn, nearest first) gets 1-2 stars', () => {
+  it('the optimal bot always wins with at least 8 s left (never unwinnable)', () => {
+    for (let seed = 1; seed <= 40; seed++) {
+      const run = runHeadless(quorumSim, { seed, bot: bots.optimal });
+      expect(run.state.won, `seed ${seed}`).toBe(true);
+      expect(ticksLeft(run.state), `seed ${seed}`).toBeGreaterThanOrEqual(8 * 60);
+    }
+  });
+
+  it('a careful human (85% stick, 0.5 s pause per turn, nearest first) gets 1-2 stars in rounds of about 28-40 s', () => {
     let mid = 0;
     let zero = 0;
+    const secs: number[] = [];
     for (let seed = 1; seed <= 40; seed++) {
-      const g = runHeadless(quorumSim, { seed, bot: makeHuman() }).result.grade;
+      const run = runHeadless(quorumSim, { seed, bot: makeHuman() });
+      const g = run.result.grade;
+      secs.push(run.seconds);
       if (g === 'amended' || g === 'carried') mid++;
       if (g === 'lapsed') zero++;
     }
     expect(mid).toBeGreaterThanOrEqual(32);
     expect(zero).toBeLessThanOrEqual(4);
+    secs.sort((a, b) => a - b);
+    expect(secs[20]).toBeGreaterThanOrEqual(26);
+    expect(secs[20]).toBeLessThanOrEqual(40);
+  });
+
+  it('it takes trips: followers more than six back drift off; standing about loses the last one', () => {
+    const ctx = createContext(4, 'unity');
+    const st = quorumSim.init(ctx);
+    for (const [i, d] of st.dels.slice(0, 7).entries()) Object.assign(d, { st: 'follow', slot: i, x: 90, y: 160 + i * 10 });
+    for (let i = 0; i < PEEL_TICKS + 2; i++) quorumSim.step(st, [{ t: 'stick', x: i % 60 < 30 ? 1 : -1, y: 0, on: true }], ctx);
+    expect(followers(st)).toBe(KEEP);
+    // Stand still: the last one drifts off after DAWDLE + PEEL_TICKS.
+    for (let i = 0; i < DAWDLE + PEEL_TICKS + 5; i++) quorumSim.step(st, [{ t: 'stick', x: 0, y: 0, on: false }], ctx);
+    expect(followers(st)).toBe(KEEP - 1);
+  });
+
+  it("a steward's zone sends the last two of your line back to their seats", () => {
+    const ctx = createContext(4, 'unity');
+    const st = quorumSim.init(ctx);
+    const w = st.stewards[0]!;
+    for (const [i, d] of st.dels.slice(0, 3).entries()) Object.assign(d, { st: 'follow', slot: i, x: w.x, y: w.y + 30 + i * 22 });
+    st.me.x = w.x;
+    st.me.y = w.y + 4;
+    quorumSim.step(st, [], ctx);
+    expect(followers(st)).toBe(1);
+    expect(st.dels.slice(1, 3).every((d) => d.st === 'in')).toBe(true);
+  });
+
+  it('the card says the win plainly and what the next star needs', () => {
+    const won = runHeadless(quorumSim, { seed: 2, bot: makeHuman() }).result;
+    if (won.grade === 'carried') {
+      expect(won.gradeLabel).toBe('Quorum broken');
+      expect(won.stats?.find((x) => x.label === 'Next star')?.value).toBe('24 s left');
+    }
+    const top = runHeadless(quorumSim, { seed: 2, bot: bots.optimal }).result;
+    expect(top.gradeLabel).toBe('Quorum broken');
+    expect(top.stats?.find((x) => x.label === 'Next star')).toBeUndefined();
+    expect(top.headline).toBeUndefined();
+    expect(runHeadless(quorumSim, { seed: 2 }).result.stats?.find((x) => x.label === 'Next star')?.value).toBe('4 out');
   });
 
   it('idle and wandering bots get no stars', () => {
@@ -106,6 +156,7 @@ describe('quorum sim', () => {
   it('the line trails in a conga, not a clump', () => {
     const ctx = createContext(3, 'unity');
     const st = quorumSim.init(ctx);
+    for (const w of st.stewards) w.cool = 1e9;
     // Collect three, then walk straight down for a while.
     for (let tick = 0; tick < 25 * 60 && followers(st) < 3; tick++) {
       const f = nearestFree(st) as { x: number; y: number };
@@ -116,7 +167,7 @@ describe('quorum sim', () => {
     }
     st.me.x = 90;
     for (let i = 0; i < 90; i++) quorumSim.step(st, [{ t: 'stick', x: i < 60 ? (st.me.y > 200 ? -1 : 1) * 0.6 : 0, y: i < 60 ? 0.8 : 0, on: i < 60 }], ctx);
-    const pts = [st.me, ...st.dels.filter((d) => d.st === 'follow').sort((a, b) => a.slot - b.slot)];
+    const pts = [st.me, ...st.dels.filter((d) => d.st === 'follow').sort((a, b) => a.slot - b.slot)].slice(0, 4);
     expect(pts.length).toBe(4);
     for (let i = 0; i < pts.length; i++) for (let j = i + 1; j < pts.length; j++) expect(Math.hypot(pts[i]!.x - pts[j]!.x, pts[i]!.y - pts[j]!.y)).toBeGreaterThan(9);
   });
@@ -128,6 +179,7 @@ describe('quorum sim', () => {
     st.dels[9]!.at = 0;
     st.exits = 1;
     st.tick = RETURN_FIRST - 1;
+    st.me.y = 260;
     st.nextReturn = RETURN_FIRST;
     quorumSim.step(st, [], ctx);
     const d = st.dels[9]!;
@@ -155,14 +207,14 @@ describe('quorum sim', () => {
     expect(st2.dels[9]!.st).toBe('follow');
   });
 
-  it('returns: none before 16 s, then 10 s apart, at most 2', () => {
+  it('returns: none before 12 s, then 8 s apart, at most 3', () => {
     for (let seed = 1; seed <= 20; seed++) {
       for (const bot of [bots.chaos, makeHuman()]) {
         const run = runHeadless(quorumSim, { seed, bot });
         const backs = run.fx.filter(([, n]) => n === 'back').map(([t]) => t);
-        expect(backs.length).toBeLessThanOrEqual(2);
-        if (backs[0] !== undefined) expect(backs[0]).toBeGreaterThanOrEqual(16 * 60 - 1);
-        if (backs[1] !== undefined) expect(backs[1]! - backs[0]!).toBeGreaterThanOrEqual(10 * 60 - 1);
+        expect(backs.length).toBeLessThanOrEqual(3);
+        if (backs[0] !== undefined) expect(backs[0]).toBeGreaterThanOrEqual(12 * 60 - 1);
+        for (let i = 1; i < backs.length; i++) expect(backs[i]! - backs[i - 1]!).toBeGreaterThanOrEqual(8 * 60 - 1);
       }
     }
   });
@@ -175,7 +227,7 @@ describe('quorum sim', () => {
         expect(toGo(run.state)).toBe(Math.max(0, NEEDED - (run.state.exits - run.state.returns)));
         if (!run.state.won) expect(run.result.score).toBe(50 * (run.state.exits - run.state.returns));
         if (!run.state.won) expect(run.result.headline).toBeUndefined();
-        expect(run.state.returns).toBeLessThanOrEqual(2);
+        expect(run.state.returns).toBeLessThanOrEqual(3);
         expect(PEOPLE - peopleIn(run.state)).toBe(run.state.exits - run.state.returns);
       }
     }
@@ -236,8 +288,8 @@ describe('quorum sim', () => {
         if (r.grade === 'amended') minAmended = Math.min(minAmended, r.score);
       }
     }
-    expect(maxLapsed).toBeLessThanOrEqual(100);
-    expect(minAmended).toBeGreaterThanOrEqual(150);
+    expect(maxLapsed).toBeLessThanOrEqual(150);
+    expect(minAmended).toBeGreaterThanOrEqual(200);
   });
 
   it('bot results by grade (tuning record)', () => {

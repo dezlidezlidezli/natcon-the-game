@@ -19,7 +19,7 @@ import {
   LowResPipeline, OUTLINE, TEX, blobShadow, box, col, decalTex, doorMarker, groundPlane, hex, makeCharacter, propId, proud, px, signBoard,
   step, worldTex, rect, type Character,
 } from '../../view/render';
-import { DOOR_PT, FOLLOW_R, ROOM, followers, nextTarget, showDemo, type Delegate, type QuorumInput, type QuorumState } from './sim';
+import { DOOR_PT, FOLLOW_R, PEEL_TICKS, ROOM, STEWARD_R, followers, nextTarget, showDemo, type Delegate, type QuorumInput, type QuorumState } from './sim';
 
 // ---------------------------------------------------------------- camera and mapping
 
@@ -276,6 +276,30 @@ export function createQuorumView(host: ViewHost): MinigameView<QuorumState, Quor
   };
   const ringCool = mkRing(ringTex);
   const ringHot = mkRing(ringHotTex);
+  // Door stewards (hi-vis vests) with their zone drawn calmly on the floor (dashed, muted, no pulse).
+  const zoneTex = own(
+    decalTex(64, 64, (g) => {
+      for (let y = 0; y < 64; y++) {
+        for (let x = 0; x < 64; x++) {
+          const d = Math.hypot(x - 31.5, y - 31.5);
+          const a = Math.atan2(y - 31.5, x - 31.5);
+          if (d > 27.5 && d < 31.6 && Math.floor((a + Math.PI) * 5) % 2 === 0) px(g, x, y, PAL.paper);
+          else if (d <= 27.5 && (x + y) % 4 === 0 && x % 2 === 0) px(g, x, y, PAL.paper);
+        }
+      }
+    }),
+  );
+  const zoneMat = own(new THREE.MeshBasicMaterial({ map: zoneTex, alphaTest: 0.5, fog: false, depthWrite: false }));
+  const stewards = [0, 1].map((i) => {
+    const ch = makeCharacter({ kind: 'secretariat', seed: host.seed * 13 + i * 5, tag: null, pose: 'idle', mouth: 'flat' });
+    scene.add(ch.root);
+    const zone = new THREE.Mesh(ringGeo, zoneMat);
+    zone.rotation.x = -Math.PI / 2;
+    zone.position.y = 0.045;
+    zone.renderOrder = 5;
+    scene.add(zone);
+    return { ch, zone };
+  });
   const meShadow = blobShadow(0.6);
   scene.add(meShadow);
 
@@ -376,6 +400,18 @@ export function createQuorumView(host: ViewHost): MinigameView<QuorumState, Quor
         else ch.update(0, 0);
       });
 
+      s.stewards.forEach((w, i) => {
+        const v = stewards[i];
+        if (!v) return;
+        toWorld(w.x, w.y, tmp);
+        v.ch.root.position.set(tmp.x, 0, tmp.z);
+        v.ch.root.rotation.y = w.dir > 0 ? Math.PI / 2 : -Math.PI / 2;
+        v.ch.update(t * 0.6, 0.3);
+        v.zone.position.set(tmp.x, 0.045, tmp.z);
+        const zx = toWorld(w.x + STEWARD_R, w.y, new THREE.Vector3()).x - tmp.x;
+        const zz = toWorld(w.x, w.y + STEWARD_R, new THREE.Vector3()).z - tmp.z;
+        v.zone.scale.set(zx, zz, 1);
+      });
       marker.update(t, s.phase === 'done' && s.won ? 1 : 0);
       host.gl().render(scene, cam);
 
@@ -390,12 +426,15 @@ export function createQuorumView(host: ViewHost): MinigameView<QuorumState, Quor
       const nf = followers(s);
       const youLabel = nf > 0 ? `YOU +${nf}` : 'YOU';
       const yw = textWidth(youLabel) + 8;
-      const you = { x: Math.max(2, Math.min(STAGE_W - yw - 2, mp.x - (yw >> 1))), y: Math.max(YOU_MIN_Y, mp.y - 16), w: yw, h: 13 };
+      // Always on-screen inside the stage, below the HUD and the guide line.
+      const you = { x: Math.max(4, Math.min(STAGE_W - yw - 4, mp.x - (yw >> 1))), y: Math.min(STAGE_H - 16, Math.max(YOU_MIN_Y, mp.y - 16)), w: yw, h: 13 };
       const hitsYou = (x: number, y: number, w: number, h: number): boolean => x < you.x + you.w + 2 && x + w > you.x - 2 && y < you.y + you.h + 2 && y + h > you.y - 2;
 
       // Your line: one small dot in your colour over each follower's head.
       for (const d of s.dels) {
         if (d.st !== 'follow') continue;
+        // Drifting off: the dot blinks slowly (about once a second) before they sit down.
+        if (d.peel > 0 && Math.floor((d.peel / PEEL_TICKS) * 6) % 2 === 1) continue;
         dels[d.id]?.ch.anchor.getWorldPosition(anchorV);
         const p = toStage(anchorV);
         const dy = Math.max(YOU_MIN_Y - 6, p.y - 6);
@@ -459,7 +498,7 @@ export function createQuorumView(host: ViewHost): MinigameView<QuorumState, Quor
       chip(ctx, you.x, you.y, youLabel, { fill: PAL.you[1], hi: PAL.you[2], fg: INK });
     },
 
-    fx(name) {
+    fx(name, data) {
       const k = host.kit;
       // One small popup at a time, beside the doors on the side away from you (clear of the YOU tag).
       const pop = (text: string, tone: 'good' | 'info'): void => {
@@ -471,6 +510,9 @@ export function createQuorumView(host: ViewHost): MinigameView<QuorumState, Quor
       if (name === 'good') {
         pop('+1 OUT', 'good');
         k.haptic('light');
+      } else if (name === 'steward' && now - lastPopup >= 0.8) {
+        lastPopup = now;
+        k.popup(Number(data?.x ?? 90), Number(data?.y ?? 180) - 24, 'Back to seats', 'info');
       } else if (name === 'back' && !shownBack) {
         // Once per round: after that the returner's walk and "?" say it.
         shownBack = true;
@@ -481,6 +523,7 @@ export function createQuorumView(host: ViewHost): MinigameView<QuorumState, Quor
 
     dispose() {
       me.dispose();
+      for (const v of stewards) v.ch.dispose();
       for (const d of dels) d.ch.dispose();
       dels = [];
       for (const x of disposables) x.dispose();

@@ -3,13 +3,31 @@
  * A bot sees the state and returns this step's stick input.
  */
 import type { Bot } from '../../sim/minigame';
-import { DOOR_PT, followers, nearestFree, toGo, type QuorumInput, type QuorumState } from './sim';
+import { DOOR_PT, KEEP, STEWARD_BEAT, STEWARD_R, STEWARD_ROWS, followers, nearestFree, toGo, type QuorumInput, type QuorumState } from './sim';
 
 type B = Bot<QuorumState, QuorumInput>;
 
-const toward = (s: Readonly<QuorumState>, x: number, y: number, mag = 1, wobble = 0): QuorumInput[] => {
-  const dx = x - s.me.x + wobble;
-  const dy = y - s.me.y;
+/** Aim at (x, y), steering round the stewards' zones by `care` (0 = ignores them). */
+const toward = (s: Readonly<QuorumState>, x: number, y: number, mag = 1, wobble = 0, care = 0): QuorumInput[] => {
+  let dx = x - s.me.x + wobble;
+  let dy = y - s.me.y;
+  const l0 = Math.hypot(dx, dy) || 1;
+  dx /= l0;
+  dy /= l0;
+  if (care > 0 && followers(s) > 0) {
+    for (const w of s.stewards) {
+      // Where the steward will be in a moment; keep the line's path clear of it.
+      const wx = w.x + w.dir * 8;
+      const rx = s.me.x - wx;
+      const ry = s.me.y - w.y;
+      const r = Math.hypot(rx, ry) || 1;
+      const reach = STEWARD_R + 22;
+      if (r < reach) {
+        dx += (rx / r) * care * (reach - r) / 10;
+        dy += (ry / r) * care * (reach - r) / 10;
+      }
+    }
+  }
   const m = Math.hypot(dx, dy);
   return m < 0.001 ? [{ t: 'stick', x: 0, y: -mag, on: true }] : [{ t: 'stick', x: (dx / m) * mag, y: (dy / m) * mag, on: true }];
 };
@@ -18,15 +36,21 @@ const toward = (s: Readonly<QuorumState>, x: number, y: number, mag = 1, wobble 
 function goal(s: Readonly<QuorumState>): { id: number; x: number; y: number } | null {
   const n = followers(s);
   const free = nearestFree(s);
-  if (free && n < toGo(s)) return { id: free.id, x: free.x, y: free.y };
+  if (free && n < Math.min(KEEP, toGo(s))) return { id: free.id, x: free.x, y: free.y };
   if (n > 0) return { id: -1, x: DOOR_PT.x, y: DOOR_PT.y };
   return null;
 }
 
-/** The efficient route: full stick, re-aimed every step, greedy nearest, straight to the doors. */
+/** The efficient route: full stick, re-aimed every step, greedy nearest; to the doors up a side lane, clear of the stewards' beat. */
 export const optimal: B = (s) => {
   const g = goal(s);
-  return g ? toward(s, g.x, g.y) : [];
+  if (!g) return [];
+  if (g.id === -1 && s.me.y > STEWARD_ROWS[0] - STEWARD_R - 10) {
+    const lane = s.me.x < 90 ? STEWARD_BEAT.x0 - STEWARD_R - 16 : STEWARD_BEAT.x1 + STEWARD_R + 16;
+    if (Math.abs(s.me.x - lane) > 3) return toward(s, lane, s.me.y - 6, 1, 0, 4);
+    return toward(s, lane, STEWARD_ROWS[0] - STEWARD_R - 20, 1, 0, 4);
+  }
+  return toward(s, g.x, g.y, 1, 0, 4);
 };
 
 /**
@@ -50,7 +74,7 @@ export function makeHuman(): B {
     }
     if (tick < pauseUntil) return [];
     if (tick % 12 !== 0 && tick !== pauseUntil) return [];
-    return toward(s, g.x, g.y, 0.85, rng.range(-6, 6));
+    return toward(s, g.x, g.y, 0.85, rng.range(-6, 6), 1.5);
   };
 }
 export const human: B = makeHuman();

@@ -3,9 +3,12 @@
  *
  * One verb: steer (floating stick). Walk past delegates and they join your line (everyone can be
  * collected; the line trails your footsteps, conga style). Lead them to the lit main doors: when
- * you (or anyone in your line) reach the door zone, your line walks out, and counts at once. Six
- * must leave (net). From 16 s a leaver may wander back in (at most two, 10 s apart): they walk in
- * slowly, pause just inside with a "?" for 2 s, then sit; walk past to collect them again.
+ * you (or anyone in your line) reach the door zone, your line walks out, and counts at once. Eight
+ * must leave (net), so it takes two or three trips: anyone more than six places back (or the last
+ * in line while you stand about) drifts off after 3 s (their dot blinks first) and sits down, and
+ * two door stewards patrol across the aisle: walking your line through a steward's zone sends the
+ * last two back to their seats. From 12 s a leaver may wander back in (at most three, 8 s apart):
+ * they walk in slowly, pause just inside with a "?" for 2 s, then sit; walk past to collect them.
  * Exactly five in at the bell is "Schrodinger's quorum". Score = 100 per person led out (+10 a second left on a win): the HUD
  * shows exactly the score the result card gives.
  *
@@ -37,13 +40,13 @@ export const ROOM = {
 } as const;
 /** The lit door zone in front of the doors. */
 export const DOOR_ZONE = { x: ROOM.doorX - ROOM.doorHW - 4, y: ROOM.wallY - 20, w: (ROOM.doorHW + 4) * 2, h: 44 } as const;
-export const PLAYER_START = { x: 90, y: 200 };
+export const PLAYER_START = { x: 90, y: 140 };
 /** Delegates this close to you join your line (stage px). Shown as your ring. */
 export const FOLLOW_R = 26;
 export const PEOPLE = 10;
 /** No cap: everyone can join your line (no unexplained statues). */
 export const MAX_FOLLOWERS = PEOPLE;
-export const PLAYER_SPEED = 50; // px/s at full stick
+export const PLAYER_SPEED = 42; // px/s at full stick
 const FOLLOW_SPEED = 75; // px/s, catching up with the line
 /** Footstep distance between people in the line (conga spacing). */
 export const SPACING = 22;
@@ -53,9 +56,23 @@ const WALK_OUT = 60; // px/s, walking out through the doors
 export const WALL_PAD = 10;
 /** Half-width of the walkable doorway (inside the jambs). */
 export const DOOR_IN = ROOM.doorHW - 6;
-export const RETURN_FIRST = 16 * STEP_HZ;
-export const RETURN_EVERY = 10 * STEP_HZ;
-export const RETURN_MAX = 2;
+export const RETURN_FIRST = 12 * STEP_HZ;
+export const RETURN_EVERY = 8 * STEP_HZ;
+export const RETURN_MAX = 3;
+/** Followers further back than this many places drift off. */
+export const KEEP = 6;
+/** A drifting follower blinks this long, then sits down. */
+export const PEEL_TICKS = 3 * STEP_HZ;
+/** Standing about this long starts the last follower drifting. */
+export const DAWDLE = 3 * STEP_HZ;
+/** Someone sent back to a seat can't be collected again for this long. */
+const REJOIN_COOL = 2 * STEP_HZ;
+/** Door stewards: patrol rows, the half-width of their beat, speed, zone radius and rest after a catch. */
+export const STEWARD_ROWS = [172, 226] as const;
+export const STEWARD_BEAT = { x0: 58, x1: 122 } as const;
+const STEWARD_SPEED = 9;
+export const STEWARD_R = 12;
+const STEWARD_COOL = 4 * STEP_HZ;
 /** A returner walks in this slowly, then pauses (with a "?") this long before sitting. */
 const RETURN_SPEED = 16;
 export const RETURN_PAUSE = 2 * STEP_HZ;
@@ -66,13 +83,13 @@ export const POINTS_OUT = 100;
 /** Per person led out (net) when the room is still quorate at the bell: half a win's rate. */
 export const POINTS_LOSS = 50;
 /** How many must leave (net) to get the room under half. */
-export const NEEDED = 6;
+export const NEEDED = 8;
 const POINTS_SECOND = 10;
 /** Unanimous needs a win with this score or more; any other win is carried. */
 /** A win with at least this many seconds left is carried unanimously (three stars). */
-export const FAST_LEFT = 38;
+export const FAST_LEFT = 24;
 /** A lost round with at least this many led out (net) still gets one star. */
-export const AMENDED_NET = 3;
+export const AMENDED_NET = 4;
 
 const COPY = MINIGAMES.quorum;
 
@@ -96,6 +113,10 @@ export interface Delegate {
   st: 'in' | 'follow' | 'leaving' | 'out' | 'back';
   /** Ticks a returner has paused just inside. */
   pause: number;
+  /** Ticks a follower has been drifting off (0 = not). */
+  peel: number;
+  /** Tick until which they can't be collected (just sent back to a seat). */
+  cool: number;
   /** Place in your line (0 = right behind you). */
   slot: number;
   /** Tick of the last change of state. */
@@ -108,6 +129,10 @@ export interface QuorumState {
   phase: 'play' | 'done';
   won: boolean;
   me: { x: number; y: number; vx: number; vy: number; dir: number };
+  /** Door stewards patrolling across the aisle (dir +1 / -1; cool = tick until they can catch again). */
+  stewards: { x: number; y: number; dir: number; cool: number }[];
+  /** Ticks you have stood about with a line. */
+  still: number;
   /** Your recent footsteps (newest first, about 2 px apart): the line walks along them. */
   trail: { x: number; y: number }[];
   stick: { x: number; y: number; on: boolean };
@@ -132,7 +157,7 @@ export interface QuorumState {
 /** People still counted in the room (seated or in your line). */
 export const peopleIn = (s: Readonly<QuorumState>): number => s.dels.reduce((n, d) => n + (d.st === 'in' || d.st === 'follow' || d.st === 'back' ? 1 : 0), 0);
 /** Seated, sitting down or a returner: walk past to collect. */
-export const collectable = (d: Readonly<Delegate>): boolean => d.st === 'in' || d.st === 'back';
+export const collectable = (d: Readonly<Delegate>, tick = Infinity): boolean => (d.st === 'in' || d.st === 'back') && tick >= d.cool;
 export const followers = (s: Readonly<QuorumState>): number => s.dels.reduce((n, d) => n + (d.st === 'follow' ? 1 : 0), 0);
 export const quorate = (s: Readonly<QuorumState>): boolean => ledNet(s) < NEEDED;
 export const inDoorZone = (x: number, y: number): boolean =>
@@ -148,7 +173,7 @@ export function nearestFree(s: Readonly<QuorumState>): Delegate | null {
   let best: Delegate | null = null;
   let bestD = Infinity;
   for (const d of s.dels) {
-    if (!collectable(d)) continue;
+    if (!collectable(d, s.tick)) continue;
     const dd = Math.hypot(d.x - s.me.x, d.y - s.me.y);
     if (dd < bestD) {
       bestD = dd;
@@ -160,7 +185,7 @@ export function nearestFree(s: Readonly<QuorumState>): Delegate | null {
 
 /** Who to collect next, or null when it is time to head for the doors. */
 export function nextTarget(s: Readonly<QuorumState>): Delegate | null {
-  if (followers(s) >= Math.min(MAX_FOLLOWERS, toGo(s))) return null;
+  if (followers(s) >= Math.min(KEEP, toGo(s))) return null;
   return nearestFree(s);
 }
 
@@ -174,18 +199,18 @@ function moment(s: QuorumState, ctx: MinigameContext, slug: string): void {
 // ---------------------------------------------------------------- init
 
 const KINDS: readonly DelegateKind[] = ['unity', 'unity', 'left', 'left', 'salt', 'salt', 'grassroots', 'regional', 'observer', 'liberal'];
-/** Seats: spread out, two close to the doors for an easy start. */
+/** Seats: spread over the hall (clear of the stewards' rows), so one pass can't collect everyone. */
 const SEATS = [
-  { x: 72, y: 150 },
-  { x: 108, y: 150 },
-  { x: 30, y: 186 },
-  { x: 150, y: 186 },
-  { x: 44, y: 222 },
-  { x: 90, y: 238 },
-  { x: 136, y: 222 },
-  { x: 28, y: 258 },
-  { x: 90, y: 272 },
-  { x: 152, y: 258 },
+  { x: 24, y: 128 },
+  { x: 156, y: 128 },
+  { x: 28, y: 198 },
+  { x: 152, y: 198 },
+  { x: 90, y: 199 },
+  { x: 24, y: 256 },
+  { x: 66, y: 252 },
+  { x: 114, y: 252 },
+  { x: 156, y: 256 },
+  { x: 90, y: 276 },
 ];
 
 function init(ctx: MinigameContext): QuorumState {
@@ -193,9 +218,9 @@ function init(ctx: MinigameContext): QuorumState {
   const kinds = rng.shuffle(KINDS).map((k): DelegateKind => (k === ctx.faction ? 'delegate' : k));
   const dels: Delegate[] = kinds.map((kind, i) => {
     const seat = SEATS[i] as { x: number; y: number };
-    const x = seat.x + (i < 2 ? 0 : Math.round(rng.range(-5, 5)));
-    const y = seat.y + (i < 2 ? 0 : Math.round(rng.range(-4, 4)));
-    return { id: i, kind, x, y, vx: 0, vy: 0, hx: x, hy: y, st: 'in', slot: 0, at: 0, pause: 0 };
+    const x = seat.x + Math.round(rng.range(-4, 4));
+    const y = seat.y + Math.round(rng.range(-3, 3));
+    return { id: i, kind, x, y, vx: 0, vy: 0, hx: x, hy: y, st: 'in', slot: 0, at: 0, pause: 0, peel: 0, cool: 0 };
   });
   return {
     tick: 0,
@@ -204,6 +229,8 @@ function init(ctx: MinigameContext): QuorumState {
     won: false,
     me: { x: PLAYER_START.x, y: PLAYER_START.y, vx: 0, vy: 0, dir: Math.PI },
     trail: [{ x: PLAYER_START.x, y: PLAYER_START.y }],
+    stewards: STEWARD_ROWS.map((y, i) => ({ x: i === 0 ? STEWARD_BEAT.x0 + 10 : STEWARD_BEAT.x1 - 10, y, dir: i === 0 ? 1 : -1, cool: 0 })),
+    still: 0,
     stick: { x: 0, y: 0, on: false },
     started: false,
     lastProgress: 0,
@@ -300,17 +327,48 @@ function moveDelegates(s: QuorumState, ctx: MinigameContext): void {
   line.forEach((d, i) => (d.slot = i));
   // Anyone seated (or a returner) you walk past joins the back of your line.
   for (const d of s.dels) {
-    if (!collectable(d) || line.length >= MAX_FOLLOWERS) continue;
+    if (!collectable(d, s.tick) || line.length >= MAX_FOLLOWERS) continue;
     if (Math.hypot(d.x - me.x, d.y - me.y) < FOLLOW_R) {
       d.st = 'follow';
       d.slot = line.length;
       d.at = s.tick;
       d.pause = 0;
+      d.peel = 0;
       line.push(d);
       s.lastProgress = s.tick;
       ctx.fx('tap', { x: Math.round(d.x), y: Math.round(d.y) });
     }
   }
+  // Drifting off: anyone more than KEEP places back, or the last in line while you stand about.
+  const sendBack = (d: Delegate): void => {
+    d.st = 'in';
+    d.at = s.tick;
+    d.peel = 0;
+    d.cool = s.tick + REJOIN_COOL;
+  };
+  for (const d of line) {
+    const drifting = d.slot >= KEEP || (d.slot === line.length - 1 && s.still >= DAWDLE);
+    d.peel = drifting ? d.peel + 1 : 0;
+    if (d.peel >= PEEL_TICKS) {
+      sendBack(d);
+      ctx.fx('drift', { x: Math.round(d.x), y: Math.round(d.y) });
+    }
+  }
+  // Door stewards: your line in a steward's zone sends the last two back to their seats.
+  for (const w of s.stewards) {
+    w.x += w.dir * STEWARD_SPEED / STEP_HZ;
+    if (w.x > STEWARD_BEAT.x1) (w.x = STEWARD_BEAT.x1), (w.dir = -1);
+    if (w.x < STEWARD_BEAT.x0) (w.x = STEWARD_BEAT.x0), (w.dir = 1);
+    if (s.tick < w.cool) continue;
+    const cur = line.filter((d) => d.st === 'follow');
+    if (!cur.length) continue;
+    const hit = cur.some((d) => Math.hypot(d.x - w.x, d.y - w.y) < STEWARD_R) || Math.hypot(me.x - w.x, me.y - w.y) < STEWARD_R;
+    if (!hit) continue;
+    w.cool = s.tick + STEWARD_COOL;
+    for (const d of cur.slice(-2)) sendBack(d);
+    ctx.fx('steward', { x: Math.round(w.x), y: Math.round(w.y) });
+  }
+  for (let i = line.length - 1; i >= 0; i--) if ((line[i] as Delegate).st !== 'follow') line.splice(i, 1);
   // The line: each walks to their spot on your footsteps, SPACING apart (a conga, not a clump).
   for (const d of line) {
     const p = trailPoint(s, (d.slot + 1) * SPACING);
@@ -379,6 +437,7 @@ function step(s: QuorumState, inputs: readonly QuorumInput[], ctx: MinigameConte
   me.x = c.x;
   me.y = c.y;
   if (Math.hypot(me.vx, me.vy) > 4) me.dir = Math.atan2(me.vx, me.vy);
+  s.still = Math.hypot(me.vx, me.vy) > 8 ? 0 : s.still + 1;
   const last = s.trail[0];
   if (!last || Math.hypot(me.x - last.x, me.y - last.y) >= 2) {
     s.trail.unshift({ x: me.x, y: me.y });
@@ -429,13 +488,22 @@ function hud(s: Readonly<QuorumState>): HudState {
 
 const pick = <T>(a: readonly T[], r: number): T => a[Math.min(a.length - 1, Math.floor(r * a.length))] as T;
 
+/** Quips by outcome: only things the round showed. */
+const QUIPS = {
+  fast: ['Out before the Chair found the bell.', 'Quorum broken in record time.'],
+  win: ['Quorum broken. The Chair adjourns.', 'The Chair counts again. Still short.', 'Not enough left to vote. Adjourned.'],
+  half: ['Exactly half. The Chair checks the rules.'],
+  none: ['Nobody followed you out.'],
+  back: ['Too many wandered back in.', 'They came back for the air-con.'],
+  short: ['Still quorate at the bell.', 'Close. The motion goes ahead.'],
+} as const;
+
 function quipFor(s: Readonly<QuorumState>): string {
-  const L = COPY.lose;
-  if (s.won) return pick([COPY.win[0], COPY.win[3], COPY.win[4], COPY.win[6], COPY.win[7]] as string[], s.quipPick);
-  if (s.schrodinger) return pick([L[0], L[4]] as string[], s.quipPick);
-  if (s.exits === 0) return L[5] as string;
-  if (s.returns > 0) return pick([L[1], L[6]] as string[], s.quipPick);
-  return pick([L[3], L[7]] as string[], s.quipPick);
+  if (s.won) return pick(ticksLeft(s) >= FAST_LEFT * STEP_HZ ? QUIPS.fast : QUIPS.win, s.quipPick);
+  if (s.schrodinger) return QUIPS.half[0];
+  if (s.exits === 0) return QUIPS.none[0];
+  if (s.returns > 0 && s.exits >= NEEDED) return pick(QUIPS.back, s.quipPick);
+  return pick(QUIPS.short, s.quipPick);
 }
 
 function gradeOf(s: Readonly<QuorumState>): Grade {
@@ -444,17 +512,28 @@ function gradeOf(s: Readonly<QuorumState>): Grade {
   return 'lapsed';
 }
 
+/** What the next star needs, in a few words (null at three stars). */
+export function nextStar(s: Readonly<QuorumState>): string | null {
+  const g = gradeOf(s);
+  if (g === 'unanimous') return null;
+  if (g === 'carried') return `${FAST_LEFT} s left`;
+  if (g === 'amended') return `all ${NEEDED} out`;
+  return `${AMENDED_NET} out`;
+}
+
 function result(s: Readonly<QuorumState>): MinigameResult {
   const secs = Math.floor(ticksLeft(s) / STEP_HZ);
+  const next = nextStar(s);
   return {
     score: s.score,
     grade: gradeOf(s),
-    ...(s.schrodinger && !s.won ? { gradeLabel: COPY.jokeGrade as string } : {}),
+    // Breaking quorum IS the win: say so plainly.
+    ...(s.won ? { gradeLabel: 'Quorum broken' } : s.schrodinger ? { gradeLabel: COPY.jokeGrade as string } : {}),
     quip: quipFor(s),
-    ...(s.won ? { headline: COPY.flavour[s.faction] } : {}),
     stats: [
       { label: 'Led out', value: `${Math.max(0, ledNet(s))} / ${NEEDED}` },
       s.won ? { label: 'Time left', value: `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')}` } : { label: 'Came back', value: String(s.returns) },
+      ...(next ? [{ label: 'Next star', value: next }] : []),
     ],
     moments: [...s.moments],
   };

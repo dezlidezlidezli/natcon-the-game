@@ -3,7 +3,7 @@ import { contractProblems, runHeadless } from '../../sim/headless';
 import { FACTION_IDS } from '../../sim/ids';
 import { BIZCOMM_TITLE_POOL } from '../../data/content/minigames';
 import { createRng } from '../../sim/rng';
-import { BIN, BRISK_LEFT_SECONDS, MIN_GAP_SECONDS, TWO_FROM, bizcommSim, timeLeftTicks } from './sim';
+import { BIN, BRISK_LEFT_SECONDS, THREE_FROM, TWO_FROM, hitRect, bizcommSim, timeLeftTicks } from './sim';
 import { bots } from './bots';
 import { meta } from './meta';
 
@@ -26,7 +26,7 @@ describe('bizcomm sim', () => {
       expect(['unanimous', 'carried'], `seed ${seed} score ${run.result.score}`).toContain(run.result.grade);
       expect(run.state.slips).toBe(0);
       expect(run.state.over).toBe('clear');
-      expect(run.seconds).toBeGreaterThanOrEqual(25);
+      expect(run.seconds).toBeGreaterThanOrEqual(10);
       expect(run.seconds).toBeLessThanOrEqual(48);
       expect(run.result.moments).toContain('bizcomm:tore-motion');
     }
@@ -61,7 +61,7 @@ describe('bizcomm sim', () => {
           bot: (s, rng, tick) => {
             if (s.start >= 0 && !s.finished && s.nextSpawn < s.spawns.length && s.sheets.length === 0) empty++;
             else empty = 0;
-            expect(empty, `seed ${seed}`).toBeLessThanOrEqual(MIN_GAP_SECONDS * 60 + 1);
+            expect(empty, `seed ${seed}`).toBeLessThanOrEqual(2 * 60);
             return bot(s, rng, tick);
           },
         });
@@ -69,12 +69,50 @@ describe('bizcomm sim', () => {
     }
   });
 
-  it('the clock is hidden until the first sheet is in play, then starts', () => {
+  it('the clock runs from Play and the first sheet is draggable at once; the next follows within 1 s of the first bin', () => {
     const ctx = { seed: 2, faction: 'left' as const, extraTime: false, rng: createRng(2), fx: () => {} };
     const s = bizcommSim.init(ctx);
-    expect(bizcommSim.hud(s).timeLeft).toBeNull();
-    for (let i = 0; i < 20 * 60 && s.start < 0; i++) bizcommSim.step(s, [], ctx);
     expect(bizcommSim.hud(s).timeLeft).toBe(60);
+    const sh = s.sheets[0]!;
+    bizcommSim.step(s, [{ t: 'down', x: sh.x, y: sh.y }], ctx);
+    expect(s.held).not.toBeNull();
+    bizcommSim.step(s, [{ t: 'up', x: BIN.x + 30, y: BIN.y + 20 }], ctx);
+    expect(s.binned).toBe(1);
+    let n = 0;
+    while (s.sheets.length === 0 && n < 120) {
+      bizcommSim.step(s, [], ctx);
+      n++;
+    }
+    expect(n).toBeLessThanOrEqual(60);
+    expect(bizcommSim.hud(s).timeLeft).toBeLessThan(60);
+  });
+
+  it('hit areas: at least 56 px plus a 10 px margin; sheets hold still under a finger; grabbable on the first frame', () => {
+    const ctx = { seed: 5, faction: 'left' as const, extraTime: false, rng: createRng(5), fx: () => {} };
+    const s = bizcommSim.init(ctx);
+    const r = hitRect(s.sheets[0]!);
+    expect(Math.min(r.w, r.h)).toBeGreaterThanOrEqual(56 + 20);
+    // Press inside the margin (not on the sheet) while the Chair looks: no grab, but the belt pauses.
+    for (let i = 0; i < 4 * 60; i++) bizcommSim.step(s, [], ctx);
+    const sh = s.sheets[0]!;
+    const y0 = sh.y;
+    bizcommSim.step(s, [{ t: 'down', x: sh.x + sh.w / 2 + 8, y: sh.y }], ctx);
+    for (let i = 0; i < 30; i++) bizcommSim.step(s, [], ctx);
+    if (!s.held) expect(sh.y).toBe(y0);
+    bizcommSim.step(s, [{ t: 'up', x: sh.x, y: sh.y }], ctx);
+    // A freshly spawned sheet can be grabbed on the tick it appears.
+    let seenNew = false;
+    for (let i = 0; i < 20 * 60 && !seenNew; i++) {
+      const before = s.nextId;
+      bizcommSim.step(s, [], ctx);
+      if (s.nextId !== before && s.chair !== 'look') {
+        const fresh = s.sheets[s.sheets.length - 1]!;
+        bizcommSim.step(s, [{ t: 'down', x: fresh.x, y: fresh.y + fresh.h / 2 + 8 }], ctx);
+        expect(s.held?.id).toBe(fresh.id);
+        seenNew = true;
+      }
+    }
+    expect(seenNew).toBe(true);
   });
 
   it('grabbing while the Chair looks (after the warm-up) is always a slip and says so', () => {
@@ -106,24 +144,6 @@ describe('bizcomm sim', () => {
     }
   });
 
-  it('the clock waits for the guided first sheet (up to 8 s)', () => {
-    let checked = false;
-    runHeadless(bizcommSim, {
-      seed: 2,
-      bot: (s, _rng, tick) => {
-        if (tick === 5 * 60) {
-          checked = true;
-          expect(s.start).toBe(-1);
-          expect(s.sheets).toHaveLength(1);
-          expect(s.sheets[0]!.y).toBe(s.sheets[0]!.slotY);
-          expect(bizcommSim.hud(s).timeLeft).toBeNull();
-        }
-        return [];
-      },
-    });
-    expect(checked).toBe(true);
-  });
-
   it('three slips end the round with a matching headline', () => {
     for (let seed = 1; seed <= 8; seed++) {
       const f = runHeadless(bizcommSim, { seed, bot: bots.fail });
@@ -144,7 +164,7 @@ describe('bizcomm sim', () => {
     const run = runHeadless(bizcommSim, { seed: 3, bot: bots.fail, maxSeconds: 180 });
     const firstSeen = run.fx.find(([, n]) => n === 'seen');
     expect(firstSeen).toBeDefined();
-    expect(firstSeen![0] - 8 * 60).toBeGreaterThanOrEqual(8 * 60 - 1);
+    expect(firstSeen![0]).toBeGreaterThanOrEqual(8 * 60 - 1);
     expect(run.state.seen + run.state.waits).toBeGreaterThan(0);
   });
 
@@ -154,20 +174,20 @@ describe('bizcomm sim', () => {
     expect(b.seconds / a.seconds).toBeCloseTo(1.5, 1);
   });
 
-  it('one sheet at a time for the first two thirds, two on the belt in the last third, never overlapping', () => {
+  it('one sheet at a time to start, two on the belt from sheet 5, three from sheet 10, never overlapping', () => {
     for (const bot of [bots.idle, bots.win, bots.chaos]) {
       let two = false;
       runHeadless(bizcommSim, {
         seed: 4,
         bot: (s, rng, tick) => {
           const lane = s.sheets.filter((x) => !x.held).sort((a, b) => a.y - b.y);
-          expect(s.sheets.length).toBeLessThanOrEqual(s.nextSpawn + 1 <= TWO_FROM ? 1 : 2);
-          if (s.sheets.length === 2) two = true;
+          expect(s.sheets.length).toBeLessThanOrEqual(s.nextSpawn + 1 < TWO_FROM ? 1 : s.nextSpawn + 1 < THREE_FROM ? 2 : 3);
+          if (s.sheets.length >= 2) two = true;
           for (let i = 1; i < lane.length; i++) expect(lane[i]!.y - lane[i - 1]!.y).toBeGreaterThanOrEqual(lane[i]!.h);
           return bot(s, rng, tick);
         },
       });
-      if (bot === bots.win) expect(two).toBe(true);
+      if (bot === bots.idle) expect(two).toBe(true);
     }
   });
 

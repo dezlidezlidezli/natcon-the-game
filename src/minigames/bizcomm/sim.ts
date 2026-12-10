@@ -2,11 +2,12 @@
  * M2 Business committee: the pure sim (clarity pass).
  *
  * One verb: drag the red sheets into the BIN. Stop when the Chair looks up.
- * The round opens with one red sheet sitting still and a ghost hand (binned, or 8 s); then a guided
- * look-up: the Chair looks up once while a sheet waits ("Hands off", no penalty); then the clock starts
- * (the HUD hides the clock until then). Sheets then come up one lane toward the Chair, never
- * overlapping: the next one arrives 0.5 s after the belt empties (at most one per 2 s), and in the last third two ride the
- * belt at once (an empty belt refills with a pair), so there is always a sheet within reach.
+ * The clock runs from Play. The first red sheet sits still for 2.5 s with a ghost hand, then the
+ * belt moves. Sheets come up one lane toward the Chair, never overlapping: the next arrives 0.5 s
+ * after the belt empties; from sheet 5 two ride the belt, from sheet 10 three (each 1 s after the
+ * last, once there is room). Grab areas are at least 56 px plus a 10 px margin, and the belt holds
+ * still while a finger is down within that margin. (The old guided look-up is gone: the first
+ * look-up falls in the 8 s warm-up, where a grab just says "Wait!".)
  * The Chair reads (head down, safe), lifts its head for 1 s (the tell, still safe), then looks
  * at the room for ~2.5 s. Dragging while it looks always answers: in the 8 s warm-up the sheet
  * just goes back ("Wait!", free); after that it is always one slip ("Seen!") and the sheet goes back.
@@ -152,22 +153,20 @@ export const NO_LOSS_SECONDS = 20;
 export const LESSON_LOOK_SECONDS = 2.5;
 export const RED_SHEETS = 14;
 /** From this many sheets dealt, two may ride the belt at once (the last third). */
-export const TWO_FROM = 9;
+export const TWO_FROM = 5;
+/** From this sheet on, three may ride the belt at once. */
+export const THREE_FROM = 10;
 /** The next sheet arrives this long after the belt empties. */
 export const EMPTY_GAP_SECONDS = 0.5;
-/** Sheets never arrive closer than this (one at a time), so a brisk round still takes ~30 s. */
-export const MIN_GAP_SECONDS = 2.0;
-/** A pair arrives only with at least this much of the Chair's read left. */
-export const PAIR_READ_SECONDS = 2.2;
-/** In the last third a second sheet follows the first after about this long. */
-export const PAIR_GAP_SECONDS = 1.6;
+/** A sheet joining others on the belt follows the last one by about this long. */
+export const FOLLOW_GAP_SECONDS = 1.0;
 const BIN_POINTS = 20;
 /** [amended, carried, unanimous]: 6, 11 and all 14 red sheets binned. */
 export const GRADES: readonly [number, number, number] = [120, 220, 280];
 /** Most slips allowed for three stars. */
 export const TOP_MAX_SLIPS = 0;
 /** Three stars also need this much clock left (clean AND brisk; a leisurely perfect round is two). */
-export const BRISK_LEFT_SECONDS = 26;
+export const BRISK_LEFT_SECONDS = 30;
 
 /** Stars: 1 for 6+ binned, 2 for 11+, 3 for all 14 with no slips and BRISK_LEFT_SECONDS left; a round ended by slips keeps at most 1. */
 export function gradeOf(s: Readonly<BizcommState>): Grade {
@@ -192,8 +191,16 @@ export function dropZone(x: number, y: number): 'bin' | 'back' {
 const sec = (s: { k: number }, n: number): number => Math.round(n * s.k * STEP_HZ);
 /** px per tick: 7 s from spawn to the Chair for the first 15 s, then 6 s. */
 const speed = (s: BizcommState): number => (SPAWN_Y - END_Y) / ((clockTicks(s) < sec(s, 15) ? 7 : 6) * STEP_HZ * s.k);
-/** Grab pad around a sheet (60x36 grows to 84x60). */
-export const GRAB_PAD = 12;
+/** Grab area: the sheet grown to at least HIT_MIN square, plus a GRAB_PAD forgiveness margin (80x76). */
+export const HIT_MIN = 56;
+export const GRAB_PAD = 10;
+export const hitRect = (sh: Sheet): Rect => {
+  const w = Math.max(HIT_MIN, sh.w) + GRAB_PAD * 2;
+  const h = Math.max(HIT_MIN, sh.h) + GRAB_PAD * 2;
+  return { x: sh.x - w / 2, y: sh.y - h / 2, w, h };
+};
+/** The first sheet holds still this long at the start (unless binned sooner). */
+export const FIRST_STILL_SECONDS = 2.5;
 /** Sheets pause while a finger is down this close to one (and holding nothing). */
 export const PAUSE_R = 40;
 
@@ -212,7 +219,9 @@ export const inWarmup = (s: Readonly<BizcommState>): boolean => clockTicks(s) < 
 /** Safe to drag: the Chair's head is down (the 0.7 s tell still counts as safe). */
 export const safe = (s: Readonly<BizcommState>): boolean => s.chair !== 'look';
 /** Most sheets allowed on the table right now. */
-export const maxOnTable = (s: Readonly<BizcommState>): number => (!inIntro(s) && 1 + s.nextSpawn >= TWO_FROM ? 2 : 1);
+export const maxOnTable = (s: Readonly<BizcommState>): number => (1 + s.nextSpawn >= THREE_FROM - 1 ? 3 : 1 + s.nextSpawn >= TWO_FROM - 1 ? 2 : 1);
+/** Gap kept between sheets in the lane (px). */
+export const LANE_GAP = 4;
 
 function moment(s: BizcommState, ctx: MinigameContext, slug: string): void {
   const key = `bizcomm:${slug}` as MomentKey;
@@ -227,7 +236,7 @@ function moment(s: BizcommState, ctx: MinigameContext, slug: string): void {
 function buildSpawns(ctx: MinigameContext): Spawn[] {
   const rng = ctx.rng.fork('spawns');
   const out: Spawn[] = [];
-  for (let i = 0; i < RED_SHEETS - 1; i++) out.push({ at: rng.range(PAIR_GAP_SECONDS - 0.2, PAIR_GAP_SECONDS + 0.2), kind: 'theirs' });
+  for (let i = 0; i < RED_SHEETS - 1; i++) out.push({ at: rng.range(FOLLOW_GAP_SECONDS - 0.2, FOLLOW_GAP_SECONDS + 0.2), kind: 'theirs' });
   return out;
 }
 
@@ -240,7 +249,8 @@ export const bizcommSim: MinigameSim<BizcommState, BizcommInput> = {
     const titles = ctx.rng.fork('titles').shuffle(pool);
     const s: BizcommState = {
       tick: 0,
-      start: -1,
+      // The clock runs from Play: the first sheet is draggable at once (no held intro).
+      start: 0,
       lesson: false,
       lastSpawn: 0,
       emptySince: -1,
@@ -259,7 +269,8 @@ export const bizcommSim: MinigameSim<BizcommState, BizcommInput> = {
       titles,
       titleIdx: 0,
       chair: 'read',
-      chairTicks: 0,
+      // First look-up lands inside the warm-up (free "Wait!"), as startClock used to set.
+      chairTicks: Math.round(5 * k * STEP_HZ),
       score: 0,
       binned: 0,
       totalTheirs: RED_SHEETS,
@@ -302,9 +313,12 @@ export const bizcommSim: MinigameSim<BizcommState, BizcommInput> = {
         seenSlip(s, sh, ctx);
       }
     }
-    const pause = s.ptr.down && !s.held && s.sheets.some((sh) => Math.hypot(sh.x - s.ptr.x, sh.y - s.ptr.y) < PAUSE_R);
+    // Sheets hold still while a finger is down on (or within the margin of) one.
+    const pause = s.ptr.down && !s.held && s.sheets.some((sh) => inRect(hitRect(sh), s.ptr.x, s.ptr.y));
     for (const sh of s.sheets) {
       if (pause) continue;
+      // The first sheet waits a moment where it starts (the opening demo shows it).
+      if (sh.id === 1 && clockTicks(s) < sec(s, FIRST_STILL_SECONDS)) continue;
       sh.slotY -= speed(s);
       if (sh.held) {
         sh.slotY = Math.max(END_Y + 1, sh.slotY);
@@ -438,7 +452,10 @@ function startClock(s: BizcommState): void {
   s.chairTicks = sec(s, 5); // first look-up (6-8.8 s) is mostly in the warm-up
 }
 
-/** The next sheet: 0.5 s after the belt empties; in the last third a second one follows the first. */
+/**
+ * The next sheet: 0.5 s after the belt empties; while fewer than the belt's target (1, then 2 from
+ * sheet 5, 3 from sheet 10) are on it, the next follows 1 s after the last, once the lane has room.
+ */
 function spawn(s: BizcommState): void {
   const c = clockTicks(s);
   if (s.sheets.length === 0) {
@@ -447,19 +464,12 @@ function spawn(s: BizcommState): void {
   if (s.nextSpawn >= s.spawns.length) return;
   const sp = s.spawns[s.nextSpawn] as Spawn;
   if (s.sheets.length >= maxOnTable(s)) return;
-  if (s.sheets.some((x) => x.slotY > SPAWN_Y - SHEET.h - 10)) return;
-  const emptyLong = s.sheets.length === 0 && c - s.emptySince >= sec(s, EMPTY_GAP_SECONDS) && c - s.lastSpawn >= sec(s, MIN_GAP_SECONDS);
-  const pair = s.sheets.length > 0 && c - s.lastSpawn >= sp.at;
-  if (!emptyLong && !pair) return;
+  if (s.sheets.some((x) => x.slotY > SPAWN_Y - SHEET.h - LANE_GAP)) return;
+  const ok = s.sheets.length === 0 ? c - s.emptySince >= sec(s, EMPTY_GAP_SECONDS) : c - s.lastSpawn >= sp.at;
+  if (!ok) return;
   s.nextSpawn++;
   s.lastSpawn = c;
   s.emptySince = -1;
-  // Last third: an empty belt refills with a pair (one a sheet-length ahead), two on the belt at once.
-  // Only while the Chair has a good while of reading left, so both can be binned.
-  if (emptyLong && maxOnTable(s) >= 2 && s.nextSpawn < s.spawns.length && s.chair === 'read' && s.chairTicks >= sec(s, PAIR_READ_SECONDS)) {
-    addSheet(s, sp.kind, SPAWN_Y - SHEET.h - 10);
-    s.nextSpawn++;
-  }
   addSheet(s, sp.kind, SPAWN_Y);
 }
 
@@ -532,7 +542,7 @@ function topSheetAt(s: Readonly<BizcommState>, x: number, y: number): Sheet | nu
   let best: Sheet | null = null;
   let bd = Infinity;
   for (const sh of s.sheets) {
-    if (sh.held || !inRect(sheetRect(sh), x, y, GRAB_PAD)) continue;
+    if (sh.held || !inRect(hitRect(sh), x, y)) continue;
     const d = Math.hypot(sh.x - x, sh.y - y);
     if (d < bd) {
       bd = d;
