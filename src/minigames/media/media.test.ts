@@ -95,6 +95,51 @@ describe('media sim', () => {
     expect(careful[3]!).toBeLessThanOrEqual(8);
   }, 60000);
 
+  it('every cone that can block the whole path leaves a crossing window of at least 1.5 s', () => {
+    // play-test: cones sat across the narrow path with only ~0.5 s gaps
+    const longest = (xs: number[]): number => Math.min(...xs);
+    for (let seed = 1; seed <= 25; seed++) {
+      const ctx = createContext(seed, 'unity');
+      const s = mediaSim.init(ctx);
+      const open = s.reporters.map(() => ({ run: 0, gaps: [] as number[], seenBlock: false }));
+      for (let t = 0; t < 30 * STEP_HZ; t++) {
+        s.x = 0;
+        s.z = 1.5; // behind everyone: the reporters just cycle
+        mediaSim.step(s, [], ctx);
+        s.reporters.forEach((r, i) => {
+          // blocked: some row of the path, within the cone's reach, is seen across its whole width
+          let blocked = false;
+          for (let z = r.z - CONE_RANGE; z <= r.z + CONE_RANGE && !blocked; z += 0.5) {
+            let any = false;
+            let free = false;
+            for (let x = -4.2; x <= 4.2 && !free; x += 0.2) {
+              if (!walkable(x, z) || Math.hypot(x - r.x, z - r.z) < 1) continue;
+              any = true;
+              free = !canSee({ ...s, x, z } as MediaState, r);
+            }
+            blocked = any && !free;
+          }
+          const w = open[i]!;
+          if (!blocked) w.run++;
+          else {
+            if (w.seenBlock && w.run > 0) w.gaps.push(w.run / STEP_HZ);
+            w.seenBlock = true;
+            w.run = 0;
+          }
+        });
+      }
+      for (const w of open) if (w.gaps.length) expect(longest(w.gaps), `seed ${seed}`).toBeGreaterThanOrEqual(1.5);
+    }
+  }, 60000);
+
+  it('a patient, perfect walker is never forced into a sighting (100 seeds)', () => {
+    for (let seed = 1; seed <= 100; seed++) {
+      const run = runHeadless(mediaSim, { seed, bot: bots.win });
+      expect(run.state.spots, `seed ${seed}`).toBe(0);
+      expect(run.state.phase, `seed ${seed}`).toBe('won');
+    }
+  }, 120000);
+
   it('the third sighting is the front page: the round ends there, with a labelled headline', () => {
     const run = runHeadless(mediaSim, { seed: 1, bot: bots.fail });
     expect(run.state.spots).toBe(FRONT_PAGE_AT);
@@ -263,12 +308,12 @@ describe('media sim', () => {
     expect(seen.has('quoted') || seen.has('glimpsed')).toBe(true);
   });
 
-  it('the card reports walk time (the clock chip shows only for the last 10 s)', () => {
+  it('the card reports walk time; the clock shows from the start (play-test: it only appeared at the end)', () => {
     const run = runHeadless(mediaSim, { seed: 2, bot: bots.win });
     expect(run.result.stats?.map((x) => x.label)).toEqual(['Walk time', 'Times spotted', 'Next star']);
     const ctx = createContext(2, 'unity');
     const s = mediaSim.init(ctx);
-    expect(mediaSim.hud(s).timeLeft).toBeNull();
+    expect(mediaSim.hud(s).timeLeft).toBeCloseTo(ROUND_SECONDS, 0);
     while (ticksLeft(s) > 9 * 60) mediaSim.step(s, [], ctx);
     expect(mediaSim.hud(s).timeLeft).not.toBeNull();
   });

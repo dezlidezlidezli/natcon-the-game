@@ -4,6 +4,7 @@
  * Reads state; never mutates it; rebuildable any time.
  */
 import * as THREE from 'three';
+import { STAGE_W } from '../../sim/minigame';
 import {
   INK, PAL, drawSprite, drawText, fill, panel, sprite, textWidth,
   type Ctx, type MinigameView, type ViewHost,
@@ -56,7 +57,6 @@ const HAND = sprite(
   ],
   { o: INK, W: PAL.paper },
 );
-const MINI_CUP = sprite(['oooooooo', 'orrrrrro', 'owwwwwwo', 'orrrrrro', '.orrrro.', '.orrrro.', '..oooo..'], { o: INK, r: PAL.ui.cupRed, w: PAL.paper });
 
 // ---------------------------------------------------------------- 3D scene
 
@@ -211,6 +211,25 @@ function buildScene(host: ViewHost): Scene3D {
   return { scene, camera, me, queue, tubTop, props, owned };
 }
 
+/**
+ * Frame the 3D room to the STAGE, not the screen, so the 2D cup and jug sit on the same patch of
+ * table at every size (play-test: at 320 x 568 a small cup floated over a lot of empty table). The
+ * room is laid out for a 390 x 844 screen whose stage is 360 x 576 css px at (14, 156); elsewhere
+ * that same view is scaled to the stage and centred on it.
+ */
+const REF = { w: 390, h: 844, sx: 14, sy: 156, sh: 576 };
+function frameCamera(cam: THREE.PerspectiveCamera, f: ReturnType<ViewHost['frame']>): void {
+  const k = (f.stage.h * f.ui.css) / REF.sh;
+  const stX = f.stage.x * f.ui.css;
+  const stY = f.stage.y * f.ui.css;
+  const fh = REF.h * k;
+  const fw = (fh * f.cssW) / f.cssH;
+  const cx = stX + (REF.w / 2 - REF.sx) * k;
+  cam.aspect = f.cssW / f.cssH;
+  cam.setViewOffset(fw, fh, fw / 2 - cx, REF.sy * k - stY, f.cssW, f.cssH);
+  cam.updateProjectionMatrix();
+}
+
 // ---------------------------------------------------------------- 2D painters
 
 /** The big plastic jug; tipped toward the cup while pouring (sheared rows, no rotation). */
@@ -334,15 +353,18 @@ export function createPunchView(host: ViewHost): MinigameView<PunchState, PunchI
    *  spilled; the cup you are on has a white ring. So both progress and "that was the last cup"
    *  read at a glance (play-test: "0/6" read as "pour six good cups"). */
   function counter(ctx: Ctx, s: PunchState): void {
+    // a word, not a cup icon, before the pips: the icon read as a seventh pip (play-test)
     const PIP = 8;
     const GAP = 3;
-    const w = 24 + CUPS * PIP + (CUPS - 1) * GAP + 6;
+    const lbl = 'Cups';
+    const lw = textWidth(lbl);
+    const w = 6 + lw + 6 + CUPS * PIP + (CUPS - 1) * GAP + 6;
     const x = 176 - w;
     blocks.push({ x, y: 19, w, h: 24 });
     panel(ctx, { x, y: 19, w, h: 24 }, PAL.ui.chip, { hi: PAL.ui.chipHi });
-    drawSprite(ctx, MINI_CUP, x + 5, 24, { scale: 2 });
+    drawText(ctx, lbl, x + 6, 28, PAL.paper);
     for (let i = 0; i < CUPS; i++) {
-      const px = x + 24 + i * (PIP + GAP);
+      const px = x + 6 + lw + 6 + i * (PIP + GAP);
       const py = 27;
       const o = s.outcomes[i];
       const current = !o && i === s.served;
@@ -478,23 +500,24 @@ export function createPunchView(host: ViewHost): MinigameView<PunchState, PunchI
     }
   }
 
-  /** One big plain verdict at the cup, one at a time. */
+  /** One plain verdict at the cup, one at a time: a single row on the table between the bowl and
+   *  the cup's rim, so it never covers the queue or the YOU tag (play-test). The verdict word is
+   *  big; the hint, if any, follows it small on the same row. */
   function verdictChip(ctx: Ctx, s: PunchState): void {
     if (!verdictOn(s) || !s.verdict) return;
     const v = VERDICT[s.verdict];
-    // up on the back wall, under the counter: clear of the punch bowl, the queue and the cup
-    // (play-test: it sat over the bowl and a delegate); one or two big lines on a dark chip
-    const lines = v.text.split('|');
-    const w = Math.max(...lines.map((l) => textWidth(l))) * 2 + 14;
-    const h = lines.length * 18 + 4;
-    // (on the last cup the "Last cup" tag sits top right: the chip moves left of it)
-    const x = Math.max(2, 90 - (w >> 1) - (isLastCup(s) || s.served >= CUPS - 1 ? 20 : 0));
-    const y = 49;
+    const [main, hint] = v.text.split('|') as [string, string | undefined];
+    const mw = textWidth(main) * 2;
+    const hw = hint ? textWidth(hint) + 6 : 0;
+    const w = mw + hw + 12;
+    const h = 19;
+    const x = Math.max(2, Math.min(STAGE_W - 2 - w, CX - (w >> 1)));
+    const y = BRIM_Y - 6 - h - 1;
     blocks.push({ x, y, w, h });
     panel(ctx, { x, y, w, h }, PAL.ui.chip, { hi: PAL.ui.chipHi, shadow: true });
-    lines.forEach((l, i) => {
-      drawText(ctx, l, x + (w >> 1) - textWidth(l), y + 4 + i * 18, v.good ? PAL.flyer[4] : PAL.marker[2], { scale: 2 });
-    });
+    const c = v.good ? PAL.flyer[4] : PAL.marker[2];
+    drawText(ctx, main, x + 6, y + 3, c, { scale: 2 });
+    if (hint) drawText(ctx, hint, x + 6 + mw + 6, y + 8, PAL.paper);
   }
 
   /** The pinned one-line guide: always on, top of the stage, with a picture of the line. */
@@ -530,10 +553,8 @@ export function createPunchView(host: ViewHost): MinigameView<PunchState, PunchI
   }
 
   function update3d(s: PunchState, t: number): void {
-    const f = host.frame();
     const cam = s3.camera;
-    cam.aspect = f.cssW / f.cssH;
-    cam.updateProjectionMatrix();
+    frameCamera(cam, host.frame());
     s3.me.pose = 'idle';
     s3.me.update(0, 0); // still: no arm-waving while pouring
     if (s.goodCups !== lastGood) {

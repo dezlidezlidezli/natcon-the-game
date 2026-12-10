@@ -379,7 +379,11 @@ export function createEnblocView(host: ViewHost): MinigameView<EnblocState, Enbl
       for (let i = pending.length - 1; i >= 0; i--) {
         const p = pending[i]!;
         if (t < p.at) continue;
-        host.kit.popup(p.x, p.y, p.text, 'good');
+        // on the far side from where the bundle flew (and from where it was dropped), so the
+        // next card dragged up to the Chair never sits under the rising text (play-test)
+        const ev = s.last;
+        const right = ev && ev.kind === 'pass' ? ev.x + SHEET_W / 2 >= STAGE_W / 2 : p.x >= STAGE_W / 2;
+        host.kit.popup(right ? 38 : STAGE_W - 38, p.y, p.text, 'good');
         pending.splice(i, 1);
       }
       draw3D(s, t);
@@ -394,7 +398,6 @@ export function createEnblocView(host: ViewHost): MinigameView<EnblocState, Enbl
       const move = !held && !s.finished && s.piles.length ? bestMove(s) : null;
       const settled = s.piles.every((p) => tk - p.landTick >= 10);
       const stuck = s.firstDone && tk - s.lastGoodTick > 6 * STEP_HZ;
-      guideLine(ctx, s);
       drawChair(ctx, hover?.kind === 'chair', !!held);
       drawDebate(ctx, s, hover?.kind === 'debate', t);
       drawStack(ctx, s);
@@ -425,6 +428,9 @@ export function createEnblocView(host: ViewHost): MinigameView<EnblocState, Enbl
         drawPile(ctx, ev.sheets, -SHEET_W / 2, -SHEET_H / 2, 0);
         ctx.restore();
       }
+      // The guide line last of the fixed labels: a bundle flying to the Chair passes under it
+      // (play-test: the hint was briefly covered).
+      guideLine(ctx, s);
       if (move && settled && (!s.firstDone || stuck)) {
         const from = pileById(s, move.from);
         if (from) {

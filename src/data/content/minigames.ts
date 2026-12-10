@@ -586,7 +586,7 @@ export const MINIGAMES = {
     doorSign: 'STUDENT HQ',
     tutorial: [
       'Stack motions of the same colour into a bundle.',
-      'Drag the bundle to the Chair to pass it en bloc.',
+      'Drag the bundle to the Chair. Mixed bundles get sent back.',
     ],
     win: [
       'Whole bundles passed before dinner. Procedure, perfected.',

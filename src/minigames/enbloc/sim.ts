@@ -101,7 +101,7 @@ export const ROUND_MOTIONS = WAVES.reduce((n, w) => n + w.groups.reduce((a, b) =
 /** Instruction lines (one pinned line; a teaching line shows only while its thing is on the desk). */
 export const LINES = {
   first: 'Drop same colours together',
-  send: 'Now drag bundles to the Chair',
+  send: 'Drag to the Chair. Mixed get sent back',
   play: 'Bundle colours, send them up',
   contested: 'CONTESTED: drag to Debate',
   twins: 'Same motion twice? Stack them.',

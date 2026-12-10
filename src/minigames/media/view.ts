@@ -7,7 +7,6 @@
  * Reads state; never mutates it. Rebuildable at any time from state.
  */
 import * as THREE from 'three';
-import { STEP_HZ } from '../../sim/minigame';
 import { INK, PAL, drawText, fill, sprite, drawSprite, textWidth, type MinigameView, type ViewHost } from '../../view/kit';
 import {
   LowResPipeline, OUTLINE, TEX, animateWater, box, building, col, doorMarker, groundPlane,
@@ -116,6 +115,15 @@ export function createMediaView(host: ViewHost): MinigameView<MediaState, MediaI
   // the tell: a faint preview of where the cone will be when the reporter looks up
   const coneTell = new THREE.MeshBasicMaterial({ color: hex(PAL.marker[1]), transparent: true, opacity: 0.24, depthWrite: false, fog: false, side: THREE.DoubleSide });
   disposables.push(coneCalm, coneHot, coneTell);
+  // A dark edge round every cone (play-test: pale and orange cones were low-contrast on the sand
+  // and the cobbles). Solid while live; dashed and lighter for the tell.
+  const edgeLive = new THREE.LineBasicMaterial({ color: hex(INK), transparent: true, opacity: 0.9, depthWrite: false, fog: false });
+  const edgeTell = new THREE.LineBasicMaterial({ color: hex(INK), transparent: true, opacity: 0.55, depthWrite: false, fog: false });
+  disposables.push(edgeLive, edgeTell);
+  const edges: THREE.LineSegments[] = [];
+  /** Segments per straight side of a cone's edge (so the tell can dash it). */
+  const SIDE_SEGS = 10;
+  const EDGE_SEGS = 2 * SIDE_SEGS + CONE_SEGS;
 
   // own floating stick (stage px)
   const stick = { active: false, cx: 0, cy: 0, kx: 0, ky: 0 };
@@ -131,6 +139,18 @@ export function createMediaView(host: ViewHost): MinigameView<MediaState, MediaI
     m.userData.noMask = true;
     m.frustumCulled = false;
     m.renderOrder = 2;
+    scene.add(m);
+    disposables.push(g);
+    return m;
+  }
+
+  function makeEdge(): THREE.LineSegments {
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(new Float32Array(EDGE_SEGS * 2 * 3), 3));
+    const m = new THREE.LineSegments(g, edgeLive);
+    m.userData.noMask = true;
+    m.frustumCulled = false;
+    m.renderOrder = 3;
     scene.add(m);
     disposables.push(g);
     return m;
@@ -294,6 +314,7 @@ export function createMediaView(host: ViewHost): MinigameView<MediaState, MediaI
       scene.add(c.root);
       reporters.push(c);
       cones.push(makeCone());
+      edges.push(makeEdge());
     });
     // Prewarm: draw the whole route once from high above so every geometry and texture is uploaded
     // now, not piecemeal as the camera walks up the path.
@@ -312,6 +333,7 @@ export function createMediaView(host: ViewHost): MinigameView<MediaState, MediaI
     const m = cones[i];
     if (!r || !m) return;
     m.visible = (!r.scribbling || r.tell) && s.phase === 'play';
+    if (edges[i]) edges[i]!.visible = false;
     if (!m.visible) return;
     m.material = r.scribbling ? coneTell : r.seeing ? coneHot : coneCalm;
     const pos = m.geometry.attributes.position as THREE.BufferAttribute;
@@ -322,6 +344,30 @@ export function createMediaView(host: ViewHost): MinigameView<MediaState, MediaI
       pos.setXYZ(k + 1, r.x + Math.sin(a) * d, CONE_Y, r.z + Math.cos(a) * d);
     }
     pos.needsUpdate = true;
+    // the edge: apex -> arc start, the arc, arc end -> apex; every other segment dropped for the tell
+    const e = edges[i];
+    if (!e) return;
+    e.visible = true;
+    e.material = r.scribbling ? edgeTell : edgeLive;
+    const ep = e.geometry.attributes.position as THREE.BufferAttribute;
+    const y = CONE_Y + 0.02;
+    const ax = pos.getX(0);
+    const az = pos.getZ(0);
+    const sx = pos.getX(1);
+    const sz = pos.getZ(1);
+    const tx = pos.getX(CONE_SEGS + 1);
+    const tz = pos.getZ(CONE_SEGS + 1);
+    let n = 0;
+    const seg = (x0: number, z0: number, x1: number, z1: number): void => {
+      const gap = r.scribbling && n % 2 === 1;
+      ep.setXYZ(2 * n, x0, y, z0);
+      ep.setXYZ(2 * n + 1, gap ? x0 : x1, y, gap ? z0 : z1);
+      n++;
+    };
+    for (let k = 0; k < SIDE_SEGS; k++) seg(ax + ((sx - ax) * k) / SIDE_SEGS, az + ((sz - az) * k) / SIDE_SEGS, ax + ((sx - ax) * (k + 1)) / SIDE_SEGS, az + ((sz - az) * (k + 1)) / SIDE_SEGS);
+    for (let k = 1; k <= CONE_SEGS; k++) seg(pos.getX(k), pos.getZ(k), pos.getX(k + 1), pos.getZ(k + 1));
+    for (let k = 0; k < SIDE_SEGS; k++) seg(tx + ((ax - tx) * k) / SIDE_SEGS, tz + ((az - tz) * k) / SIDE_SEGS, tx + ((ax - tx) * (k + 1)) / SIDE_SEGS, tz + ((az - tz) * (k + 1)) / SIDE_SEGS);
+    ep.needsUpdate = true;
   }
 
   // ---------------------------------------------------------------- 2D overlay helpers
@@ -376,7 +422,7 @@ export function createMediaView(host: ViewHost): MinigameView<MediaState, MediaI
     ctx.restore();
   }
 
-  /** Ghost hand: once at the start, back only after 5 s stuck. Below the player, never over the
+  /** Ghost hand: only before the first move. Below the player, never over the
    *  path. It shows the floating stick itself (ring and knob, the knob pushed up by the hand), so it
    *  is clear the stick sits wherever you touch and pulling below that point walks you back. */
   function ghostHand(t: number): void {
@@ -537,8 +583,8 @@ export function createMediaView(host: ViewHost): MinigameView<MediaState, MediaI
         if (caught) caption(CAPTION, sp.x, top);
       }
       if (playing) {
-        const idle = s.firstInput < 0 || s.tick - s.lastSteer > 5 * STEP_HZ;
-        if (idle && !stick.active && !caught) ghostHand(t);
+        // only before the first move (play-test: it came back mid-run and covered the path)
+        if (s.firstInput < 0 && !stick.active && !caught) ghostHand(t);
         drawStickHint();
       }
     },

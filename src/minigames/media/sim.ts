@@ -65,7 +65,14 @@ export const KNOCKBACK = 14;
 /** The third sighting is the front page: the round is lost there and then. */
 export const FRONT_PAGE_AT = 3;
 /** Before a reporter looks up from the notepad, this long a tell (no cone flicks on unannounced). */
-export const TELL_SECONDS = 0.6;
+export const TELL_SECONDS = 0.8;
+/**
+ * The shortest time a reporter's cone is off (scribbling, tell included). R2-R4 can cover the whole
+ * path while they look, so this is the crossing window they guarantee: 1.6 s with no live cone, the
+ * last TELL_SECONDS of it under the "!" (play-test: 0.5 s gaps on the bridge). Their watch spans
+ * grew with it, so the share of time each one looks is unchanged.
+ */
+export const MIN_GAP_SECONDS = 1.6;
 /** Nobody can spot you for this long after the slide back. */
 export const AFTER_GRACE_SECONDS = 1;
 export const SPOT_POINTS = 150;
@@ -300,16 +307,16 @@ function build(ctx: MinigameContext): MediaState {
   // R1: lake path, slow and forgiving.
   add(side1 * 3.1, -17.5 + j(0.6), -side1 * 0.55, 0.45, 0.5, 3.0, 1.9);
   // R2: lakeside, before the bridge, looking across the path (a touch quicker).
-  add(-3.5, -27.5 + j(0.5), 1.25, 0.6, 0.7, 2.9, 1.6);
+  add(-3.5, -27.5 + j(0.5), 1.25, 0.6, 0.7, 2.9, MIN_GAP_SECONDS);
   // R3: the far end of the footbridge, watching the deck (quicker than the lake path).
   {
     const x = side2 * 2.9;
     const z = -45.3;
     const toBridge = Math.atan2(0 - x, -36 - z);
-    add(x, z, toBridge + side2 * 0.55, 0.8, 0.9, 3.4, 1.3);
+    add(x, z, toBridge + side2 * 0.55, 0.8, 0.9, 4.6, MIN_GAP_SECONDS);
   }
-  // R4: the forecourt by the doors (the quickest sweep, the shortest scribble).
-  add(-side3 * 3.2, -56.5 + j(0.4), side3 * 0.35, 0.8, 0.8, 3.5, 1.2);
+  // R4: the forecourt by the doors (the quickest sweep, the longest looks).
+  add(-side3 * 3.2, -56.5 + j(0.4), side3 * 0.35, 0.8, 0.8, 5.0, MIN_GAP_SECONDS);
 
   const faction = ctx.faction;
   const fac = FACTIONS.find((f) => f.id === faction);
@@ -575,7 +582,7 @@ function result(s: Readonly<MediaState>): MinigameResult {
   const took = Math.round((s.endTick >= 0 ? s.endTick : s.tick) / STEP_HZ);
   const walk = `${Math.floor(took / 60)}:${String(took % 60).padStart(2, '0')}`;
   const stats = [
-    // The clock only shows for its last 10 s, so the card reports the walk itself.
+    // The card reports the walk itself (the clock counts down, not up).
     { label: won ? 'Walk time' : 'Distance', value: won ? walk : `${Math.round(progress(s) * ROUTE_LEN)} of ${ROUTE_LEN.toFixed(0)} m` },
     { label: 'Times spotted', value: String(s.spots) },
     { label: 'Next star', value: nextStar(s, grade) },
@@ -595,8 +602,9 @@ export const mediaSim: MinigameSim<MediaState, MediaInput> = {
   hud: (s) => {
     const left = ticksLeft(s) / STEP_HZ;
     return {
-      // the clock is only a backstop: it shows for the last 10 s
-      timeLeft: left <= 10 ? left : null,
+      // the clock shows from the start (play-test: a clock that only appeared near the end read
+      // as a surprise limit)
+      timeLeft: left,
       score: null,
       // short, and gone for the last stretch (the doors' sign and glow take over up there)
       status: s.phase === 'won' ? 'No Camera Zone' : metresLeft(s) > 14 ? `Doors: ${metresLeft(s)} m` : undefined,

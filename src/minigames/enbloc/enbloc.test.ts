@@ -204,7 +204,9 @@ describe('enbloc sim', () => {
     for (const bot of Object.values(bots)) {
       for (const m of runHeadless(enblocSim, { seed: 9, bot }).result.moments ?? []) expect(declared).toContain(m);
     }
-    expect(words(meta.tutorial.body)).toBeLessThanOrEqual(8);
+    // (play-test: the -3 s send-back for a mixed bundle was found only by failing, so the card says so)
+    expect(words(meta.tutorial.body)).toBeLessThanOrEqual(13);
+    expect(meta.tutorial.body).toContain('Mixed bundles get sent back');
     for (const line of Object.values(LINES)) expect(textWidth(line), line).toBeLessThanOrEqual(STAGE_W - 12);
   });
 

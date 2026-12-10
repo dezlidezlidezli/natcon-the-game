@@ -235,6 +235,8 @@ export interface ChantState {
   lastTap: number;
   /** Last tap while listening (does nothing; the view wobbles the ring). */
   lastInert: number;
+  /** Taps while listening (they do nothing, but the card counts them as off the beat). */
+  inert: number;
   bonusHits: number;
   moments: MomentKey[];
   quipSeed: number;
@@ -245,6 +247,8 @@ export interface ChantInput {
   t: 'tap';
 }
 
+/** Taps that did not land a word (strays, too early, too late, taps during their call). */
+export const offBeat = (s: Readonly<ChantState>): number => s.taps + s.inert - s.perfect - s.good;
 /** Clean hits so far. */
 export const hits = (s: Readonly<ChantState>): number => s.perfect + s.good;
 /** Strays that cost (after the free ones). */
@@ -429,6 +433,7 @@ function tap(s: ChantState, ctx: MinigameContext): void {
   // During the demo and the rival's call your lane is empty: a tap only wobbles the ring.
   if (listening(s, s.tick)) {
     s.lastInert = s.tick;
+    s.inert++;
     return;
   }
   s.taps++;
@@ -510,6 +515,7 @@ export const chantSim: MinigameSim<ChantState, ChantInput> = {
       lastStrayTick: -999,
       lastTap: -999,
       lastInert: -999,
+      inert: 0,
       bonusHits: 0,
       moments: [],
       quipSeed: rng.int(0, 1 << 20),
@@ -560,7 +566,9 @@ export const chantSim: MinigameSim<ChantState, ChantInput> = {
     const selfDrowned = !idle && s.strays > hits(s);
     const quip = selfDrowned ? 'Drowned out by your own tapping.' : pool[s.quipSeed % Math.max(1, pool.length)] ?? 'Volume share: rounding error.';
     const beat = { label: 'On the beat', value: `${hits(s)} of ${s.notes.length}` };
-    const stray = { label: 'Stray taps', value: String(s.strays) };
+    // Every tap that did not land a word: strays (free ones too), too early, too late and taps
+    // during their call. The card counts what the player did, not what it cost.
+    const stray = { label: 'Off-beat taps', value: String(offBeat(s)) };
     return {
       score,
       grade: GRADE_BY_STARS[st] as Grade,

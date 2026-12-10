@@ -3,7 +3,7 @@ import { contractProblems, runHeadless } from '../../sim/headless';
 import { FACTION_IDS } from '../../sim/ids';
 import { CHANT_LINES } from '../../data/content/minigames';
 import {
-  CHANTS, CHUNKS, COUNT_IN, TILE_EXIT, listening, FREE_STRAYS, GOOD_MS, LEAD_TICKS, OWN_TEMPO, QUARTER_CHANTS, STEPS, chantSim, chantsFor, net, share, stars,
+  CHANTS, CHUNKS, COUNT_IN, TILE_EXIT, listening, FREE_STRAYS, GOOD_MS, LEAD_TICKS, OWN_TEMPO, QUARTER_CHANTS, STEPS, chantSim, chantsFor, net, offBeat, share, stars,
   type ChantId, type ChantState,
 } from './sim';
 import { parseCustomChant } from './custom';
@@ -106,7 +106,8 @@ describe('chant sim', () => {
       });
       expect(run.state.strays).toBe(0);
       expect(run.state.absorbed).toBe(run.state.notes.filter((n) => !own(run.state, n.chant)).length);
-      expect(run.result.stats?.find((x) => x.label === 'Stray taps')?.value).toBe('0');
+      // absorbed taps cost nothing, but the card still counts them as off the beat
+      expect(run.result.stats?.find((x) => x.label === 'Off-beat taps')?.value).toBe(String(run.state.absorbed));
     }
   });
 
@@ -170,7 +171,7 @@ describe('chant sim', () => {
       expect(run.result.stats?.find((x) => x.label === 'On the beat')?.value).toBe(`${popups} of ${run.state.notes.length}`);
       expect(run.result.stats!.length).toBeLessThanOrEqual(3);
       if (run.state.strays > popups) {
-        expect(run.result.stats![0]!.label).toBe('Stray taps');
+        expect(run.result.stats![0]!.label).toBe('Off-beat taps');
         expect(run.result.quip).toBe('Drowned out by your own tapping.');
       }
     }
@@ -210,7 +211,9 @@ describe('chant sim', () => {
       expect(run.result.score).toBe(Math.round(40 * Math.max(0, n)));
       expect(Number.isInteger(run.result.score)).toBe(true);
       expect(run.result.stats?.find((x) => x.label === 'On the beat')?.value).toBe(`${s.perfect + s.good} of ${s.notes.length}`);
-      expect(run.result.stats?.find((x) => x.label === 'Stray taps')?.value).toBe(String(s.strays));
+      // the card shows every tap that missed (free strays, too early, too late), never fewer than the strays
+      expect(run.result.stats?.find((x) => x.label === 'Off-beat taps')?.value).toBe(String(offBeat(s)));
+      expect(offBeat(s)).toBeGreaterThanOrEqual(s.strays);
       expect(share(s) > 0.5).toBe(n > 0);
       expect(['lapsed', 'amended', 'carried', 'unanimous'][stars(s)]).toBe(run.result.grade);
     }

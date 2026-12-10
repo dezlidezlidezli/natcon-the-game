@@ -8,7 +8,7 @@ export const meta: MinigameMeta = {
   location: 'L13',
   seconds: 55,
   tutorial: {
-    body: 'Stack same colours, drag them to the Chair.',
+    body: 'Stack same colours, drag them to the Chair. Mixed bundles get sent back.',
     controls: ['drag'],
   },
   moments: {
