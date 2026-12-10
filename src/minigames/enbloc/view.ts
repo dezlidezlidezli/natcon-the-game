@@ -302,6 +302,8 @@ export function createEnblocView(host: ViewHost): MinigameView<EnblocState, Enbl
   function drawChair(ctx: Ctx, hover: boolean, want: boolean): void {
     const r = LAYOUT.chair;
     dashed(ctx, r, hover ? PAL.marker[2] : want ? PAL.marker[1] : PAL.paper);
+    // while a bundle is in the hand the whole zone is outlined (static, no pulse)
+    if (hover || want) outline(ctx, { x: r.x + 2, y: r.y + 2, w: r.w - 4, h: r.h - 4 }, hover ? PAL.marker[2] : PAL.marker[1], 1);
     const label = 'TO THE CHAIR';
     const lr = LAYOUT.chairLabel;
     panel(ctx, lr, hover ? PAL.marker[1] : PAL.ui.chip, { border: INK });
@@ -421,6 +423,7 @@ export function createEnblocView(host: ViewHost): MinigameView<EnblocState, Enbl
         host.kit.popup(x, y, text, 'good');
         host.kit.haptic('light');
       } else if (name === 'bad' && text) host.kit.popup(x, y, text, 'bad');
+      else if (name === 'nudge' && text) host.kit.popup(x, y, text, 'info');
       else if (name === 'gavel') gavelT = lastT;
     },
 

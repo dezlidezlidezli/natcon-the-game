@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+const inRectish = (p: { x: number; y: number }, r: { x: number; y: number; w: number; h: number }) => p.x >= r.x && p.x <= r.x + r.w && p.y >= r.y && p.y <= r.y + r.h;
 import { contractProblems, createContext, runHeadless } from '../../sim/headless';
 import { FACTION_IDS } from '../../sim/ids';
 import { STEP_HZ, STAGE_W } from '../../sim/minigame';
@@ -7,7 +8,7 @@ import { CHAPTERS, POLICY_MOTIONS } from '../../data/content/minigames';
 import { textWidth, wrapText } from '../../view/render/font';
 import {
   CONTESTED_TITLES, DESK_SLOTS, LINES, SIMILAR, TAB_LETTERS, guideText, LAYOUT, ROUND_SECONDS, SENDBACK_SECONDS, SHEET_W, TABS, TITLES, WAVES,
-  bestMove, cleanPile, contestedSingle, enblocSim, makeWave, starsFor, type EnblocInput, type EnblocState,
+  bestMove, cleanPile, releaseTarget, contestedSingle, enblocSim, makeWave, starsFor, type EnblocInput, type EnblocState,
 } from './sim';
 import { bots } from './bots';
 import { meta } from './meta';
@@ -278,5 +279,65 @@ describe('enbloc sim', () => {
     const s = { ...run.state, tick: run.state.sendbackTick + 10 };
     expect(enblocSim.hud(s).status).toBe('-3 s');
     expect(enblocSim.hud({ ...s, tick: s.tick + 200 }).status).toBeUndefined();
+  });
+  it('sheets never spawn or rest over the Debate tray, the wave pile or a fixed label (4 waves x 20 seeds)', () => {
+    // stage px: identical at 320, 375 and 390 wide (the stage is always 180 x 288)
+    const fixed = [LAYOUT.debate, LAYOUT.stack, LAYOUT.guideLabel, LAYOUT.chairLabel, LAYOUT.chair];
+    const hit = (a: { x: number; y: number; w: number; h: number }, b: typeof a) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+    for (const r of LAYOUT.slots) for (const f of fixed) expect(hit(r, f)).toBe(false);
+    const waves = new Set<number>();
+    for (let seed = 1; seed <= 20; seed++) {
+      const ctx = createContext(seed, 'unity');
+      const s = enblocSim.init(ctx);
+      const rng = createRng(seed + 1);
+      for (let tick = 0; !enblocSim.done(s); tick++) {
+        waves.add(s.wave);
+        for (const p of s.piles) {
+          if (p.landTick !== s.tick) continue;
+          // where it appears (spawn, or the start of a slide home) and where it comes to rest
+          const rest = LAYOUT.slots[p.slot]!;
+          for (const f of fixed) expect(hit(rest, f)).toBe(false);
+          if (p.fromX === LAYOUT.spawnX) {
+            const spawn = { x: p.fromX, y: p.fromY, w: SHEET_W, h: 58 };
+            for (const f of fixed) expect(hit(spawn, f)).toBe(false);
+            // and its slide stays in its own row
+            expect(p.fromY).toBe(rest.y);
+          }
+        }
+        enblocSim.step(s, bots.careful(s, rng, tick), ctx);
+      }
+    }
+    expect(waves.size).toBe(WAVES.length);
+  });
+
+  it('a drop just under the Chair zone counts; a near miss springs back with one nudge a round', () => {
+    const ctx = createContext(5, 'unity');
+    const nudges: string[] = [];
+    ctx.fx = (name, data) => { if (name === 'nudge') nudges.push(String(data?.text)); };
+    const s = enblocSim.init(ctx);
+    for (let i = 0; i < 40; i++) enblocSim.step(s, [], ctx);
+    const c = LAYOUT.chair;
+    // the zone reaches the top edge of the upper row
+    expect(c.y + c.h).toBe(LAYOUT.slots[0]!.y);
+    const top = s.piles.find((p) => p.slot < 3)!;
+    s.held = top.id;
+    // inside the 16 px margin but over a pile: that pile wins; over a gap: the Chair
+    const gap = { x: 90, y: c.y + c.h + 10 };
+    const overPile = s.piles.some((p) => p.id !== top.id && inRectish(gap, LAYOUT.slots[p.slot]!));
+    if (!overPile) expect(releaseTarget(s, { x: 0, y: 250 }, gap)).toEqual({ kind: 'chair' });
+    s.held = -1;
+    // a near miss: empty an upper place (pass its sheet), then release twice in that gap under the zone
+    const up = s.piles.find((p) => p.slot === 1)!;
+    const ctr = (i: number) => ({ x: LAYOUT.slots[i]!.x + 28, y: LAYOUT.slots[i]!.y + 29 });
+    enblocSim.step(s, [{ t: 'down', ...ctr(1) }, { t: 'move', x: 90, y: 40 }, { t: 'up', x: 90, y: 40 }], ctx);
+    expect(s.piles.some((p) => p.id === up.id)).toBe(false);
+    const low = s.piles.find((p) => p.slot >= 3)!;
+    for (let k = 0; k < 2; k++) {
+      const to = { x: ctr(1).x, y: LAYOUT.nearMissY - 10 };
+      enblocSim.step(s, [{ t: 'down', ...ctr(low.slot) }, { t: 'move', ...to }, { t: 'up', ...to }], ctx);
+      expect(s.piles.find((p) => p.id === low.id)?.slot).toBe(low.slot);
+    }
+    expect(s.sendbacks).toBe(0);
+    expect(nudges).toEqual(['Up to the Chair']);
   });
 });

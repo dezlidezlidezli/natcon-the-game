@@ -110,7 +110,14 @@ export const LINES = {
 
 /** Layout (stage px). Exported so the view draws exactly what the sim hit-tests. */
 export const LAYOUT = {
-  chair: { x: 30, y: 20, w: 120, h: 46 } as Rect,
+  /** The Chair's drop zone reaches down to the top edge of the upper row of sheets. */
+  chair: { x: 4, y: 20, w: 172, h: 56 } as Rect,
+  /** Below the zone, a release this close (and not on a pile) still counts as the Chair. */
+  chairMargin: 16,
+  /** A stray release with the finger above this line springs back with a nudge. */
+  nearMissY: 124,
+  /** Where new sheets come from: off the right edge of the stage, level with their place. */
+  spawnX: 184,
   debate: { x: 6, y: 214, w: 84, h: 50 } as Rect,
   /** The stack the sheets come down from (drawn, not touchable). */
   stack: { x: 116, y: 220, w: 56, h: 40 } as Rect,
@@ -190,6 +197,8 @@ export interface EnblocState {
   sendbackTick: number;
   /** A stamped (small C) contested sheet has been debated: its teaching line is done. */
   stampDebated: boolean;
+  /** The near-miss nudge has been shown. */
+  nudged: boolean;
   piles: Pile[];
   nextId: number;
   /** Held pile id, -1 if none; its top-left while held. */
@@ -245,6 +254,9 @@ export function releaseTarget(s: Readonly<EnblocState>, topLeft: Pt, finger: Pt)
     if (debateOpen(s) && inRect(p, LAYOUT.debate, LAYOUT.pad)) return { kind: 'debate' };
     for (const q of s.piles) if (q.id !== s.held && inRect(p, slotRect(q.slot), 0)) return { kind: 'pile', id: q.id };
   }
+  // forgiveness: just below the zone, not on a pile
+  const c = LAYOUT.chair;
+  if (finger.x >= c.x && finger.x <= c.x + c.w && finger.y >= c.y && finger.y <= c.y + c.h + LAYOUT.chairMargin) return { kind: 'chair' };
   return null;
 }
 
@@ -317,7 +329,8 @@ function deal(s: EnblocState): void {
   const slot = freeSlot(s);
   if (slot < 0) return;
   const sheet = s.stack.shift() as Sheet;
-  s.piles.push({ id: s.nextId++, slot, sheets: [sheet], landTick: s.tick, fromX: LAYOUT.stack.x, fromY: LAYOUT.stack.y - 10 });
+  // slides in from off the right edge along its own row: never over the tray, the stack or a label
+  s.piles.push({ id: s.nextId++, slot, sheets: [sheet], landTick: s.tick, fromX: LAYOUT.spawnX, fromY: slotRect(slot).y });
   s.nextDealTick = s.tick + DEAL_GAP;
 }
 
@@ -376,6 +389,11 @@ function release(s: EnblocState, finger: Pt, ctx: MinigameContext): void {
   if (!target) {
     // a stray drop: the pile slides home, no penalty
     s.last = { kind: 'stray', tick: s.tick, x, y, sheets: [], text: '' };
+    if (!s.nudged && finger.y <= LAYOUT.nearMissY) {
+      // a near miss under the Chair: spring back with a small nudge, once a round
+      s.nudged = true;
+      ctx.fx('nudge', { ...LAYOUT.chairPopup, text: 'Up to the Chair' });
+    }
     settle(s, p, x, y);
     return;
   }
@@ -564,6 +582,7 @@ export const enblocSim: MinigameSim<EnblocState, EnblocInput> = {
       nextDealTick: 0,
       sendbackTick: -999,
       stampDebated: false,
+      nudged: false,
       piles: [],
       nextId: 1,
       held: -1,
