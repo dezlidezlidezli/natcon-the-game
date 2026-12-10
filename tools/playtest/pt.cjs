@@ -34,7 +34,7 @@ async function client(argv) {
   const cmd = argv[0];
   if (cmd === 'start') return startDaemon(argv.slice(1));
   if (!cmd || cmd === 'help') {
-    out({ ok: true, usage: 'pt start --url U [--w 390 --h 844 --query "mg=punch&seed=3&skip=1" --precise --dpr 1] | look | tap x y [--after ms] | hold x y --for ms [--after ms] | drag x1 y1 x2 y2 --over ms [--after ms] | down x y | move x y [--over ms] | up | wait ms | film [x y] --for ms --every ms [--crop x,y,w,h] [--trail] | mark [name] | restore [name] | log | state | stop' });
+    out({ ok: true, usage: 'pt start --url U [--w 390 --h 844 --query "mg=punch&seed=3&skip=1" --precise --think-scale 1 --dpr 1] | look | tap x y [--after ms] | hold x y --for ms [--after ms] | drag x1 y1 x2 y2 --over ms [--after ms] | down x y | move x y [--over ms] | up | wait ms | film [x y] --for ms --every ms [--crop x,y,w,h] [--trail] (inputs: --think easy|normal|hard, --blind) | mark [name] | restore [name] | log | state | stop' });
     return;
   }
   let info;
@@ -268,6 +268,8 @@ async function daemon(argv) {
   const H = Number(opt.h || 844);
   const dpr = Number(opt.dpr || 1);
   const human = !opt.precise;
+  const thinkScale = opt['think-scale'] == null || opt['think-scale'] === true ? 1 : Number(opt['think-scale']);
+  if (!(thinkScale >= 0 && thinkScale <= 2)) throw new Error('--think-scale wants a number 0..2');
   let base = String(opt.url || 'http://localhost:5173/');
   const query = String(opt.query || '');
   const url = base + (base.includes('?') ? '&' : '?') + 'step=1' + (query ? '&' + query.replace(/^\?/, '') : '');
@@ -282,6 +284,12 @@ async function daemon(argv) {
   let ops = []; // the exact applied inputs, for replay: {op:'step',ms} | {op:'touch',type,x,y}
   let gt = 0; // game ms since stepped mode began
   let sinceLook = 1e9; // game ms since the last look
+  // thinking time: game ms of the first unpaid look since the last input; null = none (a planned
+  // --blind sequence). wait/film reset it to their end (their last frame is a fresh look).
+  let thinkFrom = null;
+  let thoughtTotal = 0;
+  let thinkCounts = { easy: 0, normal: 0, hard: 0 };
+  const DECIDE = { easy: 150, normal: 600, hard: 1500 };
   let fingerDown = null; // {x,y}
   let lastInputT = null; // game ms of the last applied touch
   let lastPlaying = null; // last state seen while screen == 'playing' (for `ended`)
@@ -311,6 +319,7 @@ async function daemon(argv) {
     await page.evaluate(() => window.__ncDraw());
     gt = 0;
     fingerDown = null;
+    thinkFrom = null;
   }
 
   const settle = () => page.evaluate(() => new Promise((r) => requestAnimationFrame(() => r())));
@@ -339,15 +348,33 @@ async function daemon(argv) {
     fingerDown = type === 'touchEnd' || type === 'touchCancel' ? null : { x, y };
   }
   const r1 = (v) => Math.round(v * 10) / 10;
-  /** Human reaction: no input lands sooner than ~180-260 ms game time after the last look. */
-  async function react(after) {
+  /** Thinking + reaction: after a look, the input lands only once perception (350 ms) + the
+   * declared decision cost (--think easy/normal/hard = 150/600/1500 ms), ±20 % seeded jitter,
+   * x --think-scale, has passed since that look (never less than the old 180-260 ms reaction).
+   * wait/film reset the pending look to their end. No look since the last input
+   * (a --blind sequence): motor time only. Then --after. Returns the thinking ms charged. */
+  let lastThink = 0;
+  async function react(after, think) {
+    const lvl = think == null || think === true ? 'normal' : String(think);
+    if (!(lvl in DECIDE)) throw new Error('--think wants easy, normal or hard');
+    lastThink = 0;
+    if (human && thinkFrom != null) {
+      const reaction = 180 + rnd() * 80;
+      const thinkNeed = (350 + DECIDE[lvl]) * (1 + (rnd() * 2 - 1) * 0.2) * thinkScale;
+      const need = Math.max(reaction, thinkNeed);
+      const have = gt - thinkFrom;
+      thinkCounts[lvl]++;
+      if (have < need) {
+        lastThink = need - have;
+        await step(lastThink);
+        thoughtTotal += lastThink;
+      }
+    }
+    thinkFrom = null;
     let a = Number(after || 0);
     if (a > 0) a = Math.max(0, a + jit(60));
     await step(a);
-    if (human) {
-      const need = 180 + rnd() * 80;
-      if (sinceLook < need) await step(need - sinceLook);
-    }
+    return lastThink;
   }
   const pt = (x, y) => [Number(x) + jit(6), Number(y) + jit(6)];
   const dur = (ms, min = FRAME) => Math.max(min, Number(ms) + jit(60));
@@ -358,6 +385,7 @@ async function daemon(argv) {
     const file = path.join(shots, `${String(++shotN).padStart(4, '0')}-${tag}.png`);
     await page.screenshot({ path: file });
     sinceLook = 0;
+    if (thinkFrom == null) thinkFrom = gt;
     return file;
   }
   /** Returns what actually happened after human error: where it landed, press/release game ms. */
@@ -392,7 +420,7 @@ async function daemon(argv) {
     const holding = pos.length >= 2;
     let pressedAt;
     if (holding) {
-      await react(o.after);
+      await react(o.after, o.think);
       const [x, y] = pt(pos[0], pos[1]);
       await touch('touchStart', x, y);
       pressedAt = gt;
@@ -469,6 +497,7 @@ async function daemon(argv) {
     }
     await sheet.close();
     sinceLook = 0;
+    thinkFrom = gt; // reset: the watch already paid for the old look; the last frame is a new one
     const res = { frames: frames.map((f, i) => ({ n: i + 1, t: Math.round(f.t), sinceInput: f.since, rel: f.rel, timeLeft: f.st.timeLeft, score: f.st.score, screen: f.st.screen })) };
     if (o.trail) res.trail = files[0];
     else Object.assign(res, { sheets: files, perSheet: counts });
@@ -494,6 +523,7 @@ async function daemon(argv) {
     }
     ops = list.slice();
     fingerDown = null;
+    thinkFrom = null;
     lastInputT = null;
     for (const o of list) {
       if (o.op !== 'touch') continue;
@@ -506,20 +536,22 @@ async function daemon(argv) {
     const { pos, opt: o } = parse(argv);
     const cmd = pos.shift();
     const res = { ok: true, cmd };
+    lastThink = 0;
+    const isInput = ['tap', 'hold', 'drag', 'down', 'move', 'up'].includes(cmd) || (cmd === 'film' && pos.length >= 2);
     switch (cmd) {
       case 'look':
       case 'state':
         break;
       case 'tap':
-        await react(o.after);
+        await react(o.after, o.think);
         res.input = await pressFor(...pt(pos[0], pos[1]), human ? 60 + rnd() * 50 : 80);
         break;
       case 'hold':
-        await react(o.after);
+        await react(o.after, o.think);
         res.input = await pressFor(...pt(pos[0], pos[1]), dur(o.for || 500));
         break;
       case 'drag': {
-        await react(o.after);
+        await react(o.after, o.think);
         const [x1, y1] = pt(pos[0], pos[1]);
         const [x2, y2] = pt(pos[2], pos[3]);
         const over = dur(o.over || 300, 2 * FRAME);
@@ -536,14 +568,14 @@ async function daemon(argv) {
         break;
       }
       case 'down':
-        await react(o.after);
+        await react(o.after, o.think);
         await touch('touchStart', ...pt(pos[0], pos[1]));
         res.input = { ...fingerDown, pressedAt: r1(gt) };
         await step(FRAME);
         break;
       case 'move': {
         if (!fingerDown) throw new Error('no finger down (use: down x y)');
-        await react(o.after);
+        await react(o.after, o.think);
         const [x2, y2] = pt(pos[0], pos[1]);
         const { x: x1, y: y1 } = fingerDown;
         const over = Number(o.over || 0);
@@ -560,19 +592,20 @@ async function daemon(argv) {
           res.note = 'no finger was down: nothing released, time did not move';
           break;
         }
-        await react(o.after);
+        await react(o.after, o.think);
         await touch('touchEnd', fingerDown.x, fingerDown.y);
         res.input = { releasedAt: r1(gt) };
         await step(FRAME);
         break;
       case 'wait':
         await step(Number(pos[0] || o.for || 0));
+        thinkFrom = null; // reset: the wait paid for the old look; its screenshot is a new one
         break;
       case 'film':
         Object.assign(res, await film(o, pos));
         break;
       case 'mark':
-        marks.set(pos[0] || 'default', { ops: ops.slice(), gt });
+        marks.set(pos[0] || 'default', { ops: ops.slice(), gt, thoughtTotal, thinkCounts: { ...thinkCounts } });
         res.mark = pos[0] || 'default';
         res.ops = ops.length;
         break;
@@ -580,12 +613,15 @@ async function daemon(argv) {
         const m = marks.get(pos[0] || 'default');
         if (!m) throw new Error('no such mark');
         await replay(m.ops);
+        thoughtTotal = m.thoughtTotal;
+        thinkCounts = { ...m.thinkCounts };
         res.restored = pos[0] || 'default';
         res.replayMatches = Math.abs(gt - m.gt) < 1e-6;
         break;
       }
       case 'log':
         res.human = human;
+        res.thinkScale = thinkScale;
         res.ops = ops;
         return { ...res, t: gt };
       case 'stop':
@@ -598,8 +634,16 @@ async function daemon(argv) {
       default:
         throw new Error('unknown command ' + cmd);
     }
-    if (cmd !== 'state' && cmd !== 'mark' && cmd !== 'film') res.shot = await look(cmd);
+    if (cmd !== 'state' && cmd !== 'mark' && cmd !== 'film') {
+      if (o.blind && isInput) res.blind = 'no screenshot: the next input is part of a planned sequence and pays no thinking time';
+      else res.shot = await look(cmd);
+    }
     res.t = Math.round(gt * 10) / 10;
+    if (isInput) res.thinkMs = r1(lastThink);
+    res.gameTimeMs = res.t;
+    res.thoughtTotalMs = Math.round(thoughtTotal);
+    res.thinkCounts = { ...thinkCounts };
+    if (!human) res.precise = true;
     res.state = await withEnded(await state());
     if (fingerDown) res.fingerDown = fingerDown;
     if (errors.length) res.pageErrors = errors.splice(0);

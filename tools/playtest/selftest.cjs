@@ -5,7 +5,9 @@
  * (b) `wait 1000` moves it by exactly 1.0 s
  * (c) the same command sequence with the same seed, twice, gives identical __ncState
  * (d) mark / restore replays the input log back to the marked state
- * (e) a long film splits into sheets of <= 12 tiles; `up` with no finger down is a no-op */
+ * (e) a long film splits into sheets of <= 12 tiles; `up` with no finger down is a no-op
+ * (f) thinking time: look -> tap charges >= 500 ms before the tap lands; a --blind tap followed
+ *     by another tap charges none; --precise charges nothing */
 'use strict';
 const { execFileSync } = require('child_process');
 const path = require('path');
@@ -35,12 +37,13 @@ function sequence() {
   pt('wait', '3000'); // through the 3-2-1
   const states = [];
   for (const ms of [1400, 1700, 2000, 900]) {
-    states.push(pt('hold', '200', '600', '--for', String(ms)).state);
+    states.push(pt('hold', '200', '600', '--for', String(ms), '--think', ms > 1500 ? 'hard' : 'easy').state);
     states.push(pt('wait', '1200').state);
   }
-  states.push(pt('tap', '195', '420').state);
+  states.push(pt('tap', '195', '420', '--blind').state);
   states.push(pt('drag', '100', '600', '300', '600', '--over', '400').state);
-  states.push(pt('wait', '70000').state); // to the result card
+  const w = pt('wait', '70000'); // to the result card
+  states.push(w.state, { thought: w.thoughtTotalMs, counts: w.thinkCounts });
   pt('stop');
   return states;
 }
@@ -69,12 +72,31 @@ try {
   const u = pt('up');
   check('(e) up with no finger down is a no-op', !!u.note && u.t === Math.round(f.frames[f.frames.length - 1].t * 10) / 10, u.note);
   pt('stop');
+  // (f) thinking time
+  pt('start', '--url', URL, '--query', `mg=${MG}&seed=5&skip=1`);
+  const t0 = pt('wait', '3000').t;
+  pt('look');
+  const k1 = pt('tap', '195', '700', '--blind');
+  check('(f) look -> tap: >= 500 ms game time before the tap lands', k1.input.pressedAt - t0 >= 500 && k1.thinkMs >= 500, `look at ${t0}, pressed ${k1.input.pressedAt}, thinkMs ${k1.thinkMs}`);
+  const k2 = pt('tap', '195', '700');
+  check('(f) tap, no look, tap: no thinking charged', k2.thinkMs === 0 && k2.input.pressedAt - k1.t < 1 && k2.thoughtTotalMs === k1.thoughtTotalMs, `prev ended ${k1.t}, pressed ${k2.input.pressedAt}, thinkMs ${k2.thinkMs}`);
+  const k3 = pt('tap', '195', '700', '--think', 'hard');
+  check('(f) after the auto-look, --think hard charges >= 1200 ms', k3.thinkMs >= 1200, `thinkMs ${k3.thinkMs}, total ${k3.thoughtTotalMs}`);
+  const st = pt('state');
+  check('(f) state reports gameTimeMs and thoughtTotalMs', st.gameTimeMs === k3.t && st.thoughtTotalMs === k3.thoughtTotalMs, `${st.gameTimeMs} ${st.thoughtTotalMs}`);
+  pt('stop');
+  pt('start', '--url', URL, '--query', `mg=${MG}&seed=5&skip=1`, '--precise');
+  const p0 = pt('wait', '3000').t;
+  pt('look');
+  const p1 = pt('tap', '195', '700', '--think', 'hard');
+  check('(f) --precise charges no thinking', p1.thinkMs === 0 && p1.thoughtTotalMs === 0 && Math.abs(p1.input.pressedAt - p0) < 1e-6, `pressed ${p1.input.pressedAt} vs ${p0}`);
+  pt('stop');
   // (c) determinism
   const A = sequence();
   const B = sequence();
   const same = A.every((s, i) => strip(s) === strip(B[i]));
   check('(c) same seed + same commands -> identical __ncState', same, same ? strip(A[A.length - 1]) : A.map((s, i) => (strip(s) === strip(B[i]) ? '=' : `${strip(s)} != ${strip(B[i])}`)).join('\n'));
-  check('(c) round reached its result', A[A.length - 1].screen === 'result', strip(A[A.length - 1]));
+  check('(c) round reached its result', A[A.length - 2].screen === 'result', strip(A[A.length - 2]));
 } catch (e) {
   console.log('FAIL ' + (e.stack || e));
   fails++;

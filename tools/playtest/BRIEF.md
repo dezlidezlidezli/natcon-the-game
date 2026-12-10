@@ -12,8 +12,12 @@ about an Australian student-politics conference. You may read and run tools/play
   Start with `start --url <URL> --w <persona width> --h <persona height> [--query "mg=<id>&seed=<n>&skip=1"]`
   as your task says; `stop` when done. Never install anything; no raw Playwright, no `--precise`.
 - The game clock is stopped between your commands: time moves only when you `tap`, `hold`,
-  `drag`, `down`/`move`/`up` or `wait`. So think as long as you like, but plan in game time:
-  a 60 s round is 60 s of `wait`s and actions. Human error is on (reaction delay, ±60 ms timing,
+  `drag`, `down`/`move`/`up` or `wait`. Plan in game time: a 60 s round is 60 s of `wait`s and actions.
+- Thinking costs game time: after each look, your next input lands 350 ms + `--think` later. Put
+  `--think easy|normal|hard` on EVERY input, honestly: easy = obvious repeat action; normal = had
+  to read or choose; hard = had to search, compare look-alikes or do arithmetic. `--blind` only for
+  an input whose follow-up you planned before (you get no screenshot). A real person needs 0.5-3 s
+  per decision; you must not get that for free. Human error is on (reaction delay, ±60 ms timing,
   ±6 px aim); that is deliberate, do not try to defeat it.
 - Work like a person: `look`, open the screenshot it prints (Read tool), decide what you think you
   are supposed to do from the screen alone, do it, look at the shot the action returns. During
@@ -30,7 +34,10 @@ about an Australian student-politics conference. You may read and run tools/play
   break it (wrong inputs, spamming, doing nothing, dragging off-screen, pausing mid-action).
 
 ## What you report (be blunt; the owner called the last build "extremely poor polish")
-For each thing tested, under 250 words:
+Judge difficulty from the result WITH thinking time charged. Say "too easy" only if a careful
+first-timer, charging --think honestly, still gets 3 stars.
+For each thing tested, under 250 words (plus, per round: `thoughtTotalMs` and how many inputs were
+easy/normal/hard, from `thinkCounts` in the last reply):
 1. First 5 seconds: what did you think you had to do? Were you right? What confused you?
 2. Fun: 1-10 with one sentence why. What would make you play again? When were you bored?
 3. Readability: anything too small, overlapping, cut off, low contrast, or off-style (quote the
