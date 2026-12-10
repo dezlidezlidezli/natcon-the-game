@@ -10,7 +10,7 @@
  * runs out someone from behind slips past you (one place back). It refills when you move forward
  * or are passed. It starts at 7 s and tightens to 5 s. Reach the bain-marie before the clock.
  */
-import { STEP_HZ, gradeFor, roundTicks, type MinigameContext, type MinigameResult, type MinigameSim, type HudState } from '../../sim/minigame';
+import { STEP_HZ, roundTicks, type Grade, type MinigameContext, type MinigameResult, type MinigameSim, type HudState } from '../../sim/minigame';
 import type { FactionId, MomentKey } from '../../sim/ids';
 import { MINIGAMES } from '../../data/content/minigames';
 import { EASY_PROC, ONE_NEEDS, PROC_KINDS, TWO_NEEDS, dishQuestion, procQuestion, type DiningKind, type DiningQuestion, type Need, type ProcKind } from './questions';
@@ -18,18 +18,17 @@ import { EASY_PROC, ONE_NEEDS, PROC_KINDS, TWO_NEEDS, dishQuestion, procQuestion
 // ------------------------------------------------------------------ tuning
 
 /** The clock: a careful round ends at the bain-marie in 35-45 s, a slow one runs out. */
-export const ROUND_SECONDS = 48;
-/** Someone slips past you after this long without progress: 7 s at first, 5 s from 25 s on. */
-export const SLIP_START = 7;
-export const SLIP_END = 5;
-export const SLIP_TIGHTEN_SECONDS = 25;
-/** A right answer tops the bar up by this much (a full bar is 7 s, later 5 s). */
-export const REFILL_SECONDS = 3.5;
+export const ROUND_SECONDS = 60;
+/** Someone slips past you after this long on one question: 4.5 s at first, shrinking to 3.2 s
+ *  across the round. The bar is full whenever a new question shows (and only then). */
+export const SLIP_START = 4.5;
+export const SLIP_END = 3.2;
+export const SLIP_TIGHTEN_SECONDS = 20;
 /** People ahead of you at the start, and behind you (so a bump is visible). */
-export const START_AHEAD = 6;
+export const START_AHEAD = 8;
 export const BEHIND = 3;
 /** Never more than this many questions in a round. */
-export const MAX_QUESTIONS = 14;
+export const MAX_QUESTIONS = 20;
 /** After a right answer: the tick shows briefly, then the next question is up (0.4 s). */
 export const GOOD_GAP_TICKS = 24;
 /** After a wrong answer: the red X, the green right answer and "It was ..." show for 1 s. */
@@ -157,6 +156,19 @@ export function slipTicks(s: Readonly<DiningState>): number {
   return Math.round((SLIP_START + (SLIP_END - SLIP_START) * k) * STEP_HZ * s.pace);
 }
 
+/** Mistakes that cost stars: wrong answers plus people who slipped past while you dithered. */
+export const mistakes = (s: Readonly<DiningState>): number => s.wrong + s.slips;
+
+/**
+ * Stars come from the outcome, not points: 3 = reached the front with no wrong answer and nobody
+ * slipping past; 2 = reached it with at most 2 mistakes; 1 = reached it; 0 = did not.
+ */
+export function starGrade(s: Readonly<DiningState>): Grade {
+  if (s.arrivedAt < 0) return 'lapsed';
+  const m = mistakes(s);
+  return m === 0 ? 'unanimous' : m <= 2 ? 'carried' : 'amended';
+}
+
 /** How full the queue bar on the card is (1 = just refilled, 0 = someone slips past). */
 export const slipBar = (s: Readonly<DiningState>): number => Math.max(0, 1 - s.wait / slipTicks(s));
 
@@ -190,6 +202,9 @@ function deal(s: DiningState, ctx: MinigameContext): void {
     s.puzzle.why = order.map((k) => p.why![k] as string);
   }
   s.puzzlesDealt++;
+  // a new question always starts with a full bar (play-test: one looked nearly drained at once,
+  // because the wait carried over from the question before)
+  s.wait = 0;
   ctx.fx('deal', { kind: p.kind });
 }
 
@@ -211,7 +226,6 @@ function answer(s: DiningState, ctx: MinigameContext, picked: number): void {
     const passed = s.line[s.ahead - 1]?.id ?? -1;
     swap(s, s.ahead - 1, s.ahead);
     s.ahead--;
-    s.wait = Math.max(0, s.wait - Math.round(REFILL_SECONDS * STEP_HZ * s.pace));
     // Only new ground scores, and it scores at once.
     let points = 0;
     if (s.ahead < s.bestAhead) {
@@ -228,15 +242,9 @@ function answer(s: DiningState, ctx: MinigameContext, picked: number): void {
   s.gap = BAD_GAP_TICKS;
   s.combo = 0;
   s.wrong++;
-  let passed = -1;
-  // Bumped back one place (while anyone is behind you).
-  if (s.ahead < s.line.length - 1) {
-    passed = (s.line[s.ahead + 1] as Person).id;
-    swap(s, s.ahead, s.ahead + 1);
-    s.ahead++;
-    s.bumps++;
-    addMoment(s, ctx, 'bumped-back');
-  }
+  // A wrong answer costs the feedback second and the third star, not a place (forgiving: the
+  // queue pressure is the bar; the person behind slips past only when it runs out).
+  const passed = -1;
   s.last = { kind: 'bump', tick: s.tick, picked, answer: p.answer, passed, points: 0, puzzle: p.kind, options: p.options, why: p.why?.[picked] ?? '' };
   ctx.fx('bad', { why: p.kind });
 }
@@ -250,6 +258,8 @@ function slipPast(s: DiningState, ctx: MinigameContext): void {
   swap(s, s.ahead, s.ahead + 1);
   s.ahead++;
   s.slips++;
+  s.bumps++;
+  addMoment(s, ctx, 'bumped-back');
   s.combo = 0;
   s.last = { kind: 'passed', tick: s.tick, picked: -1, answer: p.answer, passed, points: 0, puzzle: p.kind, options: p.options, why: '' };
   ctx.fx('passed', {});
@@ -288,17 +298,16 @@ export const diningSim: MinigameSim<DiningState, DiningInput> = {
     const deck: DiningQuestion[] = [];
     let procs: ProcKind[] = [];
     let lastNeeds = '';
-    let dishes = 0;
     while (deck.length < MAX_QUESTIONS) {
       const i = deck.length;
       if (i % 3 !== 1) {
         let needs: Need[] = [];
         for (let k = 0; k < 4; k++) {
-          needs = dishes < 2 ? [ctx.rng.pick(ONE_NEEDS)] : [...ctx.rng.pick(TWO_NEEDS)];
+          // only the round's first question may need one thing; every later order needs two
+          needs = i < 2 ? [ctx.rng.pick(ONE_NEEDS)] : [...ctx.rng.pick(TWO_NEEDS)];
           if (needs.join() !== lastNeeds) break;
         }
         lastNeeds = needs.join();
-        dishes++;
         deck.push(dishQuestion(ctx.rng, needs, `dish-${i}`));
         continue;
       }
@@ -411,7 +420,7 @@ export const diningSim: MinigameSim<DiningState, DiningInput> = {
 
   result(s): MinigameResult {
     const score = Math.max(0, Math.round(s.score));
-    const grade = gradeFor(score, THRESHOLDS);
+    const grade = starGrade(s);
     const copy = MINIGAMES.dining;
     const reached = s.arrivedAt >= 0;
     const hot = reached && s.secondsLeftOnArrival >= HOT_SECONDS;

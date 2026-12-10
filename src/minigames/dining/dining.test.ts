@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { contractProblems, runHeadless } from '../../sim/headless';
 import { FACTION_IDS } from '../../sim/ids';
-import { diningSim, MAX_QUESTIONS, ROUND_SECONDS, START_AHEAD, slipTicks } from './sim';
+import { diningSim, MAX_QUESTIONS, ROUND_SECONDS, START_AHEAD, mistakes, slipBar, slipTicks, starGrade } from './sim';
 import { DISHES, NAME_CONTRADICTS, REVIEWED_DISHES, fairDishOptions, hasMeat, NEED_LABEL, ONE_NEEDS, PROC_KINDS, TWO_NEEDS, dishByName, dishQuestion, fails, fits, procQuestion, type DiningQuestion, type Need } from './questions';
 import { createRng } from '../../sim/rng';
 import { LAYOUT, GOOD_GAP_TICKS, type DiningState } from './sim';
@@ -51,10 +51,10 @@ describe('dining sim', () => {
     }
   });
 
-  it('the fail bot is bumped back and lapses', () => {
+  it('the fail bot gains nothing and lapses (a wrong answer costs time, not a place)', () => {
     const run = runHeadless(diningSim, { seed: 3, bot: bots.fail });
     expect(run.result.grade).toBe('lapsed');
-    expect(run.state.ahead).toBeGreaterThan(START_AHEAD); // pushed back behind the start
+    expect(run.state.ahead).toBeGreaterThanOrEqual(START_AHEAD);
     expect(run.result.score).toBe(0);
   });
 
@@ -76,7 +76,7 @@ describe('dining sim', () => {
   it('grades span all four outcomes', () => {
     const grades = new Set<string>();
     for (const bot of [bots.win, bots.human, bots.dawdle, bots.fail, bots.idle]) {
-      for (let seed = 1; seed <= 15; seed++) grades.add(runHeadless(diningSim, { seed, bot }).result.grade);
+      for (let seed = 1; seed <= 30; seed++) grades.add(runHeadless(diningSim, { seed, bot }).result.grade);
     }
     expect([...grades].sort()).toEqual(['amended', 'carried', 'lapsed', 'unanimous']);
   });
@@ -104,13 +104,13 @@ describe('dining sim', () => {
         const q: DiningQuestion = procQuestion(rng, kind, 'x');
         expect(new Set(q.options).size).toBe(3);
         expect(q.prompt.length).toBeLessThanOrEqual(80);
-        expect(wrapText(q.prompt, 160).length).toBeLessThanOrEqual(3); // the question panel shows 3 lines
+        expect(wrapText(q.prompt, 160).length).toBeLessThanOrEqual(2); // at most 2 short lines (same at 320 px: the stage scales)
         // Worked out from the words on screen, not from the answer key.
         const ns = (q.prompt.match(/\$?\d+(\.\d+)?/g) ?? []).map(num);
         let ans: number;
         if (kind === 'thirds') {
           expect(ns[0]! % 3).not.toBe(0); // "at least two-thirds" has one clear answer
-          expect(q.prompt).toMatch(/^At least two-thirds/);
+          expect(q.prompt).toMatch(/Two-thirds or more/);
           ans = Math.ceil((2 * ns[0]!) / 3);
         }
         else if (kind === 'quorum') {
@@ -118,10 +118,10 @@ describe('dining sim', () => {
           ans = ns[0]! / 2 + 1;
         } else if (kind === 'abstain') {
           expect((ns[0]! - ns[1]!) % 2).toBe(0); // even voters: "more than half" has no tie
-          expect(q.prompt).toMatch(/More than half/);
+          expect(q.prompt).toMatch(/over half of votes cast/);
           ans = (ns[0]! - ns[1]!) / 2 + 1;
         } else if (kind === 'change2') {
-          expect(q.prompt).toMatch(/^Rego desk: .*Change\?$/); // conference procedure, not shopping
+          expect(q.prompt).toMatch(/^[A-Z][a-z ]+ \$\d+ \+ [a-z ]+ \$\d+\. Paid \$\d+\. Change\?$/); // both fees, plainly summed
           ans = Math.round((ns[2]! - ns[0]! - ns[1]!) * 100) / 100;
         } else ans = ns[0]! - 1 - words[q.prompt.match(/(One|Two|Three) ahead/)![1]!]!;
         const vals = q.options.map(num);
@@ -136,16 +136,25 @@ describe('dining sim', () => {
     }
   });
 
-  it('difficulty: first two simple, a careful first-timer mostly 1-2 stars, 3 only when clean and quick', () => {
+  it('difficulty: a careful first-timer (2.5-3.5 s a read, 88% right) gets 1-2 stars on 80%+ of seeds', () => {
     const grades: Record<string, number> = {};
-    for (let seed = 1; seed <= 40; seed++) {
+    for (let seed = 1; seed <= 100; seed++) {
       const run = runHeadless(diningSim, { seed, bot: bots.human });
       expect(run.state.deck.slice(0, 2).some((q) => q.hard)).toBe(false);
       grades[run.result.grade] = (grades[run.result.grade] ?? 0) + 1;
-      if (run.result.grade === 'unanimous') expect(run.state.wrong).toBe(0);
+      if (run.result.grade === 'unanimous') expect(mistakes(run.state)).toBe(0);
     }
-    expect((grades.amended ?? 0) + (grades.carried ?? 0)).toBeGreaterThanOrEqual(34);
-    expect(grades.unanimous ?? 0).toBeLessThanOrEqual(2);
+    expect((grades.amended ?? 0) + (grades.carried ?? 0)).toBeGreaterThanOrEqual(80);
+  });
+
+  it('stars come from the outcome: 3 clean, 2 at most two mistakes, 1 reached, 0 not reached', () => {
+    const s = { arrivedAt: 100, wrong: 0, slips: 0 } as DiningState;
+    expect(starGrade(s)).toBe('unanimous');
+    expect(starGrade({ ...s, wrong: 1 })).toBe('carried');
+    expect(starGrade({ ...s, slips: 1 })).toBe('carried');
+    expect(starGrade({ ...s, wrong: 1, slips: 1 })).toBe('carried');
+    expect(starGrade({ ...s, wrong: 2, slips: 1 })).toBe('amended');
+    expect(starGrade({ ...s, arrivedAt: -1 })).toBe('lapsed');
   });
 
   it('a quick clean player gets 3 stars; one deliberate miss costs the third star', () => {
@@ -155,7 +164,18 @@ describe('dining sim', () => {
       if (p && s.puzzlesDealt === 3) return s.tick - p.t0 === 72 ? bots.fail(s, rng, tick) : [];
       return bots.win(s, rng, tick);
     };
-    for (let seed = 1; seed <= 20; seed++) expect(runHeadless(diningSim, { seed, bot: missOnce }).result.grade).not.toBe('unanimous');
+    for (let seed = 1; seed <= 20; seed++) expect(runHeadless(diningSim, { seed, bot: missOnce }).result.grade).toBe('carried');
+    // one 4 s dawdle (someone slips past) also costs the third star
+    const dawdleOnce: typeof bots.win = (s, rng, tick) => {
+      const p = s.puzzle;
+      if (p && s.puzzlesDealt === 3) return s.tick - p.t0 === 290 ? bots.win({ ...s, puzzle: { ...p, t0: s.tick - 72 } }, rng, tick) : [];
+      return bots.win(s, rng, tick);
+    };
+    for (let seed = 1; seed <= 20; seed++) {
+      const run = runHeadless(diningSim, { seed, bot: dawdleOnce });
+      expect(run.state.slips).toBe(1);
+      expect(run.result.grade).toBe('carried');
+    }
   });
 
   it('the queue moves on: waiting 6 s a question never reaches the front; quick answers are never passed', () => {
@@ -165,7 +185,7 @@ describe('dining sim', () => {
       expect(slow.state.slips).toBeGreaterThanOrEqual(3);
       expect(runHeadless(diningSim, { seed, bot: bots.win }).state.slips).toBe(0);
     }
-    // Doing nothing: the first person slips past at about 6.5 s, and the gap tightens to 5 s.
+    // Doing nothing: the first person slips past at 4.5 s, and the gap tightens to 3.2 s.
     const ctx = createContext(4, 'unity', { extraTime: false, onFx: () => {} });
     const s: DiningState = diningSim.init(ctx);
     const at: number[] = [];
@@ -174,9 +194,9 @@ describe('dining sim', () => {
       diningSim.step(s, [], ctx);
       if (s.slips > before) at.push(s.tick);
     }
-    expect(at[0]!).toBeGreaterThan(6 * 60);
-    expect(at[0]!).toBeLessThanOrEqual(7 * 60);
-    expect(slipTicks(s)).toBe(5 * 60);
+    expect(at[0]!).toBeGreaterThanOrEqual(3.9 * 60); // 4.5 s at the start, already tightening
+    expect(at[0]!).toBeLessThanOrEqual(4.5 * 60);
+    expect(slipTicks(s)).toBe(Math.round(3.2 * 60));
     expect(s.ahead).toBe(s.line.length - 1); // never past the back of the line
   });
 
@@ -203,7 +223,7 @@ describe('dining sim', () => {
       expect(deck.length).toBe(MAX_QUESTIONS);
       for (const n of [9, 10, MAX_QUESTIONS]) expect(deck.slice(0, n).filter((q) => q.kind === 'dish').length / n).toBeGreaterThanOrEqual(0.6);
       const others = deck.filter((q) => q.kind !== 'dish').map((q) => q.id.split('-')[0]);
-      expect(new Set(others).size).toBe(others.length);
+      expect(new Set(others.slice(0, 5)).size).toBe(Math.min(5, others.length)); // all five kinds before any repeat
       for (let i = 1; i < deck.length; i++) if (deck[i]!.kind !== 'dish') expect(deck[i - 1]!.kind).toBe('dish');
     }
   });
@@ -254,13 +274,12 @@ describe('dining sim', () => {
     }
   });
 
-  it('the first two dish orders in a round need one thing; later ones two', () => {
+  it('only the first question of a round needs one thing; every later dish order two; HALAL only in a pair', () => {
     for (let seed = 1; seed <= 40; seed++) {
-      const dishes = runHeadless(diningSim, { seed, bot: bots.idle }).state.deck.filter((q) => q.kind === 'dish');
-      expect(dishes.length).toBeGreaterThanOrEqual(4);
-      expect(dishes[0]!.needs!.length).toBe(1);
-      expect(dishes[1]!.needs!.length).toBe(1);
-      expect(dishes.slice(2).every((q) => q.needs!.length === 2)).toBe(true);
+      const deck = runHeadless(diningSim, { seed, bot: bots.idle }).state.deck;
+      expect(deck[0]!.needs!.length).toBe(1);
+      expect(deck.slice(2).filter((q) => q.kind === 'dish').every((q) => q.needs!.length === 2)).toBe(true);
+      expect(deck.filter((q) => q.needs?.length === 1).every((q) => q.needs![0] !== 'halalOk')).toBe(true);
     }
   });
 
@@ -298,5 +317,32 @@ describe('dining sim', () => {
     }
     // the play-test case: DAIRY-FREE curry must say why in its name
     expect(DISHES.filter((d) => /curry/i.test(d.name) && d.tags.dairyFree === true).every((d) => /coconut/i.test(d.name))).toBe(true);
+  });
+  it('the bar is full whenever a new question shows, even after a wrong answer or a slow one', () => {
+    const ctx = createContext(7, 'unity', { extraTime: false, onFx: () => {} });
+    const s: DiningState = diningSim.init(ctx);
+    let deals = 0;
+    let prev = s.puzzle;
+    for (let t = 0; t < 40 * 60 && !diningSim.done(s); t++) {
+      const p = s.puzzle;
+      // wait 3 s, then answer wrong every other question
+      const inp = p && s.tick - p.t0 === 180 ? [{ t: 'down' as const, x: LAYOUT.buttons[(p.answer + (deals % 2)) % 3]!.x + 20, y: LAYOUT.buttons[(p.answer + (deals % 2)) % 3]!.y + 10 }] : [];
+      diningSim.step(s, inp, ctx);
+      if (s.puzzle && s.puzzle !== prev) {
+        deals++;
+        expect(s.wait).toBeLessThanOrEqual(1);
+        expect(slipBar(s)).toBeGreaterThan(0.99);
+      }
+      prev = s.puzzle;
+    }
+    expect(deals).toBeGreaterThan(4);
+  });
+
+  it('every two-need HALAL question has a non-pork distractor that fails the other need', () => {
+    for (let seed = 1; seed <= 100; seed++) {
+      const q = dishQuestion(createRng(seed), ['halalOk', 'glutenFree'], 'x');
+      const ds = q.options.map((o) => dishByName.get(o)!);
+      expect(ds.some((d, i) => i !== q.answer && d.tags.halalOk === true && d.tags.glutenFree === false)).toBe(true);
+    }
   });
 });

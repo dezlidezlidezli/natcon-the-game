@@ -37,12 +37,12 @@ const roll = (s: Readonly<DiningState>, salt: number, n: number): number => {
   return ((h ^ (h >>> 16)) >>> 0) % n;
 };
 
-/** A careful first-timer: reads each question for 3-4 s, right about 85% of the time. */
+/** A careful first-timer: reads each question for 2.5-3.5 s, right about 88% of the time. */
 export const human: B = (s) => {
   const p = s.puzzle;
-  if (!p || s.tick - p.t0 !== 180 + roll(s, 1, 61)) return [];
+  if (!p || s.tick - p.t0 !== 150 + roll(s, 1, 61)) return [];
   const right = solve(p);
-  return tapButton(roll(s, 2, 100) < 15 ? (right + 1) % 3 : right);
+  return tapButton(roll(s, 2, 100) < 12 ? (right + 1) % 3 : right);
 };
 
 /** Always right, but waits 6 s on every question: the queue moves on and it never gets served. */

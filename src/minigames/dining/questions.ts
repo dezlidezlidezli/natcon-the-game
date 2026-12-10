@@ -63,12 +63,12 @@ export function procQuestion(rng: ProcRng, kind: ProcKind, id: string): DiningQu
       let v = rng.int(13, 31);
       if (v % 3 === 0) v++;
       const ans = Math.ceil((2 * v) / 3);
-      return proc('vote', id, `At least two-thirds must vote yes. ${v} voting. Fewest yes votes?`, near(rng, ans, 1, 1), n, true);
+      return proc('vote', id, `${v} vote. Two-thirds or more must say yes. Fewest yes votes?`, near(rng, ans, 1, 1), n, true);
     }
     case 'quorum': {
       // Even memberships only, so "half plus one" is unambiguous.
       const m = 2 * rng.int(12, 28);
-      return proc('vote', id, `Quorum is half plus one. ${m} members. How many make quorum?`, near(rng, m / 2 + 1, 1, 1), n, true);
+      return proc('vote', id, `Quorum is half plus one. ${m} members. Quorum is?`, near(rng, m / 2 + 1, 1, 1), n, true);
     }
     case 'abstain': {
       // Majority of those voting: the trap is counting the abstainers (majority of everyone present).
@@ -80,21 +80,21 @@ export function procQuestion(rng: ProcRng, kind: ProcKind, id: string): DiningQu
       const trap = Math.floor(present / 2) + 1;
       const third = rng.pick([ans - 1, ans + 1].filter((x) => x !== trap));
       // "More than half" of an even number of voters: no tie to argue about.
-      return proc('vote', id, `${present} present, ${abst} abstain. More than half of those voting must say yes. Fewest?`, [ans, trap, third], n, true);
+      return proc('vote', id, `${present} here, ${abst} abstain. Yes must be over half of votes cast. Fewest?`, [ans, trap, third], n, true);
     }
     case 'change2': {
       // Conference procedure, not shopping: fees paid at the registration desk.
-      const items: readonly [string, number][] = [['Dinner ticket', 3500], ['Late fee', 1500], ['Badge reprint', 500], ['Day pass', 2500], ['Observer fee', 2000], ['Agenda booklet', 300]];
+      const items: readonly [string, number][] = [['Dinner', 3500], ['Late fee', 1500], ['Badge', 500], ['Day pass', 2500], ['Observer pass', 2000], ['Agenda', 300]];
       const [a, b] = rng.shuffle(items) as [[string, number], [string, number]];
       const cost = a[1] + b[1];
       const paid = cost < 5000 ? 5000 : 10000;
-      return proc('change', id, `Rego desk: ${a[0].toLowerCase()} ${money(a[1])}, ${b[0].toLowerCase()} ${money(b[1])}. Paid ${money(paid)}. Change?`, near(rng, paid - cost, 100, 100), money, false);
+      return proc('change', id, `${a[0]} ${money(a[1])} + ${b[0].toLowerCase()} ${money(b[1])}. Paid ${money(paid)}. Change?`, near(rng, paid - cost, 100, 100), money, false);
     }
     case 'speakers': {
       const pos = rng.int(6, 11);
       const gone = rng.int(1, 3);
       const ord = pos === 11 ? '11th' : `${pos}th`;
-      return proc('queue', id, `You are ${ord} on the speakers list. ${gone === 1 ? 'One' : gone === 2 ? 'Two' : 'Three'} ahead withdraw. How many speak first?`, near(rng, pos - 1 - gone, 1, 1), n, false);
+      return proc('queue', id, `You're ${ord} to speak. ${gone === 1 ? 'One' : gone === 2 ? 'Two' : 'Three'} ahead withdraw. How many before you?`, near(rng, pos - 1 - gone, 1, 1), n, false);
     }
   }
 }
@@ -163,7 +163,7 @@ export const DISHES: readonly Dish[] = [
 /** Needs asked one at a time (the first delegates), and the pairs asked later. */
 /** VEGETARIAN alone is never asked: every dish that fails it has meat, so it would be "spot the
  *  one without meat" (it is still asked in pairs, where the close call is a veg dish). */
-export const ONE_NEEDS: readonly Need[] = ['vegan', 'glutenFree', 'dairyFree', 'nutFree', 'halalOk'];
+export const ONE_NEEDS: readonly Need[] = ['vegan', 'glutenFree', 'dairyFree', 'nutFree'];
 export const TWO_NEEDS: readonly (readonly [Need, Need])[] = [
   ['vegan', 'glutenFree'],
   ['vegetarian', 'glutenFree'],
@@ -171,6 +171,8 @@ export const TWO_NEEDS: readonly (readonly [Need, Need])[] = [
   ['vegan', 'nutFree'],
   ['vegetarian', 'nutFree'],
   ['dairyFree', 'nutFree'],
+  // HALAL only in a pair: the close call is a non-pork dish that fails the other need
+  ['halalOk', 'glutenFree'],
 ];
 
 export const fits = (d: Dish, needs: readonly Need[]): boolean => needs.every((n) => d.tags[n] === true);
@@ -186,6 +188,9 @@ interface PickRng {
 /** The dish plainly has meat (it fails vegetarian): one obvious ground for vegan and vegetarian. */
 export const hasMeat = (d: Dish): boolean => d.tags.vegetarian === false;
 
+/** The dish plainly has pork (it fails halal): the one obvious ground for HALAL. */
+export const hasPork = (d: Dish): boolean => d.tags.halalOk === false;
+
 /**
  * Is this set of offered dishes a fair question for `needs`? Exactly one fits; every other one
  * plainly fails at least one need. With two needs, at least one distractor plainly SATISFIES one
@@ -199,6 +204,7 @@ export function fairDishOptions(ds: readonly Dish[], needs: readonly Need[]): bo
   if (!wrong.every((d) => fails(d, needs).length > 0)) return false;
   if (needs.length === 2 && !wrong.some((d) => fails(d, needs).length === 1 && needs.some((n) => d.tags[n] === true))) return false;
   if (needs.some((n) => n === 'vegan' || n === 'vegetarian') && wrong.filter(hasMeat).length > 1) return false;
+  if (needs.includes('halalOk') && wrong.filter(hasPork).length > 1) return false;
   return true;
 }
 
@@ -214,7 +220,8 @@ export function dishQuestion(rng: PickRng, needs: readonly Need[], id: string): 
     picks = rng.shuffle([...meat, ...rest]).slice(0, 2);
   } else {
     const close = rng.pick(wrong.filter((d) => fails(d, needs).length === 1 && needs.some((n) => d.tags[n] === true)));
-    picks = [close, rng.pick(wrong.filter((d) => d !== close && !(diet && hasMeat(close) && hasMeat(d))))];
+    const halal = needs.includes('halalOk');
+    picks = [close, rng.pick(wrong.filter((d) => d !== close && !(diet && hasMeat(close) && hasMeat(d)) && !(halal && hasPork(close) && hasPork(d))))];
   }
   const opts = rng.shuffle([right, ...picks]);
   const card = needs.map((n) => NEED_LABEL[n]).join(' and ');

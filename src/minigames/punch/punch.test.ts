@@ -355,4 +355,27 @@ describe('punch sim', () => {
     s.served = CUPS - 1;
     expect(isLastCup(s)).toBe(true);
   });
+  it('fill rate is learnable: identical within a tier, steps up only at cup 3 and cup 5', () => {
+    // measured, not read from the table: px poured in 1 s of holding, per cup
+    const ctx = ctxFor(9);
+    const s = punchSim.init(ctx);
+    const perCup: number[] = [];
+    while (perCup.length < CUPS && !punchSim.done(s)) {
+      if (!cupReady(s) || s.cup.level > 0) {
+        punchSim.step(s, [], ctx);
+        continue;
+      }
+      punchSim.step(s, [{ t: 'down' }], ctx);
+      const l0 = s.cup.level;
+      for (let k = 0; k < 60; k++) punchSim.step(s, [], ctx);
+      perCup.push(Math.round((s.cup.level - l0) * 1000) / 1000);
+      punchSim.step(s, [{ t: 'up' }], ctx);
+    }
+    expect(perCup).toHaveLength(CUPS);
+    expect(perCup[0]).toBe(perCup[1]);
+    expect(perCup[2]).toBe(perCup[3]);
+    expect(perCup[4]).toBe(perCup[5]);
+    expect(perCup[2]!).toBeGreaterThan(perCup[1]!);
+    expect(perCup[4]!).toBeGreaterThan(perCup[3]!);
+  });
 });
