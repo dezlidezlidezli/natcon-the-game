@@ -8,7 +8,7 @@ export const meta: MinigameMeta = {
   location: 'L8',
   seconds: 60,
   tutorial: {
-    body: "Match a sheet to a delegate's sign. Drag it to the cog.",
+    body: "Match 3 sheets to each cog's signs.\nDrag each to the cog. Sign 3 cogs.",
     controls: ['drag'],
   },
   moments: {

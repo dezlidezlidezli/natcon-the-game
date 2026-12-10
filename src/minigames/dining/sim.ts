@@ -27,6 +27,9 @@ export const SLIP_TIGHTEN_SECONDS = 20;
 /** People ahead of you at the start, and behind you (so a bump is visible). */
 export const START_AHEAD = 12;
 export const BEHIND = 3;
+/** At most this many people push in past you beyond your best place: then the queue behind holds
+ * (play-test: idling let the count climb from 8 to 15 with no visible cause). */
+export const PUSH_CAP = 3;
 /** Never more than this many questions in a round. */
 export const MAX_QUESTIONS = 20;
 /** After a right answer: the tick shows briefly, then the next question is up (0.4 s). */
@@ -137,7 +140,9 @@ export interface DiningState {
   /** Tick the out phase started, or -1. */
   outAt: number;
   /** Last resolved answer (for the view's animation and popups). */
-  last: { kind: LastKind; tick: number; picked: number; answer: number; passed: number; points: number; puzzle: string; options: string[]; why: string } | null;
+  last: { kind: LastKind; tick: number; picked: number; answer: number; passed: number; points: number; puzzle: string; prompt: string; options: string[]; why: string } | null;
+  /** People who pushed in past you since you last moved forward (the view's "2 pushed in"). */
+  pushed: number;
   /** Ticks when arriving at the bain-marie, or -1. */
   arrivedAt: number;
   secondsLeftOnArrival: number;
@@ -187,8 +192,11 @@ export function nextStar(s: Readonly<DiningState>): string {
   return s.wrong > 0 ? 'No wrong answers' : 'Nobody slipping past';
 }
 
+/** Nobody more pushes in: PUSH_CAP places behind your best, or nobody left behind you. */
+export const queueHolds = (s: Readonly<DiningState>): boolean => s.ahead >= Math.min(s.line.length - 1, s.bestAhead + PUSH_CAP);
+
 /** How full the queue bar on the card is (1 = just refilled, 0 = someone slips past). */
-export const slipBar = (s: Readonly<DiningState>): number => Math.max(0, 1 - s.wait / slipTicks(s));
+export const slipBar = (s: Readonly<DiningState>): number => (queueHolds(s) ? 1 : Math.max(0, 1 - s.wait / slipTicks(s)));
 
 /** Trays left on the bain-marie: they empty as the clock runs. */
 export function traysLeft(s: Readonly<DiningState>): number {
@@ -251,7 +259,8 @@ function answer(s: DiningState, ctx: MinigameContext, picked: number): void {
       points = 50 + 10 * Math.min(s.combo - 1, 4);
       s.score += points;
     }
-    s.last = { kind: 'slip', tick: s.tick, picked, answer: p.answer, passed, points, puzzle: p.kind, options: p.options, why: '' };
+    s.pushed = 0;
+    s.last = { kind: 'slip', tick: s.tick, picked, answer: p.answer, passed, points, puzzle: p.kind, prompt: p.prompt, options: p.options, why: '' };
     ctx.fx('good', { combo: s.combo, points });
     if (p.kind === 'change') addMoment(s, ctx, 'exact-change');
     if (s.ahead === 0) arrive(s, ctx);
@@ -263,7 +272,7 @@ function answer(s: DiningState, ctx: MinigameContext, picked: number): void {
   // A wrong answer costs the feedback second and the third star, not a place (forgiving: the
   // queue pressure is the bar; the person behind slips past only when it runs out).
   const passed = -1;
-  s.last = { kind: 'bump', tick: s.tick, picked, answer: p.answer, passed, points: 0, puzzle: p.kind, options: p.options, why: p.why?.[picked] ?? '' };
+  s.last = { kind: 'bump', tick: s.tick, picked, answer: p.answer, passed, points: 0, puzzle: p.kind, prompt: p.prompt, options: p.options, why: p.why?.[picked] ?? '' };
   ctx.fx('bad', { why: p.kind });
 }
 
@@ -271,7 +280,7 @@ function answer(s: DiningState, ctx: MinigameContext, picked: number): void {
 function slipPast(s: DiningState, ctx: MinigameContext): void {
   s.wait = 0;
   const p = s.puzzle;
-  if (!p || s.ahead >= s.line.length - 1) return;
+  if (!p || queueHolds(s)) return;
   const passed = (s.line[s.ahead + 1] as Person).id;
   swap(s, s.ahead, s.ahead + 1);
   s.ahead++;
@@ -279,8 +288,9 @@ function slipPast(s: DiningState, ctx: MinigameContext): void {
   s.bumps++;
   addMoment(s, ctx, 'bumped-back');
   s.combo = 0;
-  s.last = { kind: 'passed', tick: s.tick, picked: -1, answer: p.answer, passed, points: 0, puzzle: p.kind, options: p.options, why: '' };
-  ctx.fx('passed', {});
+  s.pushed++;
+  s.last = { kind: 'passed', tick: s.tick, picked: -1, answer: p.answer, passed, points: 0, puzzle: p.kind, prompt: p.prompt, options: p.options, why: '' };
+  ctx.fx('passed', { n: s.pushed });
 }
 
 function arrive(s: DiningState, ctx: MinigameContext): void {
@@ -360,6 +370,7 @@ export const diningSim: MinigameSim<DiningState, DiningInput> = {
       pace: 1,
       outAt: -1,
       last: null,
+      pushed: 0,
       arrivedAt: -1,
       secondsLeftOnArrival: 0,
       demo: true,
@@ -399,7 +410,7 @@ export const diningSim: MinigameSim<DiningState, DiningInput> = {
       s.tick++;
       return;
     }
-    if (s.puzzle && s.tick > 0) {
+    if (s.puzzle && s.tick > 0 && !queueHolds(s)) {
       s.wait++;
       if (s.wait >= slipTicks(s)) slipPast(s, ctx);
     }

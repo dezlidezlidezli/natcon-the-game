@@ -545,8 +545,8 @@ export const MINIGAMES = {
     title: 'Quorum Pull',
     doorSign: 'AUDITORIUM',
     tutorial: [
-      'Walk up to delegates and they follow you, up to three at a time.',
-      'Lead them out the lit doors. Get the room under five by the bell.',
+      'Walk into delegates and they follow you. Lead them out the lit doors.',
+      'Get 8 out by the bell. When the door dial fills, one walks back in.',
     ],
     win: [
       'Inquorate! The Chair stares at the empty seats.',

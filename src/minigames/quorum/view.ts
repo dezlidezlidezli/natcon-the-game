@@ -20,8 +20,8 @@ import {
   step, worldTex, rect, type Character,
 } from '../../view/render';
 import {
-  CATCH_SHOW, DOOR_PT, FOLLOW_R, NEEDED, PEEL_TICKS, ROOM, STEWARD_COOL, STEWARD_R, followers, ledNet, nearestFree, nextTarget, showDemo, stewardWarn, type Delegate, type QuorumInput,
-  type QuorumState,
+  CATCH_SHOW, DOOR_PT, FOLLOW_R, NEEDED, PEEL_TICKS, RETURN_MAX, ROOM, STEWARD_COOL, STEWARD_R, followers, nearestFree, nextTarget, returnDial, showDemo, stewardWarn,
+  type Delegate, type DelegateKind, type QuorumInput, type QuorumState,
 } from './sim';
 import { STICK_RADIUS } from '../../view/kit/input';
 
@@ -29,6 +29,10 @@ import { STICK_RADIUS } from '../../view/kit/input';
 const STICK_FULL = 0.78;
 /** Where the Chair stands, against the back wall right of the doors (behind the walkable floor). */
 const CHAIR_AT = { x: 146, y: 102 };
+/** The door dial on the wall left of the doors: fills until the next leaver walks back in. */
+const DIAL = { x: 29, y: 70, r: 11 };
+/** The "outside" strip under the guide line: one slot per person who must leave. */
+const STRIP = { x: 4, y: 20, w: 172, h: 19 };
 /** Bubbles keep this far inside the stage edges. */
 const EDGE = 8;
 
@@ -101,8 +105,14 @@ const ARROW_DOWN = ['#########', '#ooooooo#', '.#ooooo#.', '..#ooo#..', '...#o#.
 const ARROW_UP = ['....#....', '...#o#...', '..#ooo#..', '.#ooooo#.', '#ooooooo#', '#########'];
 /** The steward's whistle (shown while they warn and when they send people back). */
 const WHISTLE = ['..####.....', '.#oooo#....', '#oo##oo####', '#o#..#ooooo#', '#oo##oo####', '.#oooo#....', '..####.....'];
-/** Why a leaver walked back in: said in their bubble (picked per return, view only). */
-const BACK_WHY = ['Forgot my lanyard', 'Is there a vote?', 'Left my bag!', 'Free coffee in here?', 'Wrong door, sorry'];
+/** The back arrow on a steward's zone sign (two of your line, sent back to their seats). */
+const BACK_ARROW = ['...o.....', '..oro....', '.orrooooo', 'orrrrrrro', '.orrooooo', '..oro....', '...o.....'];
+/** The dial's centre: someone walking in (down through the doorway). */
+const IN_ICON = ['.ooo.', '.owo.', '.ooo.', 'ooooo', 'o.o.o', '..o..', 'ooooo', '.ooo.', '..o..'];
+/** Body colour of a delegate's mini figure in the outside strip. */
+const KIND_COL: Record<DelegateKind, string> = {
+  unity: PAL.unity[1], left: PAL.left[2], salt: PAL.salt[1], grassroots: PAL.grassroots[1], observer: PAL.observer[1], liberal: PAL.liberal[0], delegate: PAL.metal[2],
+};
 /** Seconds the steward's "Back inside!" beat stays up after a catch. */
 const CATCH_BEAT = 1.6;
 
@@ -233,15 +243,16 @@ export function createQuorumView(host: ViewHost): MinigameView<QuorumState, Quor
   const sign = signBoard('MAIN DOORS', Math.min(6, doorW + 2.4));
   sign.position.set((doorL + doorR) / 2, H - 0.6, wallZ + 0.05);
   scene.add(sign);
-  // Rows of auditorium seats along the side walls (outside the play area).
+  // Floor cushions in rows along the side walls: flat, so nothing you can walk over looks like
+  // something you could bump into (the walls are the only blockers; play-test: "stuck on a seat").
   const seatM = col(PAL.asphalt[1]);
-  const seatBack = col(PAL.asphalt[2]);
+  const seatTop = col(PAL.asphalt[2]);
   const seats = new THREE.Group();
   for (let i = 0; i < 9; i++) {
     for (const x of [leftX + 0.9, rightX - 0.9]) {
       const z = wallZ + 3 + i * 2.2;
-      box(1.1, 0.5, 1.1, seatM, x, 0.4, z, seats);
-      box(1.1, 0.9, 0.25, seatBack, x, 0.85, z + 0.5, seats);
+      box(1.1, 0.12, 1.1, seatM, x, 0.06, z, seats);
+      box(0.9, 0.06, 0.9, seatTop, x, 0.15, z, seats);
     }
   }
   merge(seats, OUTLINE.prop);
@@ -312,7 +323,7 @@ export function createQuorumView(host: ViewHost): MinigameView<QuorumState, Quor
   const capM = col(PAL.vest[1]);
   const stewards = [0, 1].map((i) => {
     // Bigger than a delegate, in a hi-vis vest and cap: plainly not someone to collect.
-    const ch = makeCharacter({ kind: 'secretariat', seed: host.seed * 13 + i * 5, tag: null, pose: 'idle', mouth: 'flat', scale: 1.5 });
+    const ch = makeCharacter({ kind: 'secretariat', seed: host.seed * 13 + i * 5, tag: null, pose: 'idle', mouth: 'flat', scale: 1.3 });
     const capGroup = new THREE.Group();
     box(0.74, 0.16, 0.7, capM, 0, 0.38, 0, capGroup);
     box(0.58, 0.07, 0.34, capM, 0, 0.32, 0.46, capGroup);
@@ -377,6 +388,8 @@ export function createQuorumView(host: ViewHost): MinigameView<QuorumState, Quor
   /** The arrow over you (your colour, not the doors' yellow). */
   const arrowYou = sprite(ARROW_DOWN, { '#': INK, o: PAL.you[2] });
   const whistle = sprite(WHISTLE, { '#': INK, o: PAL.vest[1] });
+  const backArrow = sprite(BACK_ARROW, { o: INK, r: PAL.ui.bad });
+  const inIcon = sprite(IN_ICON, { o: INK, w: PAL.skin[0] });
   const anchorV = new THREE.Vector3();
   let now = 0;
   let lastPopup = -9;
@@ -438,22 +451,107 @@ export function createQuorumView(host: ViewHost): MinigameView<QuorumState, Quor
   function drawGauge(ctx: Ctx, s: Readonly<QuorumState>, t: number): void {
     panel(ctx, { x: 2, y: 2, w: STAGE_W - 4, h: 16 }, PAL.ui.chip, { border: INK });
     const guide = `Get ${NEEDED} out the doors`;
-    // Eight pips: one per person who must leave (filled as they go; all flash on the win).
-    const PIP = 7;
-    const gw = 12 + textWidth(guide) + 6 + NEEDED * PIP;
+    const gw = 12 + textWidth(guide);
     const gx = Math.floor((STAGE_W - gw) / 2);
     drawSprite(ctx, arrowUp, gx, 6);
     drawText(ctx, guide, gx + 12, 6, PAL.paper);
-    const out = Math.max(0, Math.min(NEEDED, ledNet(s)));
+    drawStrip(ctx, s, t);
+  }
+
+  /** A tiny delegate (head and body in their colours) for the outside strip. */
+  function mini(ctx: Ctx, x: number, y: number, body: string, hair: string): void {
+    ctx.fillStyle = INK;
+    ctx.fillRect(x + 2, y, 7, 6);
+    ctx.fillRect(x + 1, y + 6, 9, 7);
+    ctx.fillStyle = PAL.skin[0];
+    ctx.fillRect(x + 3, y + 1, 5, 4);
+    ctx.fillStyle = hair;
+    ctx.fillRect(x + 3, y + 1, 5, 2);
+    ctx.fillStyle = body;
+    ctx.fillRect(x + 2, y + 7, 7, 5);
+  }
+
+  /**
+   * Outside the doors: one slot per person who must leave, filled with whoever is out (in the
+   * order they left). The next one the door dial will send back in is ringed in the dial's amber.
+   */
+  function drawStrip(ctx: Ctx, s: Readonly<QuorumState>, t: number): void {
+    panel(ctx, STRIP, PAL.ui.chip, { border: INK });
+    const label = 'Outside';
+    drawText(ctx, label, STRIP.x + 5, STRIP.y + 6, PAL.paper);
+    const out = s.dels.filter((d) => d.st === 'out' || d.st === 'leaving').sort((a, b) => (a.st === b.st ? a.at - b.at : a.st === 'out' ? -1 : 1));
+    const dial = returnDial(s);
+    const x0 = STRIP.x + 9 + textWidth(label);
+    const SW = Math.floor((STRIP.x + STRIP.w - 3 - x0) / NEEDED);
     const flash = s.phase === 'won' && Math.floor(t * 6) % 2 === 0;
-    const px0 = gx + 12 + textWidth(guide) + 6;
     for (let i = 0; i < NEEDED; i++) {
-      const x = px0 + i * PIP;
-      // Filled: a yellow block; still to go: a hollow pale box.
-      ctx.fillStyle = i < out ? INK : PAL.metal[2];
-      ctx.fillRect(x, 5, 6, 9);
-      ctx.fillStyle = i < out ? (flash ? PAL.paper : PAL.marker[1]) : PAL.ui.chip;
-      ctx.fillRect(x + 1, 6, 4, 7);
+      const x = x0 + i * SW;
+      const y = STRIP.y + 3;
+      const d = out[i];
+      // an empty slot: a dim doorway-shaped hole
+      ctx.fillStyle = flash ? PAL.marker[1] : PAL.asphalt[0];
+      ctx.fillRect(x, y, SW - 2, 14);
+      if (!d) continue;
+      // the one the dial sends back next (the oldest who is fully outside)
+      const next = i === 0 && d.st === 'out' && dial.left > 0 && s.phase === 'play';
+      if (next && (!dial.tell || Math.floor(t * 4) % 2 === 0)) {
+        ctx.fillStyle = PAL.marker[1];
+        ctx.fillRect(x - 1, y - 1, SW, 16);
+        ctx.fillStyle = PAL.asphalt[0];
+        ctx.fillRect(x, y, SW - 2, 14);
+      }
+      mini(ctx, x + Math.floor((SW - 2 - 11) / 2), y + 1, KIND_COL[d.kind], PAL.hair[(d.id * 3) % 4] as string);
+    }
+  }
+
+  /**
+   * The door dial (on the wall beside the doors): an amber wedge fills until the moment the oldest
+   * leaver walks back in; when full, in they come. Grey while nobody is outside (nobody to come
+   * back), and three pips under it for the returns still possible. Gone once all three are used.
+   */
+  function drawDial(ctx: Ctx, s: Readonly<QuorumState>, t: number): void {
+    const d = returnDial(s);
+    if (d.left <= 0) return;
+    const { x: cx, y: cy, r } = DIAL;
+    const blink = d.tell && Math.floor(t * 5) % 2 === 0;
+    const wedge = d.armed ? (blink ? PAL.paper : PAL.marker[1]) : PAL.metal[1];
+    const a1 = -Math.PI / 2 + d.fill * Math.PI * 2;
+    for (let yy = -r - 1; yy <= r + 1; yy++) {
+      for (let xx = -r - 1; xx <= r + 1; xx++) {
+        const dd = Math.hypot(xx, yy);
+        if (dd > r + 1.2) continue;
+        let c: string = INK;
+        if (dd <= r - 0.6) {
+          let a = Math.atan2(yy, xx);
+          if (a < -Math.PI / 2) a += Math.PI * 2;
+          c = a <= a1 && d.fill > 0 ? wedge : PAL.asphalt[1];
+        }
+        ctx.fillStyle = c;
+        ctx.fillRect(cx + xx, cy + yy, 1, 1);
+      }
+    }
+    drawSprite(ctx, inIcon, cx - 2, cy - 4);
+    // returns still possible: lit pips; used ones go dark
+    for (let i = 0; i < RETURN_MAX; i++) {
+      const px0 = cx - 10 + i * 7;
+      ctx.fillStyle = INK;
+      ctx.fillRect(px0, cy + r + 3, 6, 6);
+      ctx.fillStyle = i < d.left ? PAL.marker[1] : PAL.asphalt[0];
+      ctx.fillRect(px0 + 1, cy + r + 4, 4, 4);
+    }
+  }
+
+  /** Before the player first moves: dim everything but a circle round you. */
+  function spotlight(ctx: Ctx, x: number, y: number, r: number): void {
+    ctx.fillStyle = 'rgba(20,12,8,0.55)';
+    for (let yy = 0; yy < STAGE_H; yy++) {
+      const dy = yy - y;
+      const half = Math.abs(dy) < r ? Math.floor(Math.sqrt(r * r - dy * dy)) : -1;
+      if (half < 0) ctx.fillRect(0, yy, STAGE_W, 1);
+      else {
+        ctx.fillRect(0, yy, Math.max(0, x - half), 1);
+        ctx.fillRect(x + half, yy, Math.max(0, STAGE_W - x - half), 1);
+      }
     }
   }
 
@@ -529,9 +627,11 @@ export function createQuorumView(host: ViewHost): MinigameView<QuorumState, Quor
         let fy = d.y;
         const od = Math.hypot(fx - s.me.x, fy - s.me.y);
         if (d.st === 'follow' && od < 14) {
-          const ux = od > 0.5 ? (fx - s.me.x) / od : 1;
+          let ux = od > 0.5 ? (fx - s.me.x) / od : 1;
           const uy = od > 0.5 ? (fy - s.me.y) / od : 0;
-          fx = s.me.x + ux * 14;
+          // nudged towards the middle of the room, never past a wall (off the screen edge)
+          if (s.me.x + ux * 14 > ROOM.right || s.me.x + ux * 14 < ROOM.left) ux = -ux;
+          fx = Math.max(ROOM.left, Math.min(ROOM.right, s.me.x + ux * 14));
           fy = s.me.y + Math.max(-0.2, uy) * 14;
         }
         toWorld(fx, fy, v.pos);
@@ -577,6 +677,11 @@ export function createQuorumView(host: ViewHost): MinigameView<QuorumState, Quor
       // ---------------------------------------------------------------- 2D layer
       const ctx = host.ctx;
       if (s.phase === 'done') return;
+      // Who you are: through the 3-2-1 and until you first move, a spotlight on you.
+      if (s.phase === 'play' && (s.tick === 0 || (!s.started && s.tick < 2 * 60))) {
+        const c = toStage(me.root.getWorldPosition(anchorV));
+        spotlight(ctx, c.x, c.y - 12, 30);
+      }
       drawGauge(ctx, s, t);
       if (s.phase === 'won') {
         // The beat: the counter is full, a banner says it, and the Chair reacts.
@@ -648,14 +753,16 @@ export function createQuorumView(host: ViewHost): MinigameView<QuorumState, Quor
       // The doors are always marked while you lead a line, when stuck, and while someone walks back
       // in (drawn first, so the bubbles sit on top of it).
       if (s.returnAt >= 0 || walkingIn || leading || (hint && teach === null)) drawSprite(ctx, arrowDown, ROOM.doorX - 9, ROOM.wallY - 15 + bob * 2, { scale: 2 });
-      if (s.returnAt >= 0) bubble(ctx, 'Someone is coming back!', ROOM.doorX, ROOM.wallY - 2, { fill: PAL.marker[2], avoid: you });
-      // A returner says why they came back (walk past to collect them again).
+      // The door dial: the real rule (a timer), always in view while a return can still happen.
+      drawDial(ctx, s, t);
+      // The first time it fills: one line that says what the dial means.
+      if (s.returnAt >= 0 && s.returns === 0) bubble(ctx, 'Dial full: one walks back in', DIAL.x + 40, DIAL.y - 26, { fill: PAL.marker[2], avoid: you });
+      // A returner pauses just inside, unsure (walk past to collect them again).
       for (const d of s.dels) {
         if (d.st !== 'back') continue;
         dels[d.id]?.ch.anchor.getWorldPosition(anchorV);
         const p = toStage(anchorV);
-        const why = BACK_WHY[(d.id + Math.floor(d.at / 7)) % BACK_WHY.length] as string;
-        bubble(ctx, why, p.x, Math.max(YOU_MIN_Y - 4, p.y - 18), { avoid: you });
+        bubble(ctx, '?', p.x, Math.max(YOU_MIN_Y - 4, p.y - 18), { avoid: you });
       }
 
       // Stewards: while your line is close they warn ("Keep clear!"), while it is in their zone the
@@ -665,6 +772,16 @@ export function createQuorumView(host: ViewHost): MinigameView<QuorumState, Quor
         if (!v) return;
         v.ch.anchor.getWorldPosition(anchorV);
         const p = toStage(anchorV);
+        // The zone's sign on the floor beside it, from the start: two of your line, sent back.
+        const SG = { w: 36, h: 17 };
+        const zx = Math.round(w.x + (w.x > ROOM.doorX ? -STEWARD_R - SG.w - 2 : STEWARD_R + 2));
+        const zy = Math.round(w.y - 10);
+        if (!hitsYou(zx, zy, SG.w, SG.h)) {
+          panel(ctx, { x: zx, y: zy, w: SG.w, h: SG.h }, PAL.vest[2], { border: INK });
+          mini(ctx, zx + 2, zy + 2, PAL.you[1], PAL.hair[1]);
+          mini(ctx, zx + 11, zy + 2, PAL.you[1], PAL.hair[2]);
+          drawSprite(ctx, backArrow, zx + 25, zy + 5);
+        }
         const since = (s.tick - (w.cool - STEWARD_COOL)) / 60;
         if (w.cool > s.tick && since < CATCH_BEAT) {
           bubble(ctx, 'Back inside!', p.x, p.y - 16, { fill: PAL.vest[1], icon: whistle, avoid: you });

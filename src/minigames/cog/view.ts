@@ -324,17 +324,17 @@ export function createCogView(host: ViewHost): MinigameView<CogState, CogInput> 
     const chip = `Cog ${Math.min(GOAL, s.phase === 'signing' ? s.cogs : s.cogs + 1)}/${GOAL}`;
     const cw = textWidth(chip) + 6;
     // right of the line (the guide panel runs to stage x 190; 186 is on screen at 390 and 320)
-    panel(ctx, { x: 186 - cw, y: 2, w: cw, h: 11 }, PAL.marker[1], { border: INK });
-    drawText(ctx, chip, 189 - cw, 4, INK);
+    panel(ctx, { x: 186 - cw, y: 1, w: cw, h: 11 }, PAL.marker[1], { border: INK });
+    drawText(ctx, chip, 189 - cw, 3, INK);
     // mini sheet
-    panel(ctx, { x: 4, y: 3, w: 9, h: 10 }, PAL.paper, { border: INK });
-    fill(ctx, 5, 4, 7, 3, PAL.path[2]);
-    drawText(ctx, '▶', 15, 4, PAL.marker[2]);
+    panel(ctx, { x: 4, y: 2, w: 9, h: 10 }, PAL.paper, { border: INK });
+    fill(ctx, 5, 3, 7, 3, PAL.path[2]);
+    drawText(ctx, '▶', 15, 3, PAL.marker[2]);
     // mini cog
-    disc(ctx, 27, 8, 5, INK);
-    disc(ctx, 27, 8, 4, PAL.marker[0]);
-    disc(ctx, 27, 8, 1, PAL.paper);
-    drawText(ctx, decoyHint(s) ? 'Not on a sign? Leave it' : 'Drag matches to the cog', 36, 4, PAL.paper);
+    disc(ctx, 27, 7, 5, INK);
+    disc(ctx, 27, 7, 4, PAL.marker[0]);
+    disc(ctx, 27, 7, 1, PAL.paper);
+    drawText(ctx, decoyHint(s) ? 'Not on a sign? Leave it' : 'Drag matches to the cog', 36, 3, PAL.paper);
   }
 
   /** First cog only, after the first match: sheets nobody holds up are meant to be left. */

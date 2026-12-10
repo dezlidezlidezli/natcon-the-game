@@ -77,8 +77,8 @@ export const LAYOUT = {
     { x: 63, y: 18, w: 54, h: 28 },
     { x: 124, y: 18, w: 54, h: 28 },
   ] as Rect[],
-  /** The pinned one-line guide at the top of the stage. */
-  guide: { x: 0, y: 0, w: 180, h: 15 } as Rect,
+  /** The pinned one-line guide at the top of the stage (13 px: a clear gap above the signs at 320). */
+  guide: { x: 0, y: 0, w: 180, h: 13 } as Rect,
   /** Delegate stand points (stage px, feet line) for the 3D scene to aim at. */
   seats: [30, 90, 150],
   /** The copier tray: three sheet slots. */
@@ -536,6 +536,17 @@ export const GRADE_COGS: readonly [number, number, number] = [2, GOAL, GOAL];
 export const cleanRound = (s: Readonly<CogState>): boolean =>
   s.cogs >= GOAL && s.wrong <= CLEAN_WRONG && s.tick <= CLEAN_SECONDS * STEP_HZ;
 
+/** What the next star needs, in a few words that fit the card at 320 px (null at three stars). */
+export function nextStar(s: Readonly<CogState>): string | null {
+  if (s.cogs < GRADE_COGS[0]) return `Sign ${GRADE_COGS[0]} cogs`;
+  if (s.cogs < GOAL) return `Sign all ${GOAL} cogs`;
+  if (cleanRound(s)) return null;
+  const slow = s.tick > CLEAN_SECONDS * STEP_HZ;
+  const sloppy = s.wrong > CLEAN_WRONG;
+  if (slow && sloppy) return `${CLEAN_WRONG} wrong max, in ${CLEAN_SECONDS} s`;
+  return sloppy ? `At most ${CLEAN_WRONG} wrong sheets` : `All ${GOAL} within ${CLEAN_SECONDS} s`;
+}
+
 export function resultCog(s: Readonly<CogState>): MinigameResult {
   const score = Math.max(0, Math.round(s.score));
   const copy = MINIGAMES.cog;
@@ -543,6 +554,8 @@ export function resultCog(s: Readonly<CogState>): MinigameResult {
     { label: 'Cogs signed', value: String(s.cogs) },
     { label: 'Wrong sheets', value: String(s.wrong) },
   ];
+  const next = nextStar(s);
+  if (next) stats.push({ label: 'Next star', value: next });
   const base = { score, stats, moments: [...s.moments] };
   if (s.cogs < GRADE_COGS[0]) {
     const quip = s.wrong > 0 ? copy.lose[2] : COG_LINES.bell;

@@ -4,7 +4,7 @@ import { FACTION_IDS } from '../../sim/ids';
 import { createRng } from '../../sim/rng';
 import type { Bot } from '../../sim/minigame';
 import {
-  DAWDLE, RETURN_TELL, STEWARD_WARN, STEWARD_WARN_FIRST, DOOR_IN, DOOR_PT, KEEP, NEEDED, PEEL_TICKS, ticksLeft, PEOPLE, RETURN_FIRST, RETURN_SPOT, ROOM, WALL_PAD, followers, nearestFree, peopleIn, quorumSim, toGo,
+  DAWDLE, RETURN_TELL, returnDial, confine, SEATS_AT, STEWARD_ROWS, STEWARD_WARN, STEWARD_WARN_FIRST, DOOR_IN, DOOR_PT, KEEP, NEEDED, PEEL_TICKS, ticksLeft, PEOPLE, RETURN_FIRST, RETURN_SPOT, ROOM, WALL_PAD, followers, nearestFree, peopleIn, quorumSim, toGo,
   type QuorumInput, type QuorumState,
 } from './sim';
 import { bots, makeHuman } from './bots';
@@ -33,7 +33,7 @@ describe('quorum sim', () => {
   });
 
   it('the tutorial says how people join and where to take them', () => {
-    expect(meta.tutorial.body).toBe('Walk into delegates to collect them.\nLead 8 out the doors to break quorum.\nStewards send your tail back.');
+    expect(meta.tutorial.body).toBe('Walk into delegates. Lead 8 outside.\nDoor dial full? One walks back in.\nStewards send your tail back.');
     expect(meta.tutorial.body).toContain(`Lead ${NEEDED} out`);
   });
 
@@ -242,6 +242,78 @@ describe('quorum sim', () => {
     st2.me.y = RETURN_SPOT.y + 10;
     quorumSim.step(st2, [], ctx);
     expect(st2.dels[9]!.st).toBe('follow');
+  });
+
+  it('the door dial shows the real rule: it fills to full exactly when someone walks back in, and the count never falls otherwise', () => {
+    for (let seed = 1; seed <= 20; seed++) {
+      for (const bot of [makeHuman(), bots.chaos, bots.wander, bots.optimal]) {
+        const ctx = createContext(seed, 'unity');
+        const st = quorumSim.init(ctx);
+        const rng = createRng(seed * 7 + 1);
+        let prevNet = 0;
+        let prevDial = returnDial(st);
+        for (let tick = 0; st.phase === 'play' && tick < 50 * 60; tick++) {
+          quorumSim.step(st, bot(st, rng, tick), ctx);
+          const net = st.exits - st.returns;
+          const dial = returnDial(st);
+          if (net < prevNet) {
+            // the moment before: the dial was blinking ("tell") and all but full
+            expect(prevDial.tell, `seed ${seed} t ${tick}`).toBe(true);
+            expect(prevDial.fill, `seed ${seed} t ${tick}`).toBeGreaterThan(0.95);
+            expect(net).toBe(prevNet - 1);
+          }
+          // between returns the dial only ever runs forward
+          if (dial.left === prevDial.left && dial.left > 0) {
+            expect(dial.fill, `seed ${seed} t ${tick}`).toBeGreaterThanOrEqual(prevDial.fill - 1e-9);
+          }
+          prevNet = net;
+          prevDial = dial;
+        }
+      }
+    }
+  });
+
+  it('wall slide: walking the whole wall perimeter and round every seat never snags', () => {
+    const ctx = createContext(3, 'unity');
+    const st = quorumSim.init(ctx);
+    for (const w of st.stewards) w.cool = 1e9;
+    st.dels = [];
+    const go = (tx: number, ty: number, push: [number, number]): void => {
+      // steer to (tx, ty) while also pushing into the wall: progress must never stall
+      let stall = 0;
+      for (let i = 0; i < 60 * 30 && Math.hypot(st.me.x - tx, st.me.y - ty) > 2; i++) {
+        const dx = tx - st.me.x;
+        const dy = ty - st.me.y;
+        const l = Math.hypot(dx, dy) || 1;
+        const x0 = st.me.x;
+        const y0 = st.me.y;
+        quorumSim.step(st, [{ t: 'stick', x: dx / l + push[0], y: dy / l + push[1], on: true }], ctx);
+        stall = Math.hypot(st.me.x - x0, st.me.y - y0) < 0.05 ? stall + 1 : 0;
+        expect(stall, `stalled at ${st.me.x.toFixed(1)},${st.me.y.toFixed(1)} heading ${tx},${ty}`).toBeLessThan(10);
+        st.tick = Math.min(st.tick, 60);
+      }
+      expect(Math.hypot(st.me.x - tx, st.me.y - ty)).toBeLessThanOrEqual(2.5);
+    };
+    const top = ROOM.wallY + WALL_PAD;
+    const bot = ROOM.bottom + 6;
+    // clockwise along every wall, leaning into it, and into the doorway nook and out again
+    go(ROOM.left, top, [-0.5, -0.5]);
+    go(ROOM.doorX - DOOR_IN, top, [0, -0.6]);
+    go(ROOM.doorX, ROOM.wallY + 5, [0, -0.6]);
+    go(ROOM.doorX + DOOR_IN, top, [0.3, -0.6]);
+    go(ROOM.right, top, [0, -0.6]);
+    go(ROOM.right, bot, [0.6, 0]);
+    go(ROOM.left, bot, [0, 0.6]);
+    go(ROOM.left, top, [-0.6, 0]);
+    // round every seat (nothing drawn there is solid, so a loop round each one is free)
+    for (const seat of SEATS_AT) {
+      for (let a = 0; a <= 8; a++) {
+        const ang = (a / 8) * Math.PI * 2;
+        const p = confine(seat.x, seat.y, seat.x + Math.cos(ang) * 16, seat.y + Math.sin(ang) * 16, bot);
+        go(p.x, p.y, [0, 0]);
+      }
+    }
+    expect(STEWARD_ROWS.length).toBe(2);
   });
 
   it('returns: none before 12 s, then 8 s apart, at most 3', () => {

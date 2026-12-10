@@ -311,8 +311,15 @@ function buildRoom(s: KeytowelState, ctx: MinigameContext): void {
   const order = ctx.rng.shuffle(slots);
   const gags = ctx.rng.shuffle(GAG_ITEMS);
   // Rooms 1-3: every cover looks different. Room 4: one look-alike pair. Room 5: two pairs.
-  const kinds = ctx.rng.shuffle(COVERS);
+  let kinds = ctx.rng.shuffle(COVERS);
   const pairs = LOOKALIKE_PAIRS[s.room] ?? 0;
+  // Two pairs: one warm and one cool, never the two flat white-topped kinds (doona and laundry),
+  // so the two pairs are plainly different from each other while each pair's twins look alike.
+  if (pairs >= 2) {
+    const warm: Cover = ctx.rng.chance(0.5) ? 'pizza' : 'laundry';
+    const cool: Cover = warm === 'laundry' ? 'bags' : ctx.rng.chance(0.5) ? 'doona' : 'bags';
+    kinds = [warm, cool, ...kinds.filter((k) => k !== warm && k !== cool)];
+  }
   const covers: Cover[] = [];
   for (let i = 0; i < pairs; i++) covers.push(kinds[i] as Cover, kinds[i] as Cover);
   for (let i = pairs; covers.length < n; i++) covers.push(kinds[i % kinds.length] as Cover);
@@ -567,15 +574,6 @@ export function winQuip(wrong: number, secondsLeft: number, pick: number): strin
   return COPY.win[pool[pick % pool.length] as number] as string;
 }
 
-/** The result row that says why the room deposit dropped (the card's own deposit row gives no reason). */
-export function depositRow(docks: readonly DepositDock[]): { label: string; value: string } | null {
-  if (!docks.length) return null;
-  const total = docks.reduce((n, d) => n + d.amount, 0);
-  const bus = docks.length > 1 ? 'bus' : 'missed bus';
-  const why = docks.map((d) => (d.reason.startsWith('Missed') ? bus : d.reason.startsWith('Towel') ? 'no towel' : 'no key'));
-  return { label: `Deposit: ${why.join(', ')}`, value: `-$${total}` };
-}
-
 /** Finishing is a pass; stars come from wrong spots (and a little time to spare for 3). */
 export function gradeKeytowel(wrong: number): Grade {
   if (wrong <= STAR3_WRONG) return 'unanimous';
@@ -583,20 +581,30 @@ export function gradeKeytowel(wrong: number): Grade {
   return 'amended';
 }
 
+/** What the next star needs, in a few words that fit the card at 320 px (null at three stars). */
+export function nextStar(s: Readonly<KeytowelState>): string | null {
+  if (!s.allDone) return `Finish all ${ROOMS} rooms`;
+  if (s.wasted > STAR2_WRONG) return `At most ${STAR2_WRONG} wrong covers`;
+  if (s.wasted > STAR3_WRONG) return `At most ${STAR3_WRONG} wrong cover`;
+  return null;
+}
+
 export function resultKeytowel(s: Readonly<KeytowelState>): MinigameResult {
   const score = liveScore(s);
+  // The card's own deposit line gives the amount (one line, not two); the quip says why.
   const stats = [
     { label: 'Rooms done', value: `${s.roomsDone} of ${ROOMS}` },
     { label: 'Wrong spots', value: String(s.wasted) },
   ];
-  const docked = depositRow(s.docks);
-  if (docked) stats.push(docked);
+  const next = nextStar(s);
+  if (next) stats.push({ label: 'Next star', value: next });
   const base = { score, stats, moments: [...s.moments], depositDocks: [...s.docks] };
   if (s.allDone) {
     const left = timeLeftTicks({ ...s, tick: s.finishTick }) / STEP_HZ;
     return { ...base, grade: gradeKeytowel(s.wasted), quip: winQuip(s.wasted, left, s.quipIndex) };
   }
-  return { ...base, grade: 'lapsed', quip: `The bus left. ${s.roomsDone} of ${ROOMS} rooms done.` };
+  const lost = s.hasKey && !s.hasTowel ? ' without your towel' : s.hasTowel && !s.hasKey ? ' without your key' : '';
+  return { ...base, grade: 'lapsed', quip: `The bus left${lost}. ${s.roomsDone} of ${ROOMS} rooms done.` };
 }
 
 export function hudKeytowel(s: Readonly<KeytowelState>): HudState {

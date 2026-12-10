@@ -14,7 +14,7 @@ import { makeCharacter, pixelPanel, placeLabel, youRing, blobShadow, type Charac
 import { coverProp, disposeTree, roomShell } from './props3d';
 import { COVER_DROP_PX, HOP_METRES, fitRoomCamera, stageToFloorAt, worldToStageAt } from './camera';
 import {
-  DROP_FALL_SECONDS, FIND_POINTS, LAYOUT, MATE_BACK_SECONDS, ROOM_POINTS, ROOMS, coverPos, dropDelayTicks, matePos, slotCentre,
+  DROP_FALL_SECONDS, FIND_POINTS, GAG_TEXT, LAYOUT, MATE_BACK_SECONDS, ROOM_POINTS, ROOMS, coverPos, dropDelayTicks, matePos, slotCentre,
   type Item, type KeytowelInput, type KeytowelState, type Spot,
 } from './sim';
 
@@ -55,6 +55,10 @@ const ITEM_ART: Record<Item, HTMLCanvasElement> = {
 };
 
 const STAGE_BOUNDS = { x: 1, y: 36, w: 178, h: 220 };
+/** How long a reveal label stays over its cover (s). */
+const REVEAL_SECONDS = 1.2;
+/** The "Find them!" beat when the shuffle stops and taps open covers (s). */
+const FIND_BEAT_SECONDS = 0.9;
 const FOV = 40;
 const ease = (k: number): number => k * k * (3 - 2 * k);
 const clamp01 = (k: number): number => Math.max(0, Math.min(1, k));
@@ -157,6 +161,13 @@ export function createKeytowelView(host: ViewHost): MinigameView<KeytowelState, 
     return { h: 3 * (1 - k * k), k };
   }
 
+  /** "Find them!": the covers settle with two small bounces as the shuffle ends (m). */
+  function settle(s: Readonly<KeytowelState>): number {
+    const k = s.phaseTick / STEP_HZ / FIND_BEAT_SECONDS;
+    if (k >= 1 || host.settings.reduceMotion) return 0;
+    return 0.28 * Math.abs(Math.sin(k * Math.PI * 2)) * (1 - k);
+  }
+
   /** Lift of a cover that is being taken off (m), or null when gone. */
   function liftOf(ageTicks: number): number | null {
     const k = ageTicks / STEP_HZ / 0.3;
@@ -248,7 +259,7 @@ export function createKeytowelView(host: ViewHost): MinigameView<KeytowelState, 
         else if (s.phase === 'drop') h = dropOf(s, sp).h;
         // the shoved pair: one hops over (never a merged shape), the other slides on the floor
         else if (s.phase === 'swap') h = p.moving >= 0 ? p.hop * HOP_METRES : 0;
-        else if (s.phase === 'fetch' || s.phase === 'outro' || s.phase === 'done') h = sp.open ? liftOf(s.tick - sp.openTick) : 0;
+        else if (s.phase === 'fetch' || s.phase === 'outro' || s.phase === 'done') h = sp.open ? liftOf(s.tick - sp.openTick) : s.phase === 'fetch' ? settle(s) : 0;
         else if (s.phase === 'clear') h = sp.open ? null : liftOf(s.phaseTick);
         g.visible = h !== null;
         if (h !== null) g.position.y = h;
@@ -314,14 +325,23 @@ export function createKeytowelView(host: ViewHost): MinigameView<KeytowelState, 
       if (s.tick === 0 || s.phase === 'outro' || s.phase === 'done') return;
       const ctx = host.ctx;
 
-      // items on the floor
+      // items on the floor (while a cover drops onto one, only the part below the cover's bottom
+      // edge shows, and none once it has landed: nothing pokes through a cover)
       s.spots.forEach((sp) => {
         const c = slotCentre(sp.slot);
         let show = false;
         let lift = 0;
+        let clipY = -Infinity;
         if (s.phase === 'look') show = true;
-        else if (s.phase === 'drop') show = dropOf(s, sp).k < 0.6;
-        else if (sp.open) {
+        else if (s.phase === 'drop') {
+          const g = covers.get(sp.item);
+          const d = dropOf(s, sp);
+          show = d.k < 1;
+          if (show && g && g.visible && d.k > 0) {
+            g.updateMatrixWorld(true);
+            clipY = Math.ceil(stageBox(g).y1);
+          }
+        } else if (sp.open) {
           const age = (s.tick - sp.openTick) / STEP_HZ;
           if (sp.item === 'key' || sp.item === 'towel') {
             // into your hand: a short rise, then gone (the guide picture lights up)
@@ -329,14 +349,27 @@ export function createKeytowelView(host: ViewHost): MinigameView<KeytowelState, 
             lift = reduce ? 0 : Math.round(Math.min(1, age / 0.3) * 8);
           } else show = s.phase !== 'clear' || s.phaseTick < 0.4 * STEP_HZ;
         }
-        if (show) item(ctx, sp.item, c.x, c.y - lift);
+        if (!show) return;
+        if (clipY > -Infinity) {
+          ctx.save();
+          ctx.beginPath();
+          ctx.rect(0, clipY, 200, 400);
+          ctx.clip();
+          item(ctx, sp.item, c.x, c.y - lift);
+          ctx.restore();
+        } else item(ctx, sp.item, c.x, c.y - lift);
       });
 
-      // YOU tag above your head (not while the covers drop and slide: nothing over a cover then)
-      if (s.phase !== 'drop' && s.phase !== 'swap') youTagDraw(ctx);
+      // What each lifted cover hid: a label right above its own cover, with a pointer down to it.
+      const labels = revealLabels(s);
+      // YOU tag above your head (not while the covers drop and slide: nothing over a cover then);
+      // beside your feet while a label is up, so it never sits on one.
+      if (s.phase !== 'drop' && s.phase !== 'swap') youTagDraw(ctx, labels);
+      for (const l of labels) drawLabel(ctx, l);
       guide(ctx, s, t);
       counter(ctx, s);
       if (mp && s.phase === 'drop') mateBubble(ctx);
+      if (s.phase === 'fetch' && s.phaseTick < FIND_BEAT_SECONDS * STEP_HZ) findBanner(ctx, s, t);
     },
     fx(name, data, s) {
       fxImpl(name, data, s);
@@ -346,14 +379,88 @@ export function createKeytowelView(host: ViewHost): MinigameView<KeytowelState, 
     },
   };
 
-  function youTagDraw(ctx: Ctx): void {
-    const placed: TagRect[] = [];
+  interface Reveal {
+    text: string;
+    tone: 'good' | 'bad';
+    /** The pointer's tip (just above the item, on its own cover's spot). */
+    tipX: number;
+    tipY: number;
+    box: TagRect;
+    /** Bottom of the revealed item (the YOU tag keeps off the label and the item under it). */
+    itemBottom: number;
+  }
+
+  /** Labels for covers lifted in the last REVEAL_SECONDS, each anchored over its own spot. */
+  function revealLabels(s: Readonly<KeytowelState>): Reveal[] {
+    if (s.phase !== 'fetch' && s.phase !== 'clear') return [];
+    const out: Reveal[] = [];
+    const both = s.hasKey && s.hasTowel;
+    const lastFind = Math.max(...s.spots.filter((p) => p.open && (p.item === 'key' || p.item === 'towel')).map((p) => p.openTick), -1);
+    for (const sp of s.spots) {
+      if (!sp.open || s.tick - sp.openTick >= REVEAL_SECONDS * STEP_HZ) continue;
+      const found = sp.item === 'key' || sp.item === 'towel';
+      const text = found
+        ? both && sp.openTick === lastFind
+          ? `Both! +${FIND_POINTS + ROOM_POINTS}`
+          : `${sp.item === 'key' ? 'Key!' : 'Towel!'} +${FIND_POINTS}`
+        : GAG_TEXT[sp.item];
+      const c = slotCentre(sp.slot);
+      const tipY = Math.round(c.y - 11);
+      const w = textWidth(text) + 6;
+      const x = Math.max(STAGE_BOUNDS.x + 1, Math.min(STAGE_BOUNDS.x + STAGE_BOUNDS.w - w - 1, Math.round(c.x - w / 2)));
+      const y = Math.max(STAGE_BOUNDS.y, tipY - 3 - 11);
+      out.push({ text, tone: found ? 'good' : 'bad', tipX: Math.round(c.x), tipY, box: { x, y, w, h: 11 }, itemBottom: Math.round(c.y + 10) });
+    }
+    return out;
+  }
+
+  function drawLabel(ctx: Ctx, l: Reveal): void {
+    const bg = l.tone === 'good' ? PAL.ui.good : PAL.paper;
+    const fg = l.tone === 'good' ? PAL.paper : PAL.ui.bad;
+    pixelPanel(ctx, l.box.x, l.box.y, l.box.w, l.box.h, bg);
+    drawText(ctx, l.text, l.box.x + 3, l.box.y + 2, fg);
+    // the pointer: down from the label to its own cover's spot
+    const px = Math.max(l.box.x + 3, Math.min(l.box.x + l.box.w - 4, l.tipX));
+    fill(ctx, px - 2, l.box.y + 11, 5, 1, INK);
+    fill(ctx, px - 1, l.box.y + 11, 3, 1, bg);
+    fill(ctx, px - 1, l.box.y + 12, 3, 1, INK);
+    fill(ctx, px, l.box.y + 12, 1, 1, bg);
+    fill(ctx, px, l.box.y + 13, 1, Math.max(0, l.tipY - l.box.y - 13), INK);
+  }
+
+  /** The shuffle has stopped: an unmistakable beat that says taps open covers now. */
+  function findBanner(ctx: Ctx, s: Readonly<KeytowelState>, t: number): void {
+    const txt = 'Find them!';
+    const w = textWidth(txt) * 2 + 16;
+    const x = 90 - Math.round(w / 2);
+    const y = 42;
+    const k = s.phaseTick / STEP_HZ / FIND_BEAT_SECONDS;
+    const on = host.settings.reduceMotion || Math.floor(t * 8) % 2 === 0;
+    // pops in over the first tenth of a second
+    const grow = host.settings.reduceMotion ? 0 : Math.max(0, Math.round(3 * (1 - k * 10)));
+    pixelPanel(ctx, x - grow, y - grow, w + grow * 2, 22 + grow * 2, on ? PAL.marker[1] : PAL.marker[2]);
+    drawText(ctx, txt, x + 8, y + 4, INK, { scale: 2 });
+  }
+
+  function youTagDraw(ctx: Ctx, labels: readonly Reveal[] = []): void {
+    const placed: TagRect[] = labels.map((l) => ({ x: Math.min(l.box.x, l.tipX - 14), y: l.box.y, w: Math.max(l.box.w, 28), h: l.itemBottom - l.box.y }));
     const head = worldToStage(me.anchor);
     const w = textWidth('YOU') + 6;
-    youTag = placeLabel(head.x - Math.round(w / 2), head.y - 13, w, 11, placed, STAGE_BOUNDS) ?? { x: head.x - 12, y: head.y - 13, w, h: 11 };
+    const hit = (r: TagRect): boolean => placed.some((q) => r.x < q.x + q.w + 2 && r.x + r.w + 2 > q.x && r.y < q.y + q.h + 2 && r.y + r.h + 2 > q.y);
+    const above = { x: Math.max(2, Math.min(178 - w, head.x - Math.round(w / 2))), y: head.y - 13, w, h: 11 };
+    if (!hit(above)) {
+      youTag = placeLabel(above.x, above.y, w, 11, [], STAGE_BOUNDS) ?? above;
+      pixelPanel(ctx, youTag.x, youTag.y, youTag.w, 11, PAL.you[1]);
+      drawText(ctx, 'YOU', youTag.x + 3, youTag.y + 2, INK);
+      fill(ctx, youTag.x + Math.floor(youTag.w / 2) - 1, youTag.y + 11, 3, 2, PAL.you[1]);
+      return;
+    }
+    // moved aside: just under your feet, pointing up at you
+    const feet = worldToStage(me.root);
+    youTag = { x: Math.max(2, Math.min(178 - w, feet.x - Math.round(w / 2))), y: Math.min(STAGE_BOUNDS.y + STAGE_BOUNDS.h + 20, feet.y + 4), w, h: 11 };
     pixelPanel(ctx, youTag.x, youTag.y, youTag.w, 11, PAL.you[1]);
     drawText(ctx, 'YOU', youTag.x + 3, youTag.y + 2, INK);
-    fill(ctx, youTag.x + Math.floor(youTag.w / 2) - 1, youTag.y + 11, 3, 2, PAL.you[1]);
+    fill(ctx, youTag.x + Math.floor(youTag.w / 2) - 1, youTag.y - 2, 3, 2, PAL.you[1]);
   }
 
   function fxImpl(name: string, data: Record<string, unknown> | undefined, s: Readonly<KeytowelState>): void {
@@ -361,12 +468,9 @@ export function createKeytowelView(host: ViewHost): MinigameView<KeytowelState, 
     const k = host.kit;
     const x = typeof data?.x === 'number' ? data.x : s.ptr.x;
     const y = typeof data?.y === 'number' ? data.y : s.ptr.y;
-    // above the cover's top edge, clear of your YOU tag (you stand just in front of the cover)
-    const py = y - 18;
-    const what = data?.item === 'key' ? 'Key!' : 'Towel!';
-    // the second find also finishes the room: one popup for both (+50 find, +100 room)
-    if (name === 'good') k.popup(x, py, s.hasKey && s.hasTowel ? `Both! +${FIND_POINTS + ROOM_POINTS}` : `${what} +${FIND_POINTS}`, 'good');
-    else if (name === 'nope') k.popup(x, py, String(data?.text ?? 'Not it'), 'bad');
+    // Finds and misses are labelled in render, anchored over their own cover (revealLabels; the
+    // second find also finishes the room: one label for both, +50 find and +100 room).
+    if (name === 'good') k.haptic('light');
     else if (name === 'wait') k.popup(x, y - 8, 'Wait', 'info');
     else if (name === 'checked') k.popup(s.ptr.x, s.ptr.y - 8, 'Checked that', 'info');
     else if (name === 'burst') tone({ freq: 150, dur: 0.12, type: 'triangle', gain: 0.12 });

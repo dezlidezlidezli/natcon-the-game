@@ -163,6 +163,8 @@ export interface QuorumState {
   drifted: number;
   /** Ticks you have stood about with a line. */
   still: number;
+  /** Ticks with no finger on the stick (the result quip names idling as the cause). */
+  idle: number;
   /** Your recent footsteps (newest first, about 2 px apart): the line walks along them. */
   trail: { x: number; y: number }[];
   stick: { x: number; y: number; on: boolean };
@@ -230,7 +232,7 @@ function moment(s: QuorumState, ctx: MinigameContext, slug: string): void {
 
 const KINDS: readonly DelegateKind[] = ['unity', 'unity', 'left', 'left', 'salt', 'salt', 'grassroots', 'grassroots', 'observer', 'liberal'];
 /** Seats: spread over the hall (clear of the stewards' rows), so one pass can't collect everyone. */
-const SEATS = [
+export const SEATS_AT: readonly { x: number; y: number }[] = [
   { x: 24, y: 128 },
   { x: 156, y: 128 },
   { x: 28, y: 198 },
@@ -247,7 +249,7 @@ function init(ctx: MinigameContext): QuorumState {
   const rng = ctx.rng;
   const kinds = rng.shuffle(KINDS).map((k): DelegateKind => (k === ctx.faction ? 'delegate' : k));
   const dels: Delegate[] = kinds.map((kind, i) => {
-    const seat = SEATS[i] as { x: number; y: number };
+    const seat = SEATS_AT[i] as { x: number; y: number };
     const x = seat.x + Math.round(rng.range(-4, 4));
     const y = seat.y + Math.round(rng.range(-3, 3));
     return { id: i, kind, x, y, vx: 0, vy: 0, hx: x, hy: y, st: 'in', slot: 0, at: 0, pause: 0, peel: 0, cool: 0 };
@@ -269,6 +271,7 @@ function init(ctx: MinigameContext): QuorumState {
     caught: 0,
     drifted: 0,
     still: 0,
+    idle: 0,
     stick: { x: 0, y: 0, on: false },
     started: false,
     lastProgress: 0,
@@ -506,6 +509,7 @@ function step(s: QuorumState, inputs: readonly QuorumInput[], ctx: MinigameConte
   if (s.phase === 'done') return;
   if (s.phase === 'won') return celebrate(s);
   for (const i of inputs) handle(s, i);
+  if (!s.stick.on) s.idle++;
   const me = s.me;
   me.vx = s.stick.x * PLAYER_SPEED;
   me.vy = s.stick.y * PLAYER_SPEED;
@@ -553,6 +557,29 @@ function step(s: QuorumState, inputs: readonly QuorumInput[], ctx: MinigameConte
   }
 }
 
+// ---------------------------------------------------------------- the return dial
+
+/**
+ * The real return rule, as the door dial shows it (pure, shared by the view and the tests). A
+ * return is due RETURN_FIRST into the round, then RETURN_EVERY after the last one, at most
+ * RETURN_MAX; it needs someone who has been outside 3 s (so the dial waits for the first leaver).
+ * `fill` runs 0..1 from the last return (or the start) to the tick the next one walks back in, and
+ * reaches 1 exactly then; `left` is how many returns can still happen (0 = the dial is done).
+ * `armed` says someone is outside to come back (the view greys the dial when nobody is).
+ */
+export function returnDial(s: Readonly<QuorumState>): { fill: number; at: number; left: number; armed: boolean; tell: boolean } {
+  const left = Math.max(0, RETURN_MAX - s.returns);
+  const from = s.returns > 0 ? s.lastBack : 0;
+  let oldest = Infinity;
+  for (const d of s.dels) if (d.st === 'out' && d.at < oldest) oldest = d.at;
+  const armed = s.dels.some((d) => d.st === 'out' || d.st === 'leaving');
+  // Announced: it walks in at returnAt. Otherwise the earliest it can: the schedule, or 3 s after
+  // the oldest leaver went out (or after now, while the first is still walking out / nobody is).
+  const at = s.returnAt >= 0 ? s.returnAt : Math.max(s.nextReturn, (oldest < Infinity ? oldest : s.tick) + 3 * STEP_HZ);
+  const fill = left === 0 ? 0 : clamp((s.tick - from) / Math.max(1, at - from), 0, 1);
+  return { fill, at, left, armed, tell: s.returnAt >= 0 };
+}
+
 // ---------------------------------------------------------------- hud and result
 
 /** How many more must leave before the room is under half, in words. */
@@ -589,6 +616,7 @@ const QUIPS = {
   half: ['Exactly half. The Chair checks the rules.'],
   none: ['Nobody followed you out.'],
   back: ['Too many wandered back in.'],
+  idle: ['The room waited for you. So did quorum.'],
   stewards: ['The stewards thinned your line.'],
   drift: ['Your line drifted off. Shorter trips.'],
   short: ['Still quorate at the bell.', 'Close. The motion goes ahead.'],
@@ -597,10 +625,12 @@ const QUIPS = {
 function quipFor(s: Readonly<QuorumState>): string {
   if (s.won) return pick(ticksLeft(s) >= FAST_LEFT * STEP_HZ ? QUIPS.fast : QUIPS.win, s.quipPick);
   if (s.schrodinger) return QUIPS.half[0];
+  // Name the cause the round showed: mostly standing about; returns only when they cost the win.
+  if (s.idle >= s.tick * 0.4) return QUIPS.idle[0];
   if (s.exits === 0 && s.stewardLost + s.drifted === 0) return QUIPS.none[0];
-  // Name the biggest cause the round showed.
+  const short = NEEDED - ledNet(s);
   const causes: [number, string][] = [
-    [s.returns, QUIPS.back[0]],
+    [s.returns >= short ? s.returns : 0, QUIPS.back[0]],
     [s.stewardLost, QUIPS.stewards[0]],
     [s.drifted, QUIPS.drift[0]],
   ];

@@ -290,15 +290,33 @@ describe('keytowel sim', () => {
     expect(run.result.depositDocks?.some((d) => d.amount === 25)).toBe(true);
   });
 
-  it('result rows are Rooms done and Wrong spots, plus why the deposit dropped', () => {
+  it('result rows are Rooms done, Wrong spots and Next star; the deposit is one line (the card\'s own)', () => {
     const run = runHeadless(keytowelSim, { seed: 4, bot: (s, rng, tick) => (s.roomsDone >= 2 ? [] : bots.win(s, rng, tick)) });
     expect(run.result.grade).toBe('lapsed');
-    expect(run.result.quip).toBe('The bus left. 2 of 5 rooms done.');
-    expect(run.result.stats?.map((r) => r.label)).toEqual(['Rooms done', 'Wrong spots', 'Deposit: missed bus']);
-    expect(run.result.stats?.[2]?.value).toBe('-$10');
+    expect(run.result.quip).toMatch(/^The bus left.*\. 2 of 5 rooms done\.$/);
+    expect(run.result.stats?.map((r) => r.label)).toEqual(['Rooms done', 'Wrong spots', 'Next star']);
+    expect(run.result.stats?.[2]?.value).toBe('Finish all 5 rooms');
+    expect(run.result.depositDocks?.reduce((n, d) => n + d.amount, 0)).toBe(10);
     const fail = runHeadless(keytowelSim, { seed: 3, bot: bots.fail });
-    expect(fail.result.stats?.[2]).toEqual({ label: 'Deposit: bus, no towel', value: '-$35' });
-    expect(runHeadless(keytowelSim, { seed: 3, bot: bots.win }).result.stats).toHaveLength(2);
+    expect(fail.result.stats?.some((r) => /deposit/i.test(r.label))).toBe(false);
+    expect(fail.result.quip).toBe('The bus left without your towel. 0 of 5 rooms done.');
+    expect(fail.result.depositDocks?.reduce((n, d) => n + d.amount, 0)).toBe(35);
+    const win = runHeadless(keytowelSim, { seed: 3, bot: bots.win }).result;
+    expect(win.grade).toBe('unanimous');
+    expect(win.stats).toHaveLength(2);
+  });
+
+  it('room 5 has one warm and one cool look-alike pair, never doona with laundry', () => {
+    for (let seed = 1; seed <= 30; seed++) {
+      walk(seed, bots.win, (s) => {
+        if (s.room !== 4 || s.phase !== 'look' || s.phaseTick !== 0) return;
+        const twins = [...new Set(s.spots.filter((p) => p.variant === 1).map((p) => p.cover))].sort();
+        expect(twins).toHaveLength(2);
+        expect(twins.some((c) => c === 'pizza' || c === 'laundry')).toBe(true);
+        expect(twins.some((c) => c === 'doona' || c === 'bags')).toBe(true);
+        expect(twins).not.toEqual(['doona', 'laundry']);
+      });
+    }
   });
 
   it('win quips fit the outcome: no "spare" line on a close finish, no "clean" line after wrong covers', () => {

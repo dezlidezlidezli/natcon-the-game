@@ -13,7 +13,7 @@ import {
   LowResPipeline, OUTLINE, TEX, blobShadow, box, col, flat, groundPlane, makeCharacter, propId, step, tex, worldTex, rect, px, youRing,
   placeLabel, type Character, type TagRect,
 } from '../../view/render';
-import { START_AHEAD, buttonsFor, TRAYS, slipBar, traysLeft, type DiningInput, type DiningState, type Person } from './sim';
+import { START_AHEAD, buttonsFor, TRAYS, queueHolds, slipBar, traysLeft, type DiningInput, type DiningState, type Person } from './sim';
 
 
 // ------------------------------------------------------------------ world layout (metres)
@@ -24,9 +24,9 @@ const COUNTER_Z = -1.5;
 const slotX = (_k: number, seed: number): number => ((seed % 7) - 3) * 0.04;
 const slotZ = (k: number): number => k * SLOT;
 /** Stage y the camera's look point lands on (between you and the person ahead). */
-const LOOK_STAGE_Y = 86;
+const LOOK_STAGE_Y = 74;
 /** With four answers the card sits higher: the camera looks a little higher too, so you stay in view. */
-const LOOK_STAGE_Y4 = 72;
+const LOOK_STAGE_Y4 = 50;
 const CAM_OFF = new THREE.Vector3(0, 15, 16);
 
 // A pointing hand for the ghost demo (o outline, p skin, s cuff).
@@ -423,17 +423,19 @@ export function createDiningView(host: ViewHost): MinigameView<DiningState, Dini
 
   const TOP_Y = 5;
 
-  function counterText(s: Readonly<DiningState>): string {
-    return s.ahead >= 2 ? `${s.ahead} people ahead` : s.ahead === 1 ? '1 person ahead' : "You're next!";
+  /** Two short lines ("12 people" / "ahead"), so the chip stays narrow and off the queue at 320. */
+  function counterLines(s: Readonly<DiningState>): [string, string] {
+    return s.ahead >= 2 ? [`${s.ahead} people`, 'ahead'] : s.ahead === 1 ? ['1 person', 'ahead'] : ["You're", 'next!'];
   }
 
   /**
-   * The one pinned line: "5 people ahead" down to "You're next!". A compact chip in the top-left
-   * corner, beside the queue lane, so it never hides the people ahead of you (play-test).
+   * The one pinned counter: "5 people / ahead" down to "You're / next!". A compact chip in the
+   * top-left corner, clear of the queue lane, so it never hides the people ahead of you.
    */
   function counterRect(s: Readonly<DiningState>): TagRect {
-    const w = textWidth(counterText(s)) + 6;
-    return { x: 2, y: TOP_Y, w, h: 14 };
+    const [a, b] = counterLines(s);
+    const w = Math.max(textWidth(a), textWidth(b)) + 6;
+    return { x: 2, y: TOP_Y, w, h: 24 };
   }
 
   /** When the count changes the chip eases in from 3 px (down when you lose a place): no flash. */
@@ -450,10 +452,7 @@ export function createDiningView(host: ViewHost): MinigameView<DiningState, Dini
     const r0 = counterRect(s);
     const r = { ...r0, y: r0.y - Math.round(changeDir * 3 * (1 - k) * (1 - k)) };
     panel(ctx, r, PAL.ui.chip, { hi: PAL.ui.chipHi });
-    const txt = counterText(s);
-    const scale = 1;
-    const t = fitText(txt, r.w - 6);
-    drawText(ctx, t, r.x + ((r.w - textWidth(t) * scale) >> 1), r.y + ((r.h - 7 * scale) >> 1), PAL.paper, { scale });
+    counterLines(s).forEach((t, i) => drawText(ctx, t, r.x + ((r.w - textWidth(t)) >> 1), r.y + 4 + i * 10, PAL.paper));
   }
 
   /** The question panel, directly above the buttons (never over the queue). */
@@ -482,29 +481,33 @@ export function createDiningView(host: ViewHost): MinigameView<DiningState, Dini
         const by = r.y + r.h - BAR_H - 5;
         fill(ctx, r.x + 6, by, full, BAR_H, INK);
         fill(ctx, r.x + 7, by + 1, full - 2, BAR_H - 2, PAL.path[2]);
-        if (w > 0) {
+        if (queueHolds(s)) {
+          // nobody else pushes in (the queue behind holds): the bar rests, full and grey
+          fill(ctx, r.x + 7, by + 1, full - 2, BAR_H - 2, PAL.path[1]);
+        } else if (w > 0) {
           const amber = k <= 1 / 3;
           fill(ctx, r.x + 7, by + 1, w, BAR_H - 2, amber ? PAL.marker[1] : PAL.ui.good);
           fill(ctx, r.x + 7, by + 1, w, 1, amber ? PAL.marker[2] : PAL.flyer[4]);
         }
       }
     } else if (last) {
-      // Feedback between questions: "Right!" or "It was $4" (with the green / red buttons below).
-      const full = last.kind === 'slip' ? 'Right!' : `It was ${last.options[last.answer]}`;
-      const scale = textWidth(full) * 2 <= r.w - 12 ? 2 : 1;
-      const txt = fitText(full, (r.w - 12) / scale);
-      const fg = last.kind === 'slip' ? PAL.ui.good : PAL.ui.bad;
-      if (last.kind === 'bump' && last.why) {
-        // A wrong dish says why (e.g. "Naan has gluten"), then which dish it was.
-        // The two lines sit together as one block, centred on the card.
-        const ws = textWidth(last.why) * 2 <= r.w - 12 ? 2 : 1;
-        const why = fitText(last.why, (r.w - 12) / ws);
-        const blockH = 7 * ws + 6 + 7;
-        const by = r.y + ((r.h - blockH) >> 1);
-        drawText(ctx, why, r.x + ((r.w - textWidth(why) * ws) >> 1), by, PAL.ui.bad, { scale: ws });
-        const sub = fitText(`It was ${last.options[last.answer]}`, r.w - 12);
-        drawText(ctx, sub, r.x + ((r.w - textWidth(sub)) >> 1), by + 7 * ws + 6, INK);
-      } else drawText(ctx, txt, r.x + ((r.w - textWidth(txt) * scale) >> 1), r.y + ((r.h - 7 * scale) >> 1), fg, { scale });
+      // Feedback between questions, under the question it answers (kept up, greyed): "Right!", or
+      // why the pick was wrong and "It was ..." (with the green / red buttons below).
+      const lines = wrapText(last.prompt, r.w - 12).slice(0, 2);
+      lines.forEach((l, i) => drawText(ctx, l, r.x + ((r.w - textWidth(l)) >> 1), r.y + 4 + i * 10, PAL.path[0]));
+      const top = r.y + 4 + lines.length * 10 + 1;
+      fill(ctx, r.x + 6, top - 2, r.w - 12, 1, PAL.path[1]);
+      const room = r.y + r.h - 4 - top;
+      if (last.kind === 'slip') {
+        const scale = 7 * 2 <= room ? 2 : 1;
+        drawText(ctx, 'Right!', r.x + ((r.w - textWidth('Right!') * scale) >> 1), top + ((room - 7 * scale) >> 1), PAL.ui.good, { scale });
+      } else {
+        const it = fitText(`It was ${last.options[last.answer]}`, r.w - 12);
+        const why = last.kind === 'bump' && last.why ? fitText(last.why, r.w - 12) : '';
+        const rows = why ? [why, it] : [it];
+        const y0 = top + ((room - (rows.length * 9 - 2)) >> 1);
+        rows.forEach((t, i) => drawText(ctx, t, r.x + ((r.w - textWidth(t)) >> 1), y0 + i * 9, i === 0 && why ? PAL.ui.bad : INK));
+      }
     }
   }
 
@@ -528,16 +531,32 @@ export function createDiningView(host: ViewHost): MinigameView<DiningState, Dini
         const pt = toStage(me.ch.anchor);
         if (pt) {
           youStage = pt;
+          // Beside your head, pointing at it: above it would sit on the person ahead (the
+          // camera looks up the queue from behind you).
           const label = 'YOU';
           const w = textWidth(label) + 6;
-          const r = placeLabel(pt.x - (w >> 1), pt.y - 14, w, 11, placed, bounds);
+          const r = placeLabel(pt.x + 12, pt.y + 4, w, 11, placed, bounds);
           if (r) {
             placed.push(r);
             nameTag(ctx, label, PAL.you[0], PAL.paper, r);
-            const bob = 0;
-            fill(ctx, r.x + (w >> 1) - 2, r.y + 11 + bob, 5, 1, INK);
-            fill(ctx, r.x + (w >> 1) - 1, r.y + 12 + bob, 3, 1, PAL.you[2]);
-            fill(ctx, r.x + (w >> 1), r.y + 13 + bob, 1, 1, INK);
+            const my = r.y + 5;
+            fill(ctx, r.x - 1, my - 2, 1, 5, INK);
+            fill(ctx, r.x - 2, my - 1, 1, 3, INK);
+            fill(ctx, r.x - 3, my, 1, 1, INK);
+            fill(ctx, r.x - 1, my - 1, 1, 3, PAL.you[0]);
+            fill(ctx, r.x - 2, my, 1, 1, PAL.you[0]);
+            // Someone just pushed in past you: say so beside the tag, every time.
+            const lp = s.last;
+            if (lp && lp.kind === 'passed' && s.tick - lp.tick < 80 && s.phase === 'play') {
+              const txt = `${s.pushed} pushed in`;
+              const pw = textWidth(txt) + 6;
+              const hop = host.settings.reduceMotion ? 0 : Math.max(0, 3 - Math.floor((s.tick - lp.tick) / 3));
+              const pr = placeLabel(pt.x + 12, r.y + 13 - hop, pw, 11, placed, bounds);
+              if (pr) {
+                placed.push(pr);
+                nameTag(ctx, txt, PAL.ui.bad, PAL.paper, pr);
+              }
+            }
           }
         }
       }

@@ -8,7 +8,7 @@ export const meta: MinigameMeta = {
   location: 'L11',
   seconds: 45,
   tutorial: {
-    body: 'Walk into delegates to collect them.\nLead 8 out the doors to break quorum.\nStewards send your tail back.',
+    body: 'Walk into delegates. Lead 8 outside.\nDoor dial full? One walks back in.\nStewards send your tail back.',
     controls: ['stick'],
   },
   moments: {
