@@ -3,7 +3,7 @@ import { contractProblems, runHeadless } from '../../sim/headless';
 import { FACTION_IDS } from '../../sim/ids';
 import { CHANT_LINES } from '../../data/content/minigames';
 import {
-  CHANTS, CHUNKS, TILE_EXIT, listening, FREE_STRAYS, GOOD_MS, LEAD_TICKS, QUARTER_CHANTS, STEPS, chantSim, chantsFor, net, share, stars,
+  CHANTS, CHUNKS, COUNT_IN, TILE_EXIT, listening, FREE_STRAYS, GOOD_MS, LEAD_TICKS, QUARTER_CHANTS, STEPS, chantSim, chantsFor, net, share, stars,
   type ChantId, type ChantState,
 } from './sim';
 import { bots } from './bots';
@@ -73,12 +73,12 @@ describe('chant sim', () => {
     }
   });
 
-  it('round length: 45-50 s, longer with extra time but within 90 s', () => {
+  it('round length: 45-55 s, longer with extra time but within 90 s', () => {
     for (const faction of FACTION_IDS) {
       for (let seed = 1; seed <= 5; seed++) {
         const run = runHeadless(chantSim, { seed, faction, bot: bots.idle });
         expect(run.seconds).toBeGreaterThanOrEqual(45);
-        expect(run.seconds).toBeLessThanOrEqual(50);
+        expect(run.seconds).toBeLessThanOrEqual(55);
         const ex = runHeadless(chantSim, { seed, faction, extraTime: true, bot: bots.idle });
         expect(ex.seconds).toBeGreaterThan(run.seconds + 8);
         expect(ex.seconds).toBeLessThanOrEqual(90);
@@ -130,7 +130,10 @@ describe('chant sim', () => {
         const { state } = runHeadless(chantSim, { seed, faction, bot: bots.idle });
         for (const ch of state.chants) {
           const first = state.notes[ch.first]!;
-          expect(first.tick - ch.hand).toBeGreaterThanOrEqual(Math.max(ch.tpb, LEAD_TICKS));
+          // count-in: three beats from the hand-over, first word exactly on the next beat
+          expect(first.tick - ch.hand).toBe(COUNT_IN * ch.tpb);
+          for (let k = 0; k <= COUNT_IN; k++) expect(state.beats).toContain(ch.hand + k * ch.tpb);
+          expect(first.tick - ch.hand).toBeGreaterThanOrEqual(LEAD_TICKS);
           expect(ms(first.tick - ch.hand)).toBeGreaterThanOrEqual(1600);
           for (const n of state.notes) expect(n.tick < ch.tick || n.tick >= ch.hand + ch.tpb).toBe(true);
           // nothing still for over 2 s in a call: a word pops at least every 2 s, or the call ends
@@ -139,6 +142,12 @@ describe('chant sim', () => {
         }
         // half-beat chunks only in the last chant
         for (const n of state.notes) if (n.chant < CHANTS - 1) expect((n.tick - state.chants[n.chant]!.resp) % state.chants[n.chant]!.tpb).toBe(0);
+        // chants 1-3: words evenly spaced, one per beat inside each time through the line
+        for (let i = 1; i < state.notes.length; i++) {
+          const a = state.notes[i - 1]!;
+          const b = state.notes[i]!;
+          if (a.chant === b.chant && a.chant < CHANTS - 1) expect([1, 2, 3, 4]).toContain((b.tick - a.tick) / state.chants[a.chant]!.tpb);
+        }
       }
     }
   });

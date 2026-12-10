@@ -649,7 +649,7 @@ export const MINIGAMES = {
     ],
     lose: [
       'The other bloc out-volumed you. Better tempo.',
-      "You chanted 'Six seven' at motion 4.66.",
+      "Motion 4.67, and you missed the 'Six seven'.",
       'Off the beat. You were chanting in another time zone.',
       'Volume share: rounding error.',
       'Your bloc drifted off to lunch mid-chant.',

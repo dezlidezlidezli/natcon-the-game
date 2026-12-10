@@ -16,7 +16,7 @@ import {
 } from '../../view/render';
 import { noise, tone } from '../../audio/index';
 import {
-  CHANTS, DEMO_TICK, LEAD_IN, LEAD_TICKS, TILE_EXIT, chantAt, factionTag, share,
+  CHANTS, DEMO_TICK, LEAD_IN, LEAD_TICKS, TILE_EXIT, COUNT_IN, CHUNKS, chantAt, factionTag, share,
   type Chant, type ChantInput, type ChantState, type Note,
 } from './sim';
 
@@ -270,7 +270,19 @@ export function createChantView(host: ViewHost): MinigameView<ChantState, ChantI
   function callPop(ctx: Ctx, s: ChantState, now: number): void {
     if (now < LEAD_IN || s.finished) return;
     const ch = s.chants[chantAt(s, now)] as Chant;
-    if (now < ch.tick || now >= ch.hand) return;
+    if (now < ch.tick) return;
+    if (now >= ch.hand) {
+      // your turn: their line stays up, dimmed, so you can see what you are answering
+      const chunks = ch.bonus ? ['Motion', '4.67.'] : CHUNKS[ch.rival as keyof typeof CHUNKS];
+      const line = chunks.map((c, i) => c.replace(/-/g, '') + (c.endsWith('-') || chunks[i + 1]?.startsWith('-') ? '' : ' ')).join('').trim();
+      const who = ch.bonus ? 'CHAIR' : factionTag(s.rivalFaction);
+      const w = textWidth(who) + textWidth(line) + 16;
+      const x = Math.round((STAGE_W - w) / 2);
+      panel(ctx, { x, y: CALL_Y + 4, w, h: 13 }, PAL.metal[0]);
+      drawText(ctx, who, x + 4, CALL_Y + 7, PAL.metal[2]);
+      drawText(ctx, line, x + 10 + textWidth(who), CALL_Y + 7, PAL.metal[2]);
+      return;
+    }
     let k = -1;
     ch.calls.forEach((c, i) => {
       if (now >= c.tick) k = i;
@@ -313,6 +325,18 @@ export function createChantView(host: ViewHost): MinigameView<ChantState, ChantI
       const bw = textWidth(label) + 8;
       const bx = dir > 0 ? STAGE_W - bw - 4 : 4;
       panel(ctx, { x: bx, y: LANE_Y - 12, w: bw, h: 12 }, tint, { hi: PAL.ui.chipHi });
+      // your line is chanted twice: a pip per time through, filled as each one ends
+      const len = cur ? CHUNKS[cur.mine].length : 1;
+      const reps = cur ? Math.round(cur.count / len) : 1;
+      if (cur && !theirs && reps > 1) {
+        drawText(ctx, `x${reps}`, bx - 6 - reps * 7 - textWidth(`x${reps}`), LANE_Y - 9, PAL.paper, { outline: INK });
+        for (let r = 0; r < reps; r++) {
+          const done = (s.notes[cur.first + (r + 1) * len - 1] as Note).res !== 0;
+          const px = bx - 4 - (reps - r) * 7;
+          fill(ctx, px, LANE_Y - 9, 6, 6, INK);
+          fill(ctx, px + 1, LANE_Y - 8, 4, 4, done ? PAL.marker[1] : PAL.metal[0]);
+        }
+      }
       drawText(ctx, label, bx + 4, LANE_Y - 9, PAL.paper, { outline: INK });
     }
     const xAt = (tick: number): number => Math.round(ringX + dir * (tick - now) * SPEED);
@@ -320,8 +344,7 @@ export function createChantView(host: ViewHost): MinigameView<ChantState, ChantI
     for (const bt of s.beats) {
       const x = xAt(bt);
       if (x < -2 || x > STAGE_W + 2) continue;
-      fill(ctx, x, LANE_Y + 1, 1, 6, PAL.path[2]);
-      fill(ctx, x, LANE_Y + LANE_H - 7, 1, 6, PAL.path[2]);
+      fill(ctx, x, LANE_Y + LANE_H + 3, 1, 1, PAL.path[1]); // faint beat dot under the lane
     }
     // The metronome: the ring swells softly on every beat (a colour step only with reduce motion).
     let since = 999;
@@ -342,9 +365,18 @@ export function createChantView(host: ViewHost): MinigameView<ChantState, ChantI
     ring(ctx, ringX, LANE_MID, R, INK, 1);
     ring(ctx, ringX, LANE_MID, R - 1, strayNow ? PAL.flyer[0] : PAL.marker[1], 2);
     ring(ctx, ringX, LANE_MID, RING_R - 3, INK, 1);
-    // the hit line: notches above and below the ring centre, matched by each tile's notch
-    fill(ctx, ringX, LANE_Y + 1, 1, 5, INK);
-    fill(ctx, ringX, LANE_Y + LANE_H - 6, 1, 5, INK);
+    // (1) The count-in: from the hand-over, three pips over the ring fill on the beat (3, 2, 1);
+    // your first word lands on the beat after the third.
+    if (cur && !theirs && now >= cur.hand && now < cur.resp && !s.finished) {
+      const k = Math.min(COUNT_IN, Math.floor((now - cur.hand) / cur.tpb) + 1);
+      for (let i = 0; i < COUNT_IN; i++) {
+        const px = ringX - 10 + i * 8;
+        fill(ctx, px, LANE_Y - 8, 6, 6, INK);
+        fill(ctx, px + 1, LANE_Y - 7, 4, 4, i < k ? PAL.marker[1] : PAL.metal[0]);
+      }
+      const d = String(COUNT_IN + 1 - k);
+      drawText(ctx, d, ringX - (textWidth(d) >> 1), LANE_MID - 3, PAL.paper, { outline: INK });
+    }
 
     // Word tiles, clipped to the stage so they slide in from its far edge.
     ctx.save();
@@ -409,7 +441,11 @@ export function createChantView(host: ViewHost): MinigameView<ChantState, ChantI
     panel(ctx, { x: x0, y: y0, w, h }, bg, { hi: missed ? PAL.metal[2] : PAL.path[3], lo: missed ? PAL.metal[0] : PAL.path[1] });
     drawText(ctx, label, x0 + Math.round((w - textWidth(label)) / 2), y0 + 6, missed ? PAL.metal[0] : INK);
     // the tile's notch: lines up with the ring's notches on the beat
-    if (!missed && look !== 'hit') fill(ctx, Math.round(x), y0 + h - 4, 1, 3, INK);
+    if (!missed && look !== 'hit') {
+      // the word's one hit-mark: a bright bar under its centre that meets the ring's centre
+      fill(ctx, Math.round(x) - 2, y0 + h, 4, LANE_Y + LANE_H - y0 - h, INK);
+      fill(ctx, Math.round(x) - 1, y0 + h, 2, LANE_Y + LANE_H - y0 - h - 1, PAL.marker[1]);
+    }
     if (missed) fill(ctx, x0 + 3, y0 + 10, w - 6, 1, PAL.metal[0]);
   }
 

@@ -36,8 +36,9 @@ export const DEMO_TICK = 100;
 export const CHANTS = 4;
 /** A line repeats every this many half-beats in your answer. */
 export const RESP_BEATS = 8;
-/** Empty beats at least between the rival's call and your first word (the hand-over). */
-export const HAND_BEATS = 1;
+/** The count-in: beats from the hand-over (lane turns YOU) to your first word, which lands on the
+ * beat right after it, every chant. Three beats are always at least LEAD_TICKS. */
+export const COUNT_IN = 3;
 /** Ticks per beat for each chant (1.13 s, 1.03 s, 0.93 s, 0.9 s). */
 export const TEMPO = [68, 62, 56, 54] as const;
 /** Chants before this index are quarter notes only; the last uses half-beat chunks (>= 0.45 s). */
@@ -294,9 +295,9 @@ function layout(s: ChantState, picks: { id: ChantId; rv: ChantId | null; bonus: 
   picks.forEach(({ id, rv, bonus }, c) => {
     const tpb = Math.round((TEMPO[c] as number) * slow);
     const hand = t + callBeats(rv) * tpb;
-    // The hand-over: the lane turns YOURS one or more empty beats before your first word, so that
-    // word slides the whole visible track (>= LEAD_TICKS) after the hand-over.
-    const resp = hand + Math.max(HAND_BEATS, Math.ceil(LEAD_TICKS / tpb)) * tpb;
+    // The hand-over: the lane turns YOURS and the ring counts in three beats; your first word lands
+    // on the next beat, after sliding the whole visible track (3 beats >= LEAD_TICKS).
+    const resp = hand + COUNT_IN * tpb;
     const quarter = c < QUARTER_CHANTS;
     const places = placements(id, quarter);
     const respBeats = Math.floor((places[places.length - 1] as number) / 2) + 1;
@@ -501,7 +502,7 @@ export const chantSim: MinigameSim<ChantState, ChantInput> = {
     let pool: string[];
     if (idle) pool = copy.lose.filter((q) => q.includes('lunch'));
     else if (st === 0) pool = copy.lose.filter(hoarse);
-    else if (st === 1) pool = copy.lose.filter((q) => !hoarse(q) && !q.includes('lunch') && (missedBonus || !q.includes('4.66')));
+    else if (st === 1) pool = copy.lose.filter((q) => !hoarse(q) && !q.includes('lunch') && (missedBonus || !q.includes('4.67')));
     else {
       const sixSeven = s.moments.includes('chant:six-seven');
       pool = copy.win.filter(
