@@ -3,7 +3,7 @@ import { contractProblems, runHeadless } from '../../sim/headless';
 import { FACTION_IDS } from '../../sim/ids';
 import { createRng } from '../../sim/rng';
 import { MINIGAME_MOMENTS } from '../../data/content/bingo';
-import { BRIM, CUPS, EASY_CUPS, GOALS, PER_CUP, RATE, RATES, SWAP_TICKS, T_SACHET, TOL, cupReady, pouring, starsFor, isGoodVerdict, outcomeLine, punchSim, tolerance } from './sim';
+import { BRIM, CUPS, EASY_CUPS, GOALS, PER_CUP, RATE, RATES, SWAP_TICKS, T_SACHET, TOL, cupReady, isLastCup, pouring, starsFor, isGoodVerdict, outcomeLine, punchSim, tolerance } from './sim';
 import { gradeFor } from '../../sim/minigame';
 import { bots, offBy } from './bots';
 import { meta } from './meta';
@@ -337,5 +337,22 @@ describe('punch sim', () => {
       expect(run.state.over).toBe('done');
       expect(run.seconds).toBeLessThan(45);
     }
+  });
+  it('the six pips record every cup in order (good / missed / spilled), and the last cup is flagged', () => {
+    for (const bot of [bots.win, bots.sloppy, bots.fail, bots.chaos]) {
+      for (let seed = 1; seed <= 8; seed++) {
+        const run = runHeadless(punchSim, { seed, bot });
+        const st = run.state;
+        if (st.over !== 'done') continue;
+        expect(st.outcomes).toHaveLength(CUPS);
+        expect(st.outcomes.filter((o) => o === 'good')).toHaveLength(st.goodCups);
+        expect(st.outcomes.filter((o) => o === 'spilled')).toHaveLength(st.spills);
+        expect(isLastCup(st)).toBe(false); // the round is over: no "Last cup" on the result
+      }
+    }
+    const s = punchSim.init(ctxFor(4));
+    expect(isLastCup(s)).toBe(false);
+    s.served = CUPS - 1;
+    expect(isLastCup(s)).toBe(true);
   });
 });

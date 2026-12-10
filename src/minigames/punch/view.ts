@@ -15,7 +15,7 @@ import {
 import { pixelPanel } from '../../view/render/tags';
 import { noise as noiseSfx } from '../../audio/index';
 import {
-  BRIM, CUPS, T_IN, T_OUT, cupReady, ghostDue, pouring, targetLine, tolerance, verdictOn,
+  BRIM, CUPS, RATE, T_IN, T_OUT, cupReady, isLastCup, rateFor, ghostDue, pouring, targetLine, tolerance, verdictOn,
   type PunchInput, type PunchState, type Verdict,
 } from './sim';
 
@@ -307,15 +307,35 @@ export function createPunchView(host: ViewHost): MinigameView<PunchState, PunchI
     drawText(ctx, c.tag.text, x + 3, y + 2, c.tag.fg);
   }
 
-  /** The one counter: good cups out of the cups to pour (the same number the result uses). */
+  /** The one counter: six pips, one per cup, filling as you go: green good, grey missed, red
+   *  spilled; the cup you are on has a white ring. So both progress and "that was the last cup"
+   *  read at a glance (play-test: "0/6" read as "pour six good cups"). */
   function counter(ctx: Ctx, s: PunchState): void {
-    const txt = `${s.goodCups}/${CUPS}`;
-    const w = textWidth(txt) * 2 + 28;
+    const PIP = 8;
+    const GAP = 3;
+    const w = 24 + CUPS * PIP + (CUPS - 1) * GAP + 6;
     const x = 176 - w;
     blocks.push({ x, y: 19, w, h: 24 });
     panel(ctx, { x, y: 19, w, h: 24 }, PAL.ui.chip, { hi: PAL.ui.chipHi });
     drawSprite(ctx, MINI_CUP, x + 5, 24, { scale: 2 });
-    drawText(ctx, txt, x + 24, 24, PAL.paper, { scale: 2 });
+    for (let i = 0; i < CUPS; i++) {
+      const px = x + 24 + i * (PIP + GAP);
+      const py = 27;
+      const o = s.outcomes[i];
+      const current = !o && i === s.served;
+      fill(ctx, px - 1, py - 1, PIP + 2, PIP + 2, current ? PAL.paper : INK);
+      const c = o === 'good' ? PAL.ui.good : o === 'spilled' ? PAL.ui.bad : o === 'missed' ? PAL.metal[2] : PAL.ui.chipHi;
+      fill(ctx, px, py, PIP, PIP, c);
+    }
+    // the last cup: one quiet static tag under the pips (no pulse, no sound)
+    if (isLastCup(s) && s.outcomes.length < CUPS) {
+      const t = 'Last cup';
+      const tw = textWidth(t) + 8;
+      const tx = 176 - tw;
+      blocks.push({ x: tx, y: 45, w: tw, h: 12 });
+      panel(ctx, { x: tx, y: 45, w: tw, h: 12 }, PAL.paper, { hi: PAL.path[3], lo: PAL.path[1] });
+      drawText(ctx, t, tx + 4, 47, INK);
+    }
   }
 
   function cupX(s: PunchState): number {
@@ -416,9 +436,22 @@ export function createPunchView(host: ViewHost): MinigameView<PunchState, PunchI
     if (pour) {
       const top = JUG_Y + 2;
       const bottom = FLOOR - Math.floor(s.cup.level);
-      const wob = host.settings.reduceMotion ? 0 : Math.floor(t * 8) % 2;
-      fill(ctx, STREAM_X - 2 + wob, top, 4, bottom - top, LIQ.fill);
-      fill(ctx, STREAM_X - 1 + wob, top, 1, bottom - top, LIQ.hi);
+      // the stream's thickness and flow speed match this cup's fill rate (2 px on the gentle
+      // cups, 5 then 7 px on the quicker ones), so a faster cup is visibly a stronger pour
+      const rate = rateFor(s);
+      const sw = 2 + Math.round((rate - RATE) * 0.5);
+      const sx = STREAM_X - (sw >> 1);
+      fill(ctx, sx, top, sw, bottom - top, LIQ.fill);
+      fill(ctx, sx + 1, top, 1, bottom - top, LIQ.hi);
+      if (!host.settings.reduceMotion) {
+        // highlight dashes falling at a speed proportional to the rate
+        const off = Math.floor((t * rate * 2.4) % 10);
+        for (let y = top + off - 10; y < bottom; y += 10) {
+          const y0 = Math.max(top, y);
+          const y1 = Math.min(bottom, y + 4);
+          if (y1 > y0) fill(ctx, sx + sw - 2, y0, 1, y1 - y0, LIQ.hi);
+        }
+      }
     }
   }
 

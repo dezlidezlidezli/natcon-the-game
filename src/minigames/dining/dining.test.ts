@@ -2,12 +2,13 @@ import { describe, expect, it } from 'vitest';
 import { contractProblems, runHeadless } from '../../sim/headless';
 import { FACTION_IDS } from '../../sim/ids';
 import { diningSim, MAX_QUESTIONS, ROUND_SECONDS, START_AHEAD, slipTicks } from './sim';
-import { DISHES, NEED_LABEL, ONE_NEEDS, PROC_KINDS, TWO_NEEDS, dishByName, dishQuestion, fails, fits, procQuestion, type DiningQuestion, type Need } from './questions';
+import { DISHES, NAME_CONTRADICTS, REVIEWED_DISHES, fairDishOptions, hasMeat, NEED_LABEL, ONE_NEEDS, PROC_KINDS, TWO_NEEDS, dishByName, dishQuestion, fails, fits, procQuestion, type DiningQuestion, type Need } from './questions';
 import { createRng } from '../../sim/rng';
 import { LAYOUT, GOOD_GAP_TICKS, type DiningState } from './sim';
 import { createContext } from '../../sim/headless';
 import { bots } from './bots';
 import { meta } from './meta';
+import { wrapText } from '../../view/render/font';
 
 describe('dining sim', () => {
   it('meets the minigame contract', () => {
@@ -103,18 +104,24 @@ describe('dining sim', () => {
         const q: DiningQuestion = procQuestion(rng, kind, 'x');
         expect(new Set(q.options).size).toBe(3);
         expect(q.prompt.length).toBeLessThanOrEqual(80);
+        expect(wrapText(q.prompt, 160).length).toBeLessThanOrEqual(3); // the question panel shows 3 lines
         // Worked out from the words on screen, not from the answer key.
         const ns = (q.prompt.match(/\$?\d+(\.\d+)?/g) ?? []).map(num);
         let ans: number;
-        if (kind === 'thirds') ans = Math.ceil((2 * ns[0]!) / 3);
+        if (kind === 'thirds') {
+          expect(ns[0]! % 3).not.toBe(0); // "at least two-thirds" has one clear answer
+          expect(q.prompt).toMatch(/^At least two-thirds/);
+          ans = Math.ceil((2 * ns[0]!) / 3);
+        }
         else if (kind === 'quorum') {
           expect(ns[0]! % 2).toBe(0); // "half plus one" is unambiguous
           ans = ns[0]! / 2 + 1;
         } else if (kind === 'abstain') {
-          expect((ns[0]! - ns[1]!) % 2).toBe(0);
+          expect((ns[0]! - ns[1]!) % 2).toBe(0); // even voters: "more than half" has no tie
+          expect(q.prompt).toMatch(/More than half/);
           ans = (ns[0]! - ns[1]!) / 2 + 1;
         } else if (kind === 'change2') {
-          expect(q.prompt).toMatch(/Change\?$/);
+          expect(q.prompt).toMatch(/^Rego desk: .*Change\?$/); // conference procedure, not shopping
           ans = Math.round((ns[2]! - ns[0]! - ns[1]!) * 100) / 100;
         } else ans = ns[0]! - 1 - words[q.prompt.match(/(One|Two|Three) ahead/)![1]!]!;
         const vals = q.options.map(num);
@@ -229,7 +236,7 @@ describe('dining sim', () => {
   it('every generated dish question has exactly one fitting dish; two-need ones a close miss', () => {
     for (let seed = 1; seed <= 300; seed++) {
       const rng = createRng(seed);
-      const needs: Need[] = seed % 3 === 0 ? [rng.pick(ONE_NEEDS)] : [...rng.pick(TWO_NEEDS)];
+      const needs: Need[] = seed % 3 === 0 ? [ONE_NEEDS[seed % ONE_NEEDS.length]!] : [...TWO_NEEDS[seed % TWO_NEEDS.length]!];
       const q = dishQuestion(rng, needs, 'x');
       const ds = q.options.map((o) => dishByName.get(o)!);
       expect(new Set(q.options).size).toBe(3);
@@ -240,7 +247,9 @@ describe('dining sim', () => {
         expect(fails(d, needs).length).toBeGreaterThan(0); // plainly wrong, never a recipe guess
         expect(q.why![i]).toBe(d.why[fails(d, needs)[0]!]);
       });
-      if (needs.length === 2) expect(ds.some((d) => fails(d, needs).length === 1)).toBe(true);
+      if (needs.length === 2) expect(ds.some((d) => fails(d, needs).length === 1 && needs.some((n) => d.tags[n] === true))).toBe(true);
+      expect(fairDishOptions(ds, needs)).toBe(true);
+      if (needs.some((n) => n === 'vegan' || n === 'vegetarian')) expect(ds.filter((d, i) => i !== q.answer && hasMeat(d)).length).toBeLessThanOrEqual(1);
       expect(q.prompt).toBe(`Your card says ${needs.map((n) => NEED_LABEL[n]).join(' and ')}. Which dish?`);
     }
   });
@@ -272,5 +281,22 @@ describe('dining sim', () => {
     // the step right after the question appears takes the tap
     diningSim.step(s, tap(s.puzzle!.answer), ctx);
     expect(s.correct).toBe(2);
+  });
+  it('play-test giveaway: VEGAN and GLUTEN-FREE against two meat dishes is never fair', () => {
+    const by = (n: string) => dishByName.get(n)!;
+    expect(fairDishOptions([by('Garden salad'), by('Beef lasagne'), by('Grilled chicken + rice')], ['vegan', 'glutenFree'])).toBe(false);
+    expect(fairDishOptions([by('Garden salad'), by('Yoghurt + berries'), by('Beef lasagne')], ['vegan', 'glutenFree'])).toBe(true);
+  });
+
+  it('dish names: every tag a right answer relies on is not contradicted by a common reading of its name', () => {
+    expect([...DISHES.map((d) => d.name)].sort()).toEqual([...REVIEWED_DISHES].sort());
+    for (const d of DISHES) {
+      for (const rule of NAME_CONTRADICTS) {
+        if (!rule.word.test(d.name) || rule.unless?.test(d.name)) continue;
+        for (const n of rule.needs) expect({ dish: d.name, need: n, tag: d.tags[n] }).not.toEqual({ dish: d.name, need: n, tag: true });
+      }
+    }
+    // the play-test case: DAIRY-FREE curry must say why in its name
+    expect(DISHES.filter((d) => /curry/i.test(d.name) && d.tags.dairyFree === true).every((d) => /coconut/i.test(d.name))).toBe(true);
   });
 });

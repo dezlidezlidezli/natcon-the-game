@@ -26,6 +26,38 @@ export interface HitSpec {
   toggle?: boolean;
   on?: boolean;
   onPress: () => void;
+  /** Card buttons: only a press the guard accepted (see PressGuard) may fire onPress. */
+  guard?: PressGuard;
+}
+
+/**
+ * Press guard for card buttons (play-test: a press meant for the game landed on Replay the
+ * instant the result card appeared). A button fires only for a press that BEGAN on it after the
+ * card had been fully shown for `delay` seconds AND after every finger had been lifted at least
+ * once since the card appeared, so a finger held or mid-gesture from play can never activate it.
+ * Pure (times in seconds, finger counts passed in) so it is unit-tested directly.
+ */
+export class PressGuard {
+  private shownAt = -1;
+  private lifted = false;
+  constructor(readonly delay: number) {}
+  /** The card is fully on screen at `now` with `fingersDown` pointers currently down. */
+  show(now: number, fingersDown: number): void {
+    if (this.shownAt >= 0) return;
+    this.shownAt = now;
+    this.lifted = fingersDown === 0;
+  }
+  get shown(): boolean {
+    return this.shownAt >= 0;
+  }
+  /** Any pointer went up or was cancelled anywhere; `fingersDown` is the count left down. */
+  lift(fingersDown: number): void {
+    if (this.shownAt >= 0 && fingersDown === 0) this.lifted = true;
+  }
+  /** A press began on a guarded button at `now`: may it fire when released? */
+  accepts(now: number): boolean {
+    return this.shownAt >= 0 && this.lifted && now - this.shownAt >= this.delay;
+  }
 }
 
 export interface Overlay {
@@ -104,6 +136,19 @@ export class Ui {
   private pressed = new Set<string>();
   private blocker: HTMLDivElement;
   private now = 0;
+  /** Pointers currently down anywhere on the page, and the card guards waiting on them. */
+  private fingers = new Set<number>();
+  private guards = new Set<PressGuard>();
+  /** Per button: did its current press begin when its guard accepted presses? */
+  private armed = new Map<string, boolean>();
+  private specs = new Map<string, HitSpec>();
+  private onDownAny = (e: PointerEvent): void => {
+    this.fingers.add(e.pointerId);
+  };
+  private onUpAny = (e: PointerEvent): void => {
+    this.fingers.delete(e.pointerId);
+    for (const g of this.guards) g.lift(this.fingers.size);
+  };
   reduceMotion = false;
   leftHand = false;
 
@@ -115,6 +160,22 @@ export class Ui {
     this.blocker.dataset.ui = 'blocker';
     this.blocker.style.cssText = 'position:absolute;inset:0;display:none;touch-action:none';
     hitRoot.appendChild(this.blocker);
+    window.addEventListener('pointerdown', this.onDownAny, true);
+    window.addEventListener('pointerup', this.onUpAny, true);
+    window.addEventListener('pointercancel', this.onUpAny, true);
+  }
+
+  /** A card guard: mark it shown (fully drawn, after any slide-in) from its draw() each frame. */
+  private makeGuard(delay: number): { guard: PressGuard; shownIfAfter: (readyAt: number) => void; drop: () => void } {
+    const guard = new PressGuard(delay);
+    this.guards.add(guard);
+    return {
+      guard,
+      shownIfAfter: (readyAt) => {
+        if (!guard.shown && this.now >= readyAt) guard.show(performance.now() / 1000, this.fingers.size);
+      },
+      drop: () => this.guards.delete(guard),
+    };
   }
 
   get modalOpen(): boolean {
@@ -131,6 +192,7 @@ export class Ui {
 
   clearOverlays(): void {
     this.overlays = [];
+    this.guards.clear();
   }
 
   /** Non-modal message under the HUD for ~2 s. */
@@ -209,6 +271,10 @@ export class Ui {
         const id = h.id;
         b.addEventListener('pointerdown', (e) => {
           e.preventDefault();
+          const g = this.specs.get(id)?.guard;
+          const ok = !g || g.accepts(performance.now() / 1000);
+          this.armed.set(id, ok);
+          if (!ok) return;
           this.pressed.add(id);
           play('tap');
           haptic('light');
@@ -219,9 +285,14 @@ export class Ui {
         this.hitRoot.appendChild(b);
         this.buttons.set(h.id, b);
       }
+      this.specs.set(h.id, h);
       b.onclick = (e) => {
         e.preventDefault();
         this.pressed.delete(h.id);
+        const armed = this.armed.get(h.id) ?? false;
+        this.armed.delete(h.id);
+        // keyboard / VoiceOver activation (no pointer: detail 0) needs only the time part
+        if (h.guard && !(e.detail === 0 && !armed ? h.guard.accepts(performance.now() / 1000) : armed)) return;
         h.onPress();
       };
       // Runs every frame: touch the DOM only on change (attribute and style writes invalidate
@@ -244,6 +315,8 @@ export class Ui {
         b.remove();
         this.buttons.delete(id);
         this.pressed.delete(id);
+        this.armed.delete(id);
+        this.specs.delete(id);
       }
     }
     const disp = this.modalOpen ? 'block' : 'none';
@@ -256,6 +329,9 @@ export class Ui {
     for (const b of this.buttons.values()) b.remove();
     this.buttons.clear();
     this.blocker.remove();
+    window.removeEventListener('pointerdown', this.onDownAny, true);
+    window.removeEventListener('pointerup', this.onUpAny, true);
+    window.removeEventListener('pointercancel', this.onUpAny, true);
   }
 
   // ------------------------------------------------------------------ layout helpers
@@ -290,9 +366,12 @@ export class Ui {
         lines = wrapText(t, maxW, BODY, 1);
         return { lines, scale: 1, extra: 0 };
       };
+      const t0 = this.now;
+      const pg = this.makeGuard(0.4);
       const o: Overlay = {
         modal: true,
         draw: (ctx, _t, f) => {
+          pg.shownIfAfter(t0);
           const lines = bodyLines(f);
           const ti = titleFor(f);
           const h = 36 + ti.extra + lines.length * LINE_H + 22 + 40;
@@ -321,12 +400,13 @@ export class Ui {
           const play = { x: r.x + r.w - 8 - bw, y: by, w: bw, h: 26 };
           const later = { x: r.x + 8, y: by, w: bw, h: 26 };
           return [
-            { id: 'tut-play', rect: this.leftHand ? later : play, label: 'Play', variant: 'primary', onPress: () => done('play') },
-            { id: 'tut-later', rect: this.leftHand ? play : later, label: 'Not now', variant: 'secondary', onPress: () => done('later') },
+            { id: 'tut-play', rect: this.leftHand ? later : play, label: 'Play', variant: 'primary', guard: pg.guard, onPress: () => done('play') },
+            { id: 'tut-later', rect: this.leftHand ? play : later, label: 'Not now', variant: 'secondary', guard: pg.guard, onPress: () => done('later') },
           ];
         },
       };
       const done = (v: 'play' | 'later'): void => {
+        pg.drop();
         this.remove(o);
         resolve(v);
       };
@@ -401,9 +481,12 @@ export class Ui {
         if (slide) r.y += this.slide(t0);
         return { r, quip, grade };
       };
+      // fully shown once the slide-in (0.2 s) has finished; then 0.8 s and a lift of every finger
+      const pg = this.makeGuard(0.8);
       const ov: Overlay = {
         modal: true,
         draw: (ctx, _t, f) => {
+          pg.shownIfAfter(this.reduceMotion ? t0 : t0 + 0.2);
           const { r, quip, grade } = layout(f);
           card(ctx, r);
           fill(ctx, r.x + 1, r.y + 1, r.w - 2, 24, PAL.ui.chip);
@@ -454,12 +537,13 @@ export class Ui {
           const again = { x: r.x + r.w - 8 - bw, y: by, w: bw, h: 26 };
           const campus = { x: r.x + 8, y: by, w: bw, h: 26 };
           return [
-            { id: 'res-campus', rect: this.leftHand ? campus : again, label: 'Campus', variant: 'primary', onPress: () => { if (this.now - t0 > 0.8) done('campus'); } },
-            { id: 'res-again', rect: this.leftHand ? again : campus, label: 'Replay', variant: 'secondary', onPress: () => { if (this.now - t0 > 0.8) done('again'); } },
+            { id: 'res-campus', rect: this.leftHand ? campus : again, label: 'Campus', variant: 'primary', guard: pg.guard, onPress: () => done('campus') },
+            { id: 'res-again', rect: this.leftHand ? again : campus, label: 'Replay', variant: 'secondary', guard: pg.guard, onPress: () => done('again') },
           ];
         },
       };
       const done = (v: 'again' | 'campus'): void => {
+        pg.drop();
         this.remove(ov);
         resolve(v);
       };

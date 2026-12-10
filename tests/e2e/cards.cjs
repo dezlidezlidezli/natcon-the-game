@@ -9,7 +9,10 @@
 //   appears starts the round (play-test: a tap at ~1.5 s used to do nothing);
 // - behind the tutorial and result cards nothing of the minigame's own 2D layer is drawn: every
 //   UI-layer pixel outside the card is the plain modal dim, and the world-tag layer is empty;
-// - screenshots of both states (docs/screens/cards-<mg>-intro.png / -result.png, 390x844 @3x).
+// - screenshots of both states (docs/screens/cards-<mg>-intro.png / -result.png, 390x844 @3x);
+// - the press guard (src/view/kit/ui.ts PressGuard), on the first game listed: a finger held from
+//   gameplay through the result card blocks every press until it lifts, and rapid tapping at the
+//   Replay position from before the card appears never replays within 0.8 s of the card.
 
 const { chromium } = require('playwright');
 const fs = require('node:fs');
@@ -27,6 +30,26 @@ const fail = (m) => {
 };
 const ok = (m) => console.log('ok   ' + m);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/** Records when the result card's Replay button first exists (performance.now ms). */
+function recordResult() {
+  window.__resAt = 0;
+  window.__lastDown = 0;
+  window.__firedBy = 0;
+  addEventListener('pointerdown', () => {
+    window.__lastDown = performance.now();
+    // Replay may reload the page: keep when the last press began, relative to the card
+    if (window.__resAt) sessionStorage.setItem('cardsLastPress', String(window.__lastDown - window.__resAt));
+  }, true);
+  const tick = () => {
+    const up = !!document.querySelector('[data-ui="res-again"]');
+    if (!window.__resAt && up) window.__resAt = performance.now();
+    // the card went away: remember when the press that closed it began
+    if (window.__resAt && !up && !window.__firedBy) window.__firedBy = window.__lastDown;
+    requestAnimationFrame(tick);
+  };
+  requestAnimationFrame(tick);
+}
 
 /** Records the Play button's position on every frame from the moment it exists. */
 function recordPlay() {
@@ -97,7 +120,8 @@ async function runGame(browser, mg) {
     await page.goto(`${URL_}?mg=${mg}&seed=3`);
     await page.waitForSelector('[data-ui="tut-play"]', { state: 'attached', timeout: 30000 });
     const t0 = Date.now();
-    await sleep(Math.max(0, 400 - (Date.now() - t0)));
+    // the guard accepts presses that begin 0.4 s after the card is shown: tap just after that
+    await sleep(Math.max(0, 550 - (Date.now() - t0)));
     const box = await page.$eval('[data-ui="tut-play"]', (e) => {
       const r = e.getBoundingClientRect();
       return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
@@ -105,9 +129,9 @@ async function runGame(browser, mg) {
     await page.touchscreen.tap(box.x, box.y);
     try {
       await page.waitForSelector('[data-ui="tut-play"]', { state: 'detached', timeout: 1500 });
-      ok(`${mg}: Play responds 0.4 s after the card appears`);
+      ok(`${mg}: Play responds 0.55 s after the card appears`);
     } catch {
-      fail(`${mg}: Play tapped 0.4 s after the card appeared did nothing`);
+      fail(`${mg}: Play tapped 0.55 s after the card appeared did nothing`);
     }
     const geo = [...new Set(await page.evaluate(() => window.__playGeo))];
     if (geo.length !== 1) fail(`${mg}: Play button moved while the card was up (${geo.join(' -> ')})`);
@@ -133,9 +157,90 @@ async function runGame(browser, mg) {
   await ctx.close();
 }
 
+const centre = (page, sel) =>
+  page.$eval(sel, (e) => {
+    const r = e.getBoundingClientRect();
+    return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
+  });
+const touch = (cdp, type, pts) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: pts.map(([x, y], i) => ({ x, y, id: i + 1 })) });
+const resUp = (page) => page.evaluate(() => !!document.querySelector('[data-ui="res-again"]'));
+
+async function guardChecks(browser, mg) {
+  const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 3, isMobile: true, hasTouch: true });
+  const page = await ctx.newPage();
+  await page.addInitScript(recordResult);
+  const cdp = await ctx.newCDPSession(page);
+  const url = `${URL_}?mg=${mg}&seed=3&skip=1&autoplay=win`;
+  try {
+    // where Replay sits (it never moves)
+    await page.goto(url);
+    await page.waitForSelector('[data-ui="res-again"]', { state: 'attached', timeout: 240000 });
+    const rp = await centre(page, '[data-ui="res-again"]');
+
+    // A) a finger held from gameplay through the card: a second finger tapping Replay well after
+    //    0.8 s does nothing until the held finger lifts; then a fresh tap works
+    await page.goto(url);
+    await sleep(2500);
+    const held = [40, 700];
+    await touch(cdp, 'touchStart', [held]);
+    await page.waitForSelector('[data-ui="res-again"]', { state: 'attached', timeout: 240000 });
+    await sleep(1500);
+    await touch(cdp, 'touchStart', [held, [rp.x, rp.y]]);
+    await sleep(60);
+    await touch(cdp, 'touchEnd', [held]);
+    await sleep(400);
+    if (!(await resUp(page))) fail(`${mg}: a tap with a gameplay finger still held pressed Replay`);
+    else ok(`${mg}: held gameplay finger: Replay ignores presses until it lifts`);
+    await touch(cdp, 'touchEnd', []);
+    await sleep(100);
+    await page.touchscreen.tap(rp.x, rp.y);
+    try {
+      await page.waitForSelector('[data-ui="res-again"]', { state: 'detached', timeout: 1500 });
+      ok(`${mg}: after the lift a fresh tap on Replay works`);
+    } catch {
+      fail(`${mg}: a fresh tap after the lift did nothing`);
+    }
+
+    // B) rapid tapping at Replay's position from before the card appears: nothing fires within
+    //    0.8 s (+0.2 s slide-in) of the card; a later tap does
+    await page.goto(url);
+    await sleep(2500);
+    await page.evaluate(() => sessionStorage.removeItem('cardsLastPress'));
+    // tap until the card goes (a replay may reload the page), or 1.2 s into it
+    for (;;) {
+      await page.touchscreen.tap(rp.x, rp.y).catch(() => {});
+      await sleep(120);
+      const st = await page.evaluate(() => ({ at: window.__resAt, now: performance.now(), up: !!document.querySelector('[data-ui="res-again"]') })).catch(() => null);
+      if (!st || (st.at && !st.up)) break;
+      if (st.at && st.now - st.at > 1200) break;
+    }
+    await sleep(300);
+    const gone = !(await resUp(page).catch(() => false));
+    const rel = Number(await page.evaluate(() => sessionStorage.getItem('cardsLastPress')).catch(() => null));
+    if (gone) {
+      // a press may only replay if it began >= 1.0 s after Replay appeared (0.2 s slide + 0.8 s)
+      if (rel < 1000) fail(`${mg}: rapid taps replayed from a press ${Math.round(rel)} ms into the card`);
+      else ok(`${mg}: rapid taps: the replay came from a press ${Math.round(rel)} ms into the card (>= 1000)`);
+    } else {
+      ok(`${mg}: rapid taps from before the card never replayed it`);
+      await page.touchscreen.tap(rp.x, rp.y);
+      try {
+        await page.waitForSelector('[data-ui="res-again"]', { state: 'detached', timeout: 1500 });
+        ok(`${mg}: a later tap on Replay works`);
+      } catch {
+        fail(`${mg}: a later tap on Replay did nothing`);
+      }
+    }
+  } catch (e) {
+    fail(`${mg} guard: ${e.message.split('\n')[0]}`);
+  }
+  await ctx.close();
+}
+
 (async () => {
   fs.mkdirSync(OUT, { recursive: true });
   const browser = await chromium.launch({ args: ARGS });
+  if (!process.env.NATCON_NO_GUARD) await guardChecks(browser, GAMES[0]);
   for (const mg of GAMES) await runGame(browser, mg);
   await browser.close();
   console.log(failures ? `${failures} failure(s)` : 'all card checks passed');

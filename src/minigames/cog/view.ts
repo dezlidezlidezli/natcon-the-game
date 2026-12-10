@@ -404,11 +404,14 @@ export function createCogView(host: ViewHost): MinigameView<CogState, CogInput> 
     // The one counter: cogs signed, and three pips that fill one per signed cog.
     const label = `${s.cogs}/${GOAL}`;
     drawText(ctx, label, cogX - (textWidth(label) * 2) / 2, cogY + 1, INK, { scale: 2 });
-    // The pip of the cog in progress fills a third per ticked sign, so progress shows at once.
-    for (let k = 0; k < GOAL; k++) {
-      const px0 = cogX - 16 + k * 11;
-      panel(ctx, { x: px0, y: cogY + 17, w: 10, h: 7 }, k < s.cogs ? PAL.ui.good : PAL.path[2], { border: INK });
-      if (k === s.cogs && s.phase === 'play' && filled > 0) fill(ctx, px0 + 1, cogY + 18, Math.round((8 * filled) / 3), 5, PAL.ui.good);
+    // Per-sheet progress right under the counter: three ticks, one per sign on this cog, each
+    // lit (green with a ✓) the moment its sheet is accepted; all three reset for the next cog.
+    // (play-test: a pip filling by thirds went unseen, "0/3" looked stuck after the first sheet)
+    for (let k = 0; k < 3; k++) {
+      const px0 = cogX - 17 + k * 12;
+      const on = k < filled;
+      panel(ctx, { x: px0, y: cogY + 16, w: 10, h: 9 }, on ? PAL.ui.good : PAL.path[2], { border: on ? INK : PAL.metal[1] });
+      if (on) drawText(ctx, '✓', px0 + 2, cogY + 17, PAL.paper);
     }
     if (signing) {
       const k = s.phaseTick;

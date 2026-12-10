@@ -72,6 +72,8 @@ export const GHOST_AFTER = 5;
 
 export type CupPhase = 'in' | 'pour' | 'sachet' | 'out' | 'spill';
 export type Verdict = 'good' | 'perfect' | 'much' | 'little' | 'spill';
+/** How each poured cup went, in order (the view's six pips). */
+export type CupOutcome = 'good' | 'missed' | 'spilled';
 export const isGoodVerdict = (v: Verdict | null): boolean => v === 'good' || v === 'perfect';
 
 export interface PunchState {
@@ -85,6 +87,8 @@ export interface PunchState {
   score: number;
   perfects: number;
   spills: number;
+  /** One entry per judged cup, in order: the counter's pips fill from this. */
+  outcomes: CupOutcome[];
   /** `line` is frozen where it was when the cup was judged, so the line stays put through the verdict. */
   cup: { phase: CupPhase; phaseTick: number; level: number; good: boolean; line: number | null };
   holding: boolean;
@@ -104,6 +108,8 @@ export interface PunchState {
 const COPY = MINIGAMES.punch;
 
 export const isFirstCup = (s: Readonly<PunchState>): boolean => s.served === 0;
+/** The cup in front of you is the last of the round (the view says "Last cup" quietly). */
+export const isLastCup = (s: Readonly<PunchState>): boolean => s.served === CUPS - 1 && s.over === 'none';
 /** The line to stop on, px above the cup floor. It never moves. */
 export function targetLine(s: Readonly<PunchState>): number {
   return s.cup.line ?? (s.lines[Math.min(s.served, CUPS - 1)] as number);
@@ -163,6 +169,7 @@ export function initPunch(ctx: MinigameContext): PunchState {
     score: 0,
     perfects: 0,
     spills: 0,
+    outcomes: [],
     cup: { phase: 'pour', phaseTick: 0, level: 0, good: false, line: null },
     holding: false,
     needRelease: false,
@@ -191,10 +198,12 @@ function judge(s: PunchState, ctx: MinigameContext): void {
     if (Math.abs(err) <= 1) moment(s, ctx, 'perfect-cup');
     s.lastGood = s.tick;
     verdict(s, perfect ? 'perfect' : 'good');
+    s.outcomes.push('good');
     ctx.fx('good', { err, line: target });
     ctx.fx('score', { good: s.goodCups });
   } else {
     verdict(s, err > 0 ? 'much' : 'little');
+    s.outcomes.push('missed');
     ctx.fx('bad', { mark: err > 0 ? 'much' : 'little' });
   }
   setCup(s, 'sachet');
@@ -207,6 +216,7 @@ function spill(s: PunchState, ctx: MinigameContext): void {
   s.cup.level = BRIM;
   setCup(s, 'spill');
   verdict(s, 'spill');
+  s.outcomes.push('spilled');
   ctx.fx('bad', { mark: 'spill' });
 }
 

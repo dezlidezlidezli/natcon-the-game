@@ -443,7 +443,9 @@ export function createDiningView(host: ViewHost): MinigameView<DiningState, Dini
   }
 
   /** The question panel, directly above the buttons (never over the queue). */
-  const Q_H = 3 * 11 + 8;
+  /** Three lines of question, then the 8 px queue bar along the bottom. */
+  const BAR_H = 8;
+  const Q_H = 3 * 11 + 8 + BAR_H + 4;
   const Q_RECT: TagRect = { x: 4, y: LAYOUT.buttons[0]!.y - 6 - Q_H, w: 172, h: Q_H };
 
   function questionPanel(ctx: Ctx, s: Readonly<DiningState>): void {
@@ -452,14 +454,22 @@ export function createDiningView(host: ViewHost): MinigameView<DiningState, Dini
     const last = s.last;
     if (s.puzzle) {
       const lines = wrapText(s.puzzle.prompt, r.w - 12).slice(0, 3);
-      const y0 = r.y + ((r.h - lines.length * 11 + 4) >> 1);
+      const y0 = r.y + ((r.h - BAR_H - 4 - lines.length * 11 + 4) >> 1);
       lines.forEach((l, i) => drawText(ctx, l, r.x + ((r.w - textWidth(l)) >> 1), y0 + i * 11, INK));
-      // The one quiet pressure cue: a thin bar that drains until someone behind slips past.
+      // The one quiet pressure cue: an 8 px bar that drains until someone behind slips past.
+      // Calm green, then a steady amber in its last third (no flashing, no pulse).
       if (s.tick > 0) {
         const full = r.w - 12;
-        const w = Math.round(full * slipBar(s));
-        fill(ctx, r.x + 6, r.y + r.h - 5, full, 2, PAL.path[2]);
-        if (w > 0) fill(ctx, r.x + 6, r.y + r.h - 5, w, 2, PAL.ui.chip);
+        const k = slipBar(s);
+        const w = Math.round((full - 2) * k);
+        const by = r.y + r.h - BAR_H - 5;
+        fill(ctx, r.x + 6, by, full, BAR_H, INK);
+        fill(ctx, r.x + 7, by + 1, full - 2, BAR_H - 2, PAL.path[2]);
+        if (w > 0) {
+          const amber = k <= 1 / 3;
+          fill(ctx, r.x + 7, by + 1, w, BAR_H - 2, amber ? PAL.marker[1] : PAL.ui.good);
+          fill(ctx, r.x + 7, by + 1, w, 1, amber ? PAL.marker[2] : PAL.flyer[4]);
+        }
       }
     } else if (last) {
       // Feedback between questions: "Right!" or "It was $4" (with the green / red buttons below).
