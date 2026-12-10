@@ -29,8 +29,8 @@ interface Swatch {
 }
 export const SWATCHES: readonly Swatch[] = [
   { fill: PAL.flyer[2], dark: PAL.unity[0], fg: PAL.paper },
-  // PRINT: a blue close to AGENDA's; the letter and word tell them apart
-  { fill: PAL.liberal[0], dark: PAL.unity[0], fg: PAL.paper },
+  // PRINT: brown, clearly apart from AGENDA's blue
+  { fill: PAL.wood[2], dark: PAL.wood[0], fg: PAL.paper },
   { fill: PAL.flyer[1], dark: PAL.marker[0], fg: INK },
   { fill: PAL.flyer[4], dark: PAL.grassroots[0], fg: INK },
   { fill: PAL.flyer[3], dark: PAL.regional[1], fg: INK },
@@ -91,7 +91,7 @@ function drawSheet(ctx: Ctx, sh: Sheet, x: number, y: number, stamp: boolean): v
   const h = SHEET_H;
   panel(ctx, { x, y, w, h }, PAL.paper, { border: INK, lo: PAL.path[1] });
   const c = sw(sh.tab);
-  // the tab: a 15 px band with a big letter box. PRINT (the blue that looks like AGENDA's) puts
+  // the tab: a 15 px band with a big letter box. PRINT puts
   // its letter on the right and has a folded corner, so the pair differs by shape and letter first.
   const right = sh.tab === 1;
   fill(ctx, x + 1, y + 1, w - 2, 15, c.fill);

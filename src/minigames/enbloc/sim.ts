@@ -53,7 +53,7 @@ export const PENALTY_SHOW_TICKS = 70;
 
 /**
  * Area tabs: a word (at most 6 characters) and a unique letter, so a tab never relies on colour
- * alone. AGENDA and PRINT share a similar blue (from wave 3 they meet on the desk).
+ * alone. Every tab has its own colour.
  */
 export const TABS = ['AGENDA', 'PRINT', 'TRAVEL', 'FOOD', 'ORDER', 'VENUE'] as const;
 export const TAB_LETTERS = ['A', 'P', 'T', 'F', 'O', 'V'] as const;
