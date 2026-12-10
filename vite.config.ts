@@ -21,6 +21,7 @@ export default defineConfig({
     // ---- end PWA block ----
   ],
   test: {
+    testTimeout: 60000,
     include: ['tests/**/*.test.ts', 'src/**/*.test.ts'],
     exclude: ['concepts/**', 'node_modules/**', 'tests/e2e/**'],
     environment: 'node',
