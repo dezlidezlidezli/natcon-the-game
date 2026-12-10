@@ -2,10 +2,20 @@ import { describe, expect, it } from 'vitest';
 import { contractProblems, runHeadless } from '../../sim/headless';
 import { FACTION_IDS } from '../../sim/ids';
 import { CHANT_LINES } from '../../data/content/minigames';
-import { CHUNKS, GOOD_WIN, STEPS, chantSim, chantsFor, share, stars, type ChantId, type ChantState } from './sim';
+import {
+  CHANTS, CHUNKS, TILE_EXIT, FREE_STRAYS, GOOD_MS, LEAD_TICKS, QUARTER_CHANTS, STEPS, chantSim, chantsFor, net, share, stars,
+  type ChantId, type ChantState,
+} from './sim';
 import { bots } from './bots';
 import { meta } from './meta';
 
+const TAP = [{ t: 'tap' as const }];
+const ms = (ticks: number): number => (ticks * 1000) / 60;
+const starsOf = (bot: keyof typeof bots, seeds: number) => {
+  const out: number[] = [];
+  for (const faction of FACTION_IDS) for (let seed = 1; seed <= seeds; seed++) out.push(stars(runHeadless(chantSim, { seed, faction, bot: bots[bot] }).state));
+  return out;
+};
 
 describe('chant sim', () => {
   it('meets the minigame contract', () => {
@@ -13,35 +23,96 @@ describe('chant sim', () => {
   });
 
   it('is deterministic for a seed', () => {
-    const a = runHeadless(chantSim, { seed: 77, faction: 'left', bot: bots.win });
-    const b = runHeadless(chantSim, { seed: 77, faction: 'left', bot: bots.win });
+    const a = runHeadless(chantSim, { seed: 77, faction: 'left', bot: bots.human });
+    const b = runHeadless(chantSim, { seed: 77, faction: 'left', bot: bots.human });
     expect(JSON.stringify(a.state)).toBe(JSON.stringify(b.state));
     expect(a.fx).toEqual(b.fx);
   });
 
-  it('words are tappable apart (>= 280 ms), windows never overlap, no gap over two beats', () => {
+  it('words sit on the beat grid, never closer than the minimum gap for their phase', () => {
     for (const faction of FACTION_IDS) {
       for (const extraTime of [false, true]) {
         for (const seed of [1, 8, 15]) {
           const { state } = runHeadless(chantSim, { seed, faction, extraTime, bot: bots.idle });
-          for (let i = 1; i < state.notes.length; i++) {
-            const a = state.notes[i - 1]!;
-            const b = state.notes[i]!;
-            const gap = b.tick - a.tick;
-            expect((gap * 1000) / 60).toBeGreaterThanOrEqual(280);
-            expect(gap).toBeGreaterThan(2 * GOOD_WIN);
-            const tpb = Math.max(state.bars[a.bar]!.tpb, state.bars[b.bar]!.tpb);
-            expect(gap, `${faction} ${seed} word ${i}`).toBeLessThanOrEqual(2 * tpb);
+          expect(state.chants.length).toBe(CHANTS);
+          for (let c = 1; c < CHANTS; c++) expect(state.chants[c]!.tpb).toBeLessThan(state.chants[c - 1]!.tpb);
+          for (let i = 0; i < state.notes.length; i++) {
+            const n = state.notes[i]!;
+            const ch = state.chants[n.chant]!;
+            const quarter = n.chant < QUARTER_CHANTS;
+            const grid = quarter ? ch.tpb : ch.tpb / 2;
+            expect(Math.abs(((n.tick - ch.resp) / grid) % 1 - 0) < 0.05 || Math.abs((((n.tick - ch.resp) / grid) % 1) - 1) < 0.05).toBe(true);
+            expect(n.tick).toBeGreaterThanOrEqual(ch.resp);
+            expect(n.tick).toBeLessThan(ch.endTick);
+            const nx = state.notes[i + 1];
+            if (!nx) continue;
+            const gap = nx.tick - n.tick;
+            const minGap = Math.floor(Math.min(grid, nx.chant < QUARTER_CHANTS ? state.chants[nx.chant]!.tpb : state.chants[nx.chant]!.tpb / 2));
+            expect(gap, `${faction} ${seed} word ${i}`).toBeGreaterThanOrEqual(minGap);
+            expect(ms(gap)).toBeGreaterThan(2 * GOOD_MS + 100); // windows never touch
+            if (n.chant === 0) expect(ms(gap)).toBeGreaterThanOrEqual(1100);
           }
         }
       }
     }
   });
 
-  it('doing nothing: 45 s, score 0, numbers 0, lapsed', () => {
+  it('first half of the round: at most two words on the track at once, each visible >= 1.6 s', () => {
+    expect(ms(LEAD_TICKS)).toBeGreaterThanOrEqual(1600);
+    for (const faction of FACTION_IDS) {
+      for (let seed = 1; seed <= 10; seed++) {
+        const { state } = runHeadless(chantSim, { seed, faction, bot: bots.idle });
+        // a tile is on the track from LEAD_TICKS before its beat until it has dropped out after
+        const exit = TILE_EXIT + Math.ceil((GOOD_MS * 60) / 1000);
+        for (let t = 0; t < state.end / 2; t++) {
+          const on = state.notes.filter((n) => t >= n.tick - LEAD_TICKS && t <= n.tick + exit).length;
+          expect(on, `${faction} ${seed} t=${t}`).toBeLessThanOrEqual(2);
+        }
+      }
+    }
+  });
+
+  it('round length: 45-50 s, longer with extra time but within 90 s', () => {
+    for (const faction of FACTION_IDS) {
+      for (let seed = 1; seed <= 5; seed++) {
+        const run = runHeadless(chantSim, { seed, faction, bot: bots.idle });
+        expect(run.seconds).toBeGreaterThanOrEqual(45);
+        expect(run.seconds).toBeLessThanOrEqual(50);
+        const ex = runHeadless(chantSim, { seed, faction, extraTime: true, bot: bots.idle });
+        expect(ex.seconds).toBeGreaterThan(run.seconds + 8);
+        expect(ex.seconds).toBeLessThanOrEqual(90);
+      }
+    }
+  });
+
+  it('a tap just after a missed word is absorbed, not a stray', () => {
+    for (const faction of FACTION_IDS) {
+      const run = runHeadless(chantSim, {
+        seed: 3,
+        faction,
+        bot: (s) => (s.notes.some((n) => s.tick === n.tick + 11) ? TAP : []), // 183 ms late, every word
+      });
+      expect(run.state.strays).toBe(0);
+      expect(run.state.absorbed).toBe(run.state.notes.length);
+      expect(run.result.stats?.find((x) => x.label === 'Stray taps')?.value).toBe('0');
+    }
+  });
+
+  it('strays: only taps with nothing near; the first two are free', () => {
+    const run = runHeadless(chantSim, {
+      seed: 2,
+      faction: 'unity',
+      // three taps in the first call (no word of yours for seconds), then perfect play
+      bot: (s) => ([200, 230, 260].includes(s.tick) ? TAP : bots.perfect(s, undefined as never, s.tick)),
+    });
+    expect(run.state.strays).toBe(3);
+    expect(net(run.state)).toBe(run.state.notes.length - (3 - FREE_STRAYS));
+    expect(stars(run.state)).toBe(3);
+  });
+
+  it('doing nothing scores 0 and lapses', () => {
     for (const faction of FACTION_IDS) {
       const run = runHeadless(chantSim, { seed: 4, faction, bot: bots.idle });
-      expect(run.seconds).toBe(45);
       expect(run.result.score).toBe(0);
       expect(run.result.numbers).toBe(0);
       expect(run.result.grade).toBe('lapsed');
@@ -49,125 +120,79 @@ describe('chant sim', () => {
     }
   });
 
-  it('fixed-interval tappers (200-900 ms, jittered) get no stars on 20 seeds', () => {
-    for (const ms of [200, 300, 450, 600, 900]) {
-      const iv = Math.round((ms * 60) / 1000);
-      for (let seed = 1; seed <= 20; seed++) {
-        const faction = FACTION_IDS[seed % FACTION_IDS.length]!;
-        let nextTap = seed % iv;
-        const run = runHeadless(chantSim, {
-          seed,
-          faction,
-          bot: (s, rng) => {
-            if (s.tick < nextTap) return [];
-            nextTap = s.tick + iv + rng.int(-3, 3);
-            return [{ t: 'tap' }];
-          },
-        });
-        expect(stars(run.state), `${ms} ms seed ${seed}`).toBe(0);
-        expect(run.result.grade).toBe('lapsed');
-        expect(run.result.gradeLabel).toBe('Drowned out');
-        expect(run.result.quip.startsWith('Hoarse') || run.result.quip.startsWith('Volume share')).toBe(true);
-      }
-    }
-  });
-
-  it('honest players with no strays: 60% of words is two stars, 90% is three', () => {
-    // hits a fixed share of words somewhere inside the window (early, late or dead on)
-    const honest = (keep: (k: number) => boolean) => (s: ChantState) => {
-      const n = s.notes[s.next];
-      if (!n || !keep(s.next)) return [];
-      const h = Math.imul(n.tick * 7 + s.next * 131, 2654435761) >>> 0;
-      const off = (h % (2 * GOOD_WIN - 3)) - (GOOD_WIN - 2);
-      return s.tick === n.tick + off ? [{ t: 'tap' as const }] : [];
-    };
-    for (const faction of FACTION_IDS) {
-      for (let seed = 1; seed <= 20; seed++) {
-        const a = runHeadless(chantSim, { seed, faction, bot: honest((k) => k % 5 < 3) });
-        expect(a.state.strays).toBe(0);
-        expect(a.result.grade, `60% ${faction} ${seed}`).toBe('carried');
-        const b = runHeadless(chantSim, { seed, faction, bot: honest((k) => k % 10 !== 9) });
-        expect(b.result.grade, `90% ${faction} ${seed}`).toBe('unanimous');
-      }
-    }
+  it('bots: perfect 3 stars, human 2-3, sloppy 1, masher 0', () => {
+    expect(starsOf('perfect', 6).every((x) => x === 3)).toBe(true);
+    // ~18 words a round, so a timing bot's round is a small sample: judge the bands over 200
+    // rounds (8 blocs x 25 seeds) and require nearly all of them to land.
+    const h = starsOf('human', 25);
+    expect(h.filter((x) => x >= 2).length / h.length, h.join('')).toBeGreaterThanOrEqual(0.95);
+    const sl = starsOf('sloppy', 25);
+    expect(sl.filter((x) => x === 1).length / sl.length, sl.join('')).toBeGreaterThanOrEqual(0.9);
+    expect(sl.includes(3)).toBe(false);
+    expect(starsOf('masher', 6).every((x) => x === 0)).toBe(true);
+    expect(starsOf('chaos', 3).every((x) => x === 0)).toBe(true);
+    expect(starsOf('fail', 3).every((x) => x === 0)).toBe(true);
+    expect(starsOf('half', 3).every((x) => x === 1)).toBe(true);
+    expect(sl.includes(3)).toBe(false);
   });
 
   it('score, stars, stats and the tug bar all come from the same net number', () => {
-    for (const name of ['win', 'half', 'masher', 'chaos', 'fail'] as const) {
+    for (const name of ['human', 'half', 'masher', 'chaos', 'fail', 'sloppy'] as const) {
       const run = runHeadless(chantSim, { seed: 3, faction: 'left', bot: bots[name] });
       const s = run.state;
-      const n = s.perfect + s.good - s.strays;
-      expect(run.result.score).toBe(40 * Math.max(0, n));
+      const n = s.perfect + (3 * s.good) / 4 - Math.max(0, s.strays - FREE_STRAYS);
+      expect(run.result.score).toBe(Math.round(40 * Math.max(0, n)));
+      expect(Number.isInteger(run.result.score)).toBe(true);
       expect(run.result.stats?.find((x) => x.label === 'On the beat')?.value).toBe(`${s.perfect + s.good} of ${s.notes.length}`);
       expect(run.result.stats?.find((x) => x.label === 'Stray taps')?.value).toBe(String(s.strays));
-      expect(run.result.stats?.length).toBeLessThanOrEqual(3);
       expect(share(s) > 0.5).toBe(n > 0);
-      expect(s.taps).toBe(s.perfect + s.good + s.strays);
+      expect(['lapsed', 'amended', 'carried', 'unanimous'][stars(s)]).toBe(run.result.grade);
     }
   });
 
-  it('bots land where they should', () => {
+  it('seeds vary the round: at least 6 distinct chant orders per bloc', () => {
     for (const faction of FACTION_IDS) {
-      for (let seed = 1; seed <= 6; seed++) {
-        expect(runHeadless(chantSim, { seed, faction, bot: bots.perfect }).result.grade).toBe('unanimous');
-        expect(['carried', 'unanimous']).toContain(runHeadless(chantSim, { seed, faction, bot: bots.win }).result.grade);
-        expect(runHeadless(chantSim, { seed, faction, bot: bots.half }).result.grade).toBe('amended');
-        expect(runHeadless(chantSim, { seed, faction, bot: bots.fail }).result.score).toBe(0);
-        expect(runHeadless(chantSim, { seed, faction, bot: bots.masher }).result.grade).toBe('lapsed');
-        expect(runHeadless(chantSim, { seed, faction, bot: bots.chaos }).result.score).toBe(0);
-      }
-    }
-    const p = runHeadless(chantSim, { seed: 9, faction: 'regional', bot: bots.perfect });
-    expect(p.result.moments).toContain('chant:six-seven');
-  });
-
-  it('one opponent per round, and at least three different lines', () => {
-    for (const faction of FACTION_IDS) {
-      for (let seed = 1; seed <= 10; seed++) {
+      const orders = new Set<string>();
+      for (let seed = 1; seed <= 30; seed++) {
         const { state } = runHeadless(chantSim, { seed, faction, bot: bots.idle });
-        expect(new Set(state.bars.map((b) => b.mine)).size, `${faction} ${seed}`).toBeGreaterThanOrEqual(3);
-        for (let i = 1; i < state.bars.length; i++) expect(state.bars[i]!.mine).not.toBe(state.bars[i - 1]!.mine);
-        for (const b of state.bars) if (!b.bonus) expect(chantsFor(state.rivalFaction)).toContain(b.rival);
+        orders.add(state.chants.map((c) => `${c.rival ?? 'chair'}>${c.mine}`).join(' '));
+        for (let i = 1; i < state.chants.length; i++) expect(state.chants[i]!.mine).not.toBe(state.chants[i - 1]!.mine);
       }
+      expect(orders.size, faction).toBeGreaterThanOrEqual(6);
     }
   });
 
-  it('extra time stretches the round by half', () => {
-    const run = runHeadless(chantSim, { seed: 5, extraTime: true });
-    expect(run.seconds).toBeCloseTo(67.5, 0);
-  });
-
-  it('chunks spell each chant verbatim, one per beat', () => {
+  it('chunks spell each chant verbatim', () => {
     for (const l of CHANT_LINES) {
       const c = CHUNKS[l.id as ChantId];
       const st = STEPS[l.id as ChantId];
       expect(st.length).toBe(c.length);
       expect(st[0]).toBe(0);
       for (let i = 1; i < st.length; i++) expect(st[i]!).toBeGreaterThan(st[i - 1]!);
-      expect(st[st.length - 1]!).toBeLessThan(8);
       const squash = (s: string): string => s.replace(/[\s-]/g, '');
       expect(squash(c.join(''))).toBe(squash(l.text));
     }
   });
 
-  it('keeps chants with their factions', () => {
+  it('keeps chants with their factions; one bonus chant from the chair', () => {
     for (const f of FACTION_IDS) {
       const set = chantsFor(f);
       if (f !== 'unity') expect(set).not.toContain('hecs-best');
       expect(set).not.toContain('six-seven');
-      expect(new Set(set).size).toBe(set.length);
     }
-    expect(chantsFor('salt')[0]).toBe('shame-3');
-    // Every bar's chants belong to that bloc (or to everyone).
     for (const faction of FACTION_IDS) {
-      const run = runHeadless(chantSim, { seed: 21, faction, bot: bots.idle });
-      for (const b of run.state.bars) {
-        if (!b.bonus) {
-          expect(chantsFor(faction)).toContain(b.mine);
-          expect(chantsFor(run.state.rivalFaction)).toContain(b.rival);
+      for (const seed of [21, 22]) {
+        const run = runHeadless(chantSim, { seed, faction, bot: bots.idle });
+        expect(run.state.rivalFaction).not.toBe(faction);
+        expect(run.state.chants.filter((c) => c.bonus).length).toBe(1);
+        for (const c of run.state.chants) {
+          if (c.bonus) expect(c.mine).toBe('six-seven');
+          else {
+            expect(chantsFor(faction)).toContain(c.mine);
+            expect(chantsFor(run.state.rivalFaction)).toContain(c.rival);
+          }
         }
       }
-      expect(run.state.rivalFaction).not.toBe(faction);
     }
   });
 
@@ -175,16 +200,22 @@ describe('chant sim', () => {
     const declared = Object.keys(meta.moments).map((k) => `chant:${k}`);
     const seen = new Set<string>();
     for (const faction of FACTION_IDS) {
-      for (const seed of [1, 2, 3]) {
+      for (let seed = 1; seed <= 6; seed++) {
         const run = runHeadless(chantSim, { seed, faction, bot: bots.perfect });
         for (const m of run.result.moments ?? []) {
           expect(declared).toContain(m);
           seen.add(m);
         }
-        // live moments match the result
         expect(run.fx.filter(([, n]) => n === 'moment').length).toBe(run.result.moments?.length);
       }
     }
     expect([...seen].sort()).toEqual([...declared].sort());
   });
+
+  it('the intro is short', () => {
+    expect(meta.tutorial.body.split(/(?<=\.)\s+/).length).toBeLessThanOrEqual(2);
+    expect(meta.tutorial.body.split(/\s+/).length).toBeLessThanOrEqual(14);
+  });
 });
+
+export type { ChantState };

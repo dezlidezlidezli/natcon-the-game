@@ -6,9 +6,9 @@ export const meta: MinigameMeta = {
   code: 'X4',
   title: 'Chant-off',
   location: 'L6',
-  seconds: 45,
+  seconds: 49,
   tutorial: {
-    body: 'Tap when each word hits the ring.',
+    body: 'Tap as each word meets the ring. They chant, then you answer.',
     controls: ['tap'],
   },
   moments: {

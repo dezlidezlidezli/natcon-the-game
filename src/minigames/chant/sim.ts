@@ -1,42 +1,77 @@
 /**
- * X4 Chant-off: one verb, tap on the word.
+ * X4 Chant-off: one verb, tap on the beat.
  *
- * Your bloc's chant scrolls along a lane as one word tile per spoken chunk, in the chant's own
- * rhythm. Tap as a tile crosses the ring.
+ * Call and response. A steady beat runs the whole round (the ring pulses on every beat, and the
+ * procedural "beat" cue ticks on the empty ones). Each of the four chants is 12 beats: the rival
+ * bloc chants its line for 4 beats (you watch), then you answer with your bloc's line for 8 beats.
+ * Your line arrives as one word tile per syllable chunk, always ON the beat grid, sliding into the
+ * ring; tap as a tile meets it. The first two chants are quarter notes only and slow; the last two
+ * use each chant's own half-beat rhythm and a quicker beat.
  *
- * Scoring cannot be gamed by tapping steadily: every tap either lands as the FIRST tap inside a
- * word's window (a clean hit; one tap satisfies at most one word, and adjacent windows never
- * overlap) or it is a stray. The one number that matters is net = clean hits - stray taps. The
- * score is 40 x max(0, net); the stars come from net / words; the tug bar is drawn from net. So
- * bar, score and stars always agree, and doing nothing scores 0.
+ * Fairness: the first tap within CLAIM_MS before a pending word claims it (a hit inside GOOD_MS,
+ * else "Too early" and that word is spent: one tap never serves two words, so mashing cannot pay).
+ * A tap just after a missed word is absorbed ("Too late", no extra cost). Only a tap with nothing
+ * near it is a stray, and the first FREE_STRAYS of a round only earn a gentle hint.
  *
- * Chants come verbatim from CHANT_LINES (content). Your faction's line leads; "HECS is best" stays
- * a Unity chant. One opponent bloc per round. Once per round the chair reads "Motion 4.67." and
- * the next bar is a gold "Six seven!".
+ * net = clean hits - charged strays; score = 40 x max(0, net); stars from net / words; the tug bar
+ * is drawn from net. So bar, score and stars always agree, and doing nothing scores 0.
+ *
+ * Chants come verbatim from CHANT_LINES (content). "HECS is best" stays a Unity chant. The seed
+ * picks the rival bloc, which of your bloc's lines you answer with and in what order, and where the
+ * chair's "Motion 4.67." / "Six seven!" bonus chant falls (third or fourth).
  */
 import { CHANT_LEAD, CHANT_LINES, MINIGAMES } from '../../data/content/minigames';
 import { FACTIONS } from '../../data/content/factions';
 import { FACTION_IDS, type FactionId, type MomentKey } from '../../sim/ids';
-import { roundTicks, type Grade, type MinigameContext, type MinigameResult, type MinigameSim } from '../../sim/minigame';
+import { STEP_HZ, type Grade, type MinigameContext, type MinigameResult, type MinigameSim } from '../../sim/minigame';
 import type { Rng } from '../../sim/rng';
 
-/** The shared contract's minimum (45-90 s). */
+/** Nominal round length (the meta). The real round is the chant schedule: about 49 s. */
 export const ROUND_SECONDS = 45;
-/** Ticks before the first word. */
-export const LEAD_IN = 100;
-/** Timing window in ticks either side of a word (+-250 ms); "Nice" inside PERFECT_WIN. */
-export const PERFECT_WIN = 7;
-export const GOOD_WIN = 15;
-/** Half-beats from a chant's last word to the next chant's first (1.5 beats: no dead air). */
-export const BAR_TAIL = 3;
+/** Ticks of the opening ghost demo before the first chant. */
+export const LEAD_IN = 130;
+/** Tick the ghost demo word meets the ring (view only; never scored). */
+export const DEMO_TICK = 100;
+/** Chants per round. */
+export const CHANTS = 4;
+/** Beats per chant: 4 for the rival's call, 8 for your answer. */
+export const CALL_BEATS = 4;
+export const RESP_BEATS = 8;
+/** Ticks per beat for each chant (1.13 s, 1.07 s, 0.9 s, 0.8 s). */
+export const TEMPO = [68, 64, 54, 48] as const;
+/** Chants before this index are quarter notes only (and never more than two words on the track). */
+export const QUARTER_CHANTS = 2;
+/** Lead time a word is visible on the track before it meets the ring. */
+export const LEAD_MS = 1700;
+/** Windows (ms) around a word. */
+export const PERFECT_MS = 60;
+export const GOOD_MS = 140;
+/** A tap this soon before a pending word claims it. */
+export const CLAIM_MS = 400;
+/** A tap this soon after a missed word is absorbed (no stray). */
+export const ABSORB_MS = 400;
+/** Free strays per round (gentle hint only). */
+export const FREE_STRAYS = 2;
+/** Ticks after the last chant before the round ends. */
+const TAIL = 30;
 /** Points per net word. */
 export const POINTS = 40;
-/** Star bands on net / words. */
+/** Star bands on net / words (a Perfect is 1, a Good 3/4). */
 export const STAR_1 = 0.25;
-export const STAR_2 = 0.6;
-export const STAR_3 = 0.85;
-/** The tug bar is full when net reaches this share of the words (three stars). */
+export const STAR_2 = 0.7;
+export const STAR_3 = 0.82;
+/** Three stars also needs this share of the words on the beat. */
+export const HIT_3 = 0.85;
 const BAR_FULL = STAR_3;
+
+const msToTicks = (ms: number): number => (ms * STEP_HZ) / 1000;
+export const LEAD_TICKS = Math.round(msToTicks(LEAD_MS));
+/** Ticks a missed tile stays on the track (greyed, dropping) after it expires (view). */
+export const TILE_EXIT = 12;
+const GOOD_T = msToTicks(GOOD_MS);
+const PERFECT_T = msToTicks(PERFECT_MS);
+const CLAIM_T = msToTicks(CLAIM_MS);
+const ABSORB_T = msToTicks(ABSORB_MS);
 
 export type ChantId = (typeof CHANT_LINES)[number]['id'];
 
@@ -74,6 +109,9 @@ export const STEPS: Record<ChantId, readonly number[]> = {
   'libs-up': [0, 3],
 };
 
+/** The chair's call before the bonus chant. */
+export const CHAIR_CALL = ['Motion', '4.67.'] as const;
+
 const LINE = new Map(CHANT_LINES.map((l) => [l.id as ChantId, l]));
 export const chantText = (id: ChantId): string => LINE.get(id)?.text ?? '';
 
@@ -96,16 +134,27 @@ export function chantsFor(f: FactionId): ChantId[] {
 
 export const factionTag = (f: FactionId): string => FACTIONS.find((x) => x.id === f)?.nameTag ?? f.toUpperCase();
 
-export interface Bar {
+/** One spoken chunk of a call (the rival's, or the chair's), for the view. */
+export interface Call {
   tick: number;
-  /** Ticks per beat in this bar. */
+  text: string;
+}
+
+export interface Chant {
+  /** First beat of the call. */
+  tick: number;
+  /** Ticks per beat. */
   tpb: number;
-  /** Length of this bar in ticks (the chant plus a short tail). */
-  len: number;
+  /** First beat of your answer. */
+  resp: number;
+  /** First tick after this chant. */
+  endTick: number;
   mine: ChantId;
-  rival: ChantId;
+  /** The rival bloc's line, or null for the chair's "Motion 4.67." call. */
+  rival: ChantId | null;
   bonus: boolean;
-  /** Index of this bar's first note in `notes`. */
+  calls: Call[];
+  /** Index of this chant's first note in `notes`. */
   first: number;
   count: number;
   hits: number;
@@ -113,7 +162,7 @@ export interface Bar {
 
 export interface Note {
   tick: number;
-  bar: number;
+  chant: number;
   text: string;
   bonus: boolean;
   /** 0 pending, 1 perfect, 2 good, 3 missed. */
@@ -122,7 +171,12 @@ export interface Note {
   at: number;
 }
 
-export type Judge = 'perfect' | 'early' | 'late' | 'miss' | 'stray';
+/**
+ * Last verdict. perfect / good: a hit (good carries dir -1 early, +1 late); early: tapped too
+ * soon, word spent; late: tapped just after a missed word (absorbed); miss: no tap; free: a free
+ * stray (hint); stray: a charged stray.
+ */
+export type Judge = 'perfect' | 'good' | 'early' | 'late' | 'miss' | 'free' | 'stray';
 
 export interface ChantState {
   tick: number;
@@ -130,19 +184,24 @@ export interface ChantState {
   faction: FactionId;
   /** The one opponent bloc for the whole round. */
   rivalFaction: FactionId;
-  bars: Bar[];
+  chants: Chant[];
   notes: Note[];
+  /** Every beat of the round (ticks), for the metronome. */
+  beats: number[];
   /** Index of the first unjudged note. */
   next: number;
   taps: number;
   perfect: number;
   good: number;
   missed: number;
+  /** Every stray tap (free ones included). */
   strays: number;
+  absorbed: number;
   combo: number;
   bestCombo: number;
-  /** Last verdict (for the view). */
   judge: Judge | null;
+  /** -1 early, +1 late, 0 none. */
+  judgeDir: -1 | 0 | 1;
   judgeTick: number;
   lastHitTick: number;
   lastStrayTick: number;
@@ -159,8 +218,13 @@ export interface ChantInput {
 
 /** Clean hits so far. */
 export const hits = (s: Readonly<ChantState>): number => s.perfect + s.good;
-/** The one number: clean hits minus stray taps. */
-export const net = (s: Readonly<ChantState>): number => hits(s) - s.strays;
+/** Strays that cost (after the free ones). */
+export const charged = (s: Readonly<ChantState>): number => Math.max(0, s.strays - FREE_STRAYS);
+/**
+ * The one number: a Perfect counts 1, a Good 3/4, minus charged strays. "Perfect" is what the
+ * ring and the verdicts teach, so a steady player beats a loose one even at the same hit count.
+ */
+export const net = (s: Readonly<ChantState>): number => s.perfect + (3 * s.good) / 4 - charged(s);
 export const scoreOf = (s: Readonly<ChantState>): number => POINTS * Math.max(0, net(s));
 
 /** The tug bar (your side, 0..1): half at net 0, full at three stars, empty at minus that. */
@@ -170,67 +234,82 @@ export function share(s: Readonly<ChantState>): number {
   return 0.5 + 0.5 * k;
 }
 
-/** Stars 0..3 from net / words. */
+/** Stars 0..3 from net / words; three also needs HIT_3 of the words on the beat and few strays. */
 export function stars(s: Readonly<ChantState>): 0 | 1 | 2 | 3 {
-  const r = net(s) / Math.max(1, s.notes.length);
-  return r >= STAR_3 ? 3 : r >= STAR_2 ? 2 : r >= STAR_1 ? 1 : 0;
+  const words = Math.max(1, s.notes.length);
+  const r = net(s) / words;
+  if (r >= STAR_3 && hits(s) / words >= HIT_3 && charged(s) <= 1) return 3;
+  return r >= STAR_2 ? 2 : r >= STAR_1 ? 1 : 0;
 }
 
 const GRADE_BY_STARS: readonly Grade[] = ['lapsed', 'amended', 'carried', 'unanimous'];
 
-/** The bar containing tick t (or the last one). */
-export function barAt(s: Readonly<ChantState>, t: number): number {
+/** The chant containing tick t (the first before the round starts, the last after it). */
+export function chantAt(s: Readonly<ChantState>, t: number): number {
   let i = 0;
-  while (i + 1 < s.bars.length && (s.bars[i + 1] as Bar).tick <= t) i++;
+  while (i + 1 < s.chants.length && (s.chants[i + 1] as Chant).tick <= t) i++;
   return i;
 }
 
-function nextRotation<T>(rng: Rng, set: readonly T[], first: boolean): T[] {
-  if (first) return [set[0] as T, ...rng.shuffle(set.slice(1))];
-  return rng.shuffle(set);
+/** Half-beat positions of a line in your 8-beat answer: twice if it fits in 4 beats. */
+export function placements(id: ChantId, quarter: boolean): number[] {
+  const steps = quarter ? CHUNKS[id].map((_, k) => 2 * k) : [...STEPS[id]];
+  const span = (steps[steps.length - 1] as number) + 2;
+  const reps = span <= RESP_BEATS ? 2 : 1;
+  const out: number[] = [];
+  for (let r = 0; r < reps; r++) for (const st of steps) out.push(st + r * RESP_BEATS);
+  return out;
+}
+
+/** Pick `n` lines from a pool, never the same line twice running. */
+function pickLines(rng: Rng, pool: readonly ChantId[], n: number): ChantId[] {
+  const out: ChantId[] = [];
+  for (let i = 0; i < n; i++) {
+    const prev = out[out.length - 1];
+    const options = pool.filter((x) => x !== prev);
+    out.push(rng.pick(options.length ? options : pool));
+  }
+  return out;
 }
 
 function build(s: ChantState, rng: Rng, extraTime: boolean): void {
-  const mineSet = chantsFor(s.faction);
-  const rivalSet = chantsFor(s.rivalFaction);
-  let mineQ = nextRotation(rng, mineSet, true);
-  let rivalQ = nextRotation(rng, rivalSet, true);
   const slow = extraTime ? 1.25 : 1;
-  // Six seven: one bonus bar, never in the easy opening.
-  const bonusBar = rng.int(3, 4);
+  const bonusAt = rng.int(2, 3);
+  const mine = pickLines(rng, chantsFor(s.faction), CHANTS - 1);
+  const rival = pickLines(rng, chantsFor(s.rivalFaction), CHANTS - 1);
   let t = LEAD_IN;
-  let mine: ChantId = mineQ.shift() as ChantId;
-  let rival: ChantId = rivalQ.shift() as ChantId;
-  for (let i = 0; t < s.end; i++) {
-    const tpb = Math.round((i < 2 ? 84 : 72) * slow);
-    const bonus = i === bonusBar;
-    // A new line every bar (never the same one twice running), so the round rotates.
-    if (!bonus && i > 0) {
-      if (!mineQ.length) mineQ = nextRotation(rng, mineSet, false);
-      if (!rivalQ.length) rivalQ = nextRotation(rng, rivalSet, false);
-      let m = mineQ.shift() as ChantId;
-      if (m === mine) {
-        if (!mineQ.length) mineQ = nextRotation(rng, mineSet, false);
-        const k = mineQ.findIndex((x) => x !== m);
-        if (k >= 0) [m] = mineQ.splice(k, 1, m) as [ChantId];
-      }
-      mine = m;
-      rival = rivalQ.shift() as ChantId;
+  let k = 0;
+  for (let c = 0; c < CHANTS; c++) {
+    const tpb = Math.round((TEMPO[c] as number) * slow);
+    const bonus = c === bonusAt;
+    const id: ChantId = bonus ? 'six-seven' : (mine[k] as ChantId);
+    const rv: ChantId | null = bonus ? null : (rival[k] as ChantId);
+    if (!bonus) k++;
+    const resp = t + CALL_BEATS * tpb;
+    const ch: Chant = {
+      tick: t, tpb, resp, endTick: resp + RESP_BEATS * tpb, mine: id, rival: rv, bonus, calls: [],
+      first: s.notes.length, count: 0, hits: 0,
+    };
+    // The call: the rival's line in its own rhythm (or the chair's two words), once.
+    if (rv) {
+      const st = STEPS[rv];
+      CHUNKS[rv].forEach((text, j) => ch.calls.push({ tick: t + Math.round(((st[j] as number) * tpb) / 2), text }));
+    } else {
+      CHAIR_CALL.forEach((text, j) => ch.calls.push({ tick: t + j * 2 * tpb, text }));
     }
-    const id = bonus ? 'six-seven' : mine;
-    const steps = STEPS[id];
-    const len = Math.round((((steps[steps.length - 1] as number) + BAR_TAIL) * tpb) / 2);
-    const bar: Bar = { tick: t, tpb, len, mine: id, rival: bonus ? 'six-seven' : rival, bonus, first: s.notes.length, count: 0, hits: 0 };
-    // The chant's own spoken rhythm: half-beat steps at this bar's tempo.
-    CHUNKS[id].forEach((text, k) => {
-      const nt = t + Math.round(((steps[k] as number) * tpb) / 2);
-      if (nt > s.end - GOOD_WIN - 2) return;
-      s.notes.push({ tick: nt, bar: s.bars.length, text, bonus, res: 0, at: 0 });
-      bar.count++;
+    // Your answer, on the beat grid.
+    const quarter = c < QUARTER_CHANTS;
+    const chunks = CHUNKS[id];
+    placements(id, quarter).forEach((p, i) => {
+      const text = chunks[i % chunks.length] as string;
+      s.notes.push({ tick: resp + Math.round((p * tpb) / 2), chant: c, text, bonus, res: 0, at: 0 });
+      ch.count++;
     });
-    s.bars.push(bar);
-    t += len;
+    for (let b = 0; b < CALL_BEATS + RESP_BEATS; b++) s.beats.push(t + b * tpb);
+    s.chants.push(ch);
+    t = ch.endTick;
   }
+  s.end = t + TAIL;
 }
 
 function addMoment(s: ChantState, ctx: MinigameContext, slug: string): void {
@@ -241,60 +320,80 @@ function addMoment(s: ChantState, ctx: MinigameContext, slug: string): void {
 }
 
 function settle(s: ChantState, n: Note, ctx: MinigameContext): void {
-  const bar = s.bars[n.bar] as Bar;
-  if (n.res === 1 || n.res === 2) bar.hits++;
-  const lastOfBar = s.notes.indexOf(n) === bar.first + bar.count - 1;
-  if (lastOfBar && bar.hits === bar.count && bar.count > 0) {
-    const m = CHANT_MOMENTS[bar.mine];
+  const ch = s.chants[n.chant] as Chant;
+  if (n.res === 1 || n.res === 2) ch.hits++;
+  const last = s.notes.indexOf(n) === ch.first + ch.count - 1;
+  if (last && ch.hits === ch.count && ch.count > 0) {
+    const m = CHANT_MOMENTS[ch.mine];
     if (m) addMoment(s, ctx, m);
-    if (bar.bonus) ctx.fx('sixseven', { bar: n.bar });
+    if (ch.bonus) ctx.fx('sixseven', { chant: n.chant });
   }
 }
 
-/** Words whose window has fully passed are missed. */
+function verdict(s: ChantState, j: Judge, dir: -1 | 0 | 1): void {
+  s.judge = j;
+  s.judgeDir = dir;
+  s.judgeTick = s.tick;
+}
+
+/** Words whose Good window has fully passed are missed. */
 function expire(s: ChantState, ctx: MinigameContext): void {
-  for (let n = s.notes[s.next]; n && n.tick + GOOD_WIN < s.tick; n = s.notes[s.next]) {
+  for (let n = s.notes[s.next]; n && n.tick + GOOD_T < s.tick; n = s.notes[s.next]) {
     n.res = 3;
     n.at = s.tick;
     s.next++;
     s.missed++;
     s.combo = 0;
-    s.judge = 'miss';
-    s.judgeTick = s.tick;
+    verdict(s, 'miss', 0);
     ctx.fx('miss');
     settle(s, n, ctx);
   }
 }
 
 function tap(s: ChantState, ctx: MinigameContext): void {
+  if (s.tick < LEAD_IN) return; // the ghost demo: taps do nothing yet
   s.taps++;
   s.lastTap = s.tick;
   const n = s.notes[s.next];
-  const signed = n ? s.tick - n.tick : Infinity;
-  // The first tap inside the pending word's window takes it; anything else is a stray.
-  if (!n || Math.abs(signed) > GOOD_WIN) {
-    s.strays++;
-    s.combo = 0;
-    s.judge = 'stray';
-    s.judgeTick = s.tick;
-    s.lastStrayTick = s.tick;
-    ctx.fx('stray');
+  const prev = s.notes[s.next - 1];
+  const ahead = n ? n.tick - s.tick : Infinity;
+  const behind = prev ? s.tick - prev.tick : Infinity;
+  // Just after a missed word (and nearer to it than to the next one): absorbed, no cost.
+  if (prev && prev.res === 3 && behind <= GOOD_T + ABSORB_T && behind < ahead) {
+    s.absorbed++;
+    verdict(s, 'late', 1);
     return;
   }
-  const perfect = Math.abs(signed) <= PERFECT_WIN;
-  n.res = perfect ? 1 : 2;
-  n.at = s.tick;
-  s.next++;
-  s.combo++;
-  s.bestCombo = Math.max(s.bestCombo, s.combo);
-  if (perfect) s.perfect++;
-  else s.good++;
-  if (n.bonus) s.bonusHits++;
-  s.lastHitTick = s.tick;
-  s.judge = perfect ? 'perfect' : signed < 0 ? 'early' : 'late';
-  s.judgeTick = s.tick;
-  ctx.fx('good', { bonus: n.bonus });
-  settle(s, n, ctx);
+  if (n && ahead <= CLAIM_T) {
+    const off = s.tick - n.tick;
+    n.at = s.tick;
+    s.next++;
+    if (Math.abs(off) <= GOOD_T) {
+      const perfect = Math.abs(off) <= PERFECT_T;
+      n.res = perfect ? 1 : 2;
+      s.combo++;
+      s.bestCombo = Math.max(s.bestCombo, s.combo);
+      if (perfect) s.perfect++;
+      else s.good++;
+      if (n.bonus) s.bonusHits++;
+      s.lastHitTick = s.tick;
+      verdict(s, perfect ? 'perfect' : 'good', perfect ? 0 : off < 0 ? -1 : 1);
+      ctx.fx('hit', { bonus: n.bonus, perfect });
+    } else {
+      // Too early: this word is spent (one tap, one word).
+      n.res = 3;
+      s.missed++;
+      s.combo = 0;
+      verdict(s, 'early', -1);
+    }
+    settle(s, n, ctx);
+    return;
+  }
+  s.strays++;
+  s.combo = 0;
+  s.lastStrayTick = s.tick;
+  verdict(s, s.strays <= FREE_STRAYS ? 'free' : 'stray', 0);
+  ctx.fx('stray', { free: s.strays <= FREE_STRAYS });
 }
 
 export const chantSim: MinigameSim<ChantState, ChantInput> = {
@@ -303,20 +402,23 @@ export const chantSim: MinigameSim<ChantState, ChantInput> = {
     const others = FACTION_IDS.filter((f) => f !== ctx.faction);
     const s: ChantState = {
       tick: 0,
-      end: roundTicks(ROUND_SECONDS, ctx.extraTime),
+      end: 0,
       faction: ctx.faction,
       rivalFaction: rng.pick(others),
-      bars: [],
+      chants: [],
       notes: [],
+      beats: [],
       next: 0,
       taps: 0,
       perfect: 0,
       good: 0,
       missed: 0,
       strays: 0,
+      absorbed: 0,
       combo: 0,
       bestCombo: 0,
       judge: null,
+      judgeDir: 0,
       judgeTick: -999,
       lastHitTick: -999,
       lastStrayTick: -999,
@@ -326,7 +428,7 @@ export const chantSim: MinigameSim<ChantState, ChantInput> = {
       quipSeed: rng.int(0, 1 << 20),
       finished: false,
     };
-    build(s, rng.fork('bars'), ctx.extraTime);
+    build(s, rng.fork('chants'), ctx.extraTime);
     return s;
   },
 
@@ -334,13 +436,9 @@ export const chantSim: MinigameSim<ChantState, ChantInput> = {
     if (s.finished) return;
     expire(s, ctx);
     for (const i of inputs) if (i.t === 'tap') tap(s, ctx);
-    // The pulse follows the chant's own rhythm: a soft thump on each word.
-    const bi = barAt(s, s.tick);
-    const bar = s.bars[bi];
-    if (bar && s.tick < s.end) {
-      for (let k = bar.first; k < bar.first + bar.count; k++) if ((s.notes[k] as Note).tick === s.tick) ctx.fx('beat', { k });
-      if (s.tick === bar.tick && s.bars[bi + 1]?.bonus) ctx.fx('call');
-    }
+    // The metronome: a soft tick on every beat that has no word of yours on it (your hit is the
+    // sound on the others), so cues never stack.
+    if (s.beats.includes(s.tick) && !s.notes.some((n) => n.tick === s.tick)) ctx.fx('beat');
     s.tick++;
     if (s.tick >= s.end) {
       expire(s, ctx);
@@ -349,11 +447,8 @@ export const chantSim: MinigameSim<ChantState, ChantInput> = {
     }
   },
 
-  hud: (s) => ({
-    // No score chip (the tug bar is the counter); the clock shows only in the last 10 s.
-    timeLeft: s.end - s.tick <= 600 ? Math.max(0, s.end - s.tick) / 60 : null,
-    score: null,
-  }),
+  // No clock and no score chip: the "Chant 2 of 4" pips and the tug bar are the progress.
+  hud: () => ({ timeLeft: null, score: null }),
 
   done: (s) => s.finished,
 
@@ -363,7 +458,6 @@ export const chantSim: MinigameSim<ChantState, ChantInput> = {
     const idle = s.taps === 0;
     const copy = MINIGAMES.chant;
     const missedBonus = s.notes.some((n) => n.bonus && n.res === 3);
-    // The line matches the outcome.
     const hoarse = (q: string): boolean => q.startsWith('Hoarse') || q.startsWith('Volume share: rounding');
     let pool: string[];
     if (idle) pool = copy.lose.filter((q) => q.includes('lunch'));
@@ -379,13 +473,11 @@ export const chantSim: MinigameSim<ChantState, ChantInput> = {
     return {
       score,
       grade: GRADE_BY_STARS[st] as Grade,
-      // A finished weak round is not a lapse: only doing nothing is.
       gradeLabel: st === 0 && !idle ? 'Drowned out' : undefined,
       quip,
       stats: [
         { label: 'On the beat', value: `${hits(s)} of ${s.notes.length}` },
         { label: 'Stray taps', value: String(s.strays) },
-        { label: 'Best run', value: String(s.bestCombo) },
       ],
       moments: [...s.moments],
       numbers: Math.round(score / 10),
